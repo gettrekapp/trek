@@ -82,3 +82,49 @@ test('without a view dependency the engine reads the saved project (a worker row
   const plain = new WorkflowEngine({ projects: s.projects, runs: new WorkflowRunStore(tempDir()), env: s.env })
   assert.throws(() => plain.start('p1', 'w1', { subject: ON_WORKER, inputs: {}, by: 'user' }), (err) => err.code === 'NOT_FOUND')
 })
+
+/** The env's session.start on the worker row, as a forwarded start: the session appears in the worker's snapshot */
+const startOnWorker = (s) => (p) => {
+  s.calls.push(['startSession', p])
+  const id = `k${s.calls.filter((c) => c[0] === 'startSession').length}`
+  s.worker.sessions.push({ id, title: p.title ?? 'agent', status: 'idle', ptyId: `w1:${id}`, queue: [] })
+  return Promise.resolve({ sessionId: id, server: MAC })
+}
+
+test('Start agent on a worker row: the step says where, the run keeps the session, and a reload keeps it', async () => {
+  const w = line([node('t', 'trigger.manual'), node('ag', 'action.startAgent', { prompt: 'go' }), node('end', 'logic.end')])
+  let s
+  s = setup([w], { env: { startSession: (p) => startOnWorker(s)(p) } })
+  const run = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: ON_WORKER, inputs: {}, by: 'user' }).id)
+  assert.equal(run.status, 'succeeded', run.error)
+  const step = run.steps.find((x) => x.nodeId === 'ag')
+  assert.deepEqual([step.sessionId, step.server], ['k1', MAC])
+  assert.equal(s.calls.find((c) => c[0] === 'startSession')[1].worktreeId, 'kw')
+  assert.deepEqual(run.workerSessions, { k1: { nodeId: 'ag', workerId: 'wk1', name: 'mac-mini' } })
+  assert.equal(s.engine.workerSessionContext('p1', 'k1'), undefined, 'an ended run: no context any more')
+  const again = new WorkflowRunStore(s.runsDir).get('p1', run.id)
+  assert.deepEqual(again.workerSessions, run.workerSessions, 'saved with the run')
+})
+
+test('workerSessionContext: an active run\'s worker session reads as its workflow context', async () => {
+  const w = line([node('t', 'trigger.manual'), node('ag', 'action.startAgent', { prompt: 'go', wait: true, timeoutMinutes: 5 }), node('end', 'logic.end')])
+  let s
+  s = setup([w], { env: { startSession: (p) => startOnWorker(s)(p) } })
+  const started = s.engine.start('p1', 'w1', { subject: ON_WORKER, inputs: {}, by: 'user' })
+  const run = await s.engine.settled('p1', started.id)
+  assert.equal(run.status, 'waiting')
+  assert.deepEqual(s.engine.workerSessionContext('p1', 'k1'), { workflowId: 'w1', runId: run.id, nodeId: 'ag' })
+  assert.equal(s.engine.workerSessionContext('p1', 'nope'), undefined)
+  assert.equal(s.engine.workerSessionContext('p2', 'k1'), undefined)
+})
+
+test('Start agents on a worker row records every session it started', async () => {
+  const two = { agents: [{ key: 'a', prompt: 'one' }, { key: 'b', prompt: 'two' }] }
+  const w = line([node('t', 'trigger.manual'), node('team', 'action.startAgents', two), node('end', 'logic.end')])
+  let s
+  s = setup([w], { env: { startSession: (p) => startOnWorker(s)(p) } })
+  const run = await s.engine.settled('p1', s.engine.start('p1', 'w1', { subject: ON_WORKER, inputs: {}, by: 'user' }).id)
+  assert.equal(run.status, 'succeeded', run.error)
+  assert.deepEqual(Object.keys(run.workerSessions).sort(), ['k1', 'k2'])
+  assert.deepEqual(run.steps.find((x) => x.nodeId === 'team').server, MAC)
+})

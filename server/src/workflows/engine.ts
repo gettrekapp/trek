@@ -167,6 +167,19 @@ export class WorkflowEngine {
     return this.deps.view ? this.deps.view(projectId) : saved
   }
 
+  /**
+   * 2c-1: the workflow context of a session an active run started on a worker (what `session.context` says for a home
+   * session); undefined for any other session. MCP's report_finding and the own-run guards read it
+   */
+  workerSessionContext(projectId: string, sessionId: string): { workflowId: string; runId: string; nodeId: string } | undefined {
+    for (const run of this.deps.runs.active()) {
+      if (run.projectId !== projectId) continue
+      const entry = run.workerSessions?.[sessionId]
+      if (entry) return { workflowId: run.workflowId, runId: run.id, nodeId: entry.nodeId }
+    }
+    return undefined
+  }
+
   /** Stack slots: the project's dev stacks as the queue last saw them, or undefined before any look */
   stackUsage(projectId: string): StackUsage | undefined {
     return this.usage.get(projectId)
@@ -803,6 +816,14 @@ export class WorkflowEngine {
     if (result.outputs) step.outputs = result.outputs
     if ('decision' in result && result.decision) step.decision = result.decision
     if (result.progress) step.progress = result.progress
+    // 2c-1: where the step ran, and the worker sessions the run now holds (saved with the run)
+    if ('server' in result && result.server) step.server = result.server
+    if ('workerSessions' in result && result.workerSessions?.length) {
+      run.workerSessions = {
+        ...run.workerSessions,
+        ...Object.fromEntries(result.workerSessions.map((w) => [w.sessionId, { nodeId: node.id, workerId: w.workerId, name: w.name }]))
+      }
+    }
     if ('again' in result) {
       // W7b: the same record runs again in the run's next loop (the resume that returned it kicks the run; a loop that is
       // still moving runs again through kick's `again`)

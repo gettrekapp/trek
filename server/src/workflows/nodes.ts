@@ -182,8 +182,22 @@ export type NodeResult =
        */
       holdGone?: true
       progress?: StepProgress
+      /** 2c-1: the worker this step's session (or new worktree) is on */
+      server?: StepServer
+      /** 2c-1: sessions this step started on workers; the engine adds them to run.workerSessions */
+      workerSessions?: { sessionId: string; workerId: string; name: string }[]
     }
-  | { wait: WaitCondition; outputs?: Record<string, unknown>; inputs?: Record<string, unknown>; sessionId?: string; progress?: StepProgress }
+  | {
+      wait: WaitCondition
+      outputs?: Record<string, unknown>
+      inputs?: Record<string, unknown>
+      sessionId?: string
+      progress?: StepProgress
+      /** 2c-1: the worker this step's session (or new worktree) is on */
+      server?: StepServer
+      /** 2c-1: sessions this step started on workers; the engine adds them to run.workerSessions */
+      workerSessions?: { sessionId: string; workerId: string; name: string }[]
+    }
   /**
    * W7b: the step runs again, in its own record (Work through findings' next finding): the engine's next loop calls its
    * handler's `run` on the same record, which keeps `progress`, `outputs`, `inputs` and `sessionId`
@@ -435,14 +449,32 @@ function prepareAgent(ctx: NodeRunContext, a: { sessionTypeId?: unknown; prompt:
 }
 
 /** W6a/W7a: starts a prepared agent's session for this step, in `worktreeId` or (null) the Global panel */
-function startPrepared(ctx: NodeRunContext, worktreeId: string | null, a: PreparedAgent): string {
-  return ctx.env.startSession({
+async function startPrepared(ctx: NodeRunContext, worktreeId: string | null, a: PreparedAgent): Promise<StartedSession> {
+  return started(ctx.env.startSession({
     projectId: ctx.project.id, worktreeId,
     ...(a.title !== undefined ? { title: a.title } : {}), ...(a.prompt !== undefined ? { prompt: a.prompt } : {}),
     ...(a.llm !== undefined ? { llm: a.llm } : {}), ...(a.typeId !== undefined ? { sessionTypeId: a.typeId } : {}),
     context: { kind: 'workflow', workflowId: ctx.run.workflowId, runId: ctx.run.id, nodeId: ctx.node.id },
     reason: reasonOf(ctx)
-  })
+  }))
+}
+
+/** 2c-1: a start's answer as StartedSession (test fakes return the id alone) */
+async function started(r: ReturnType<WorkflowEnv['startSession']>): Promise<StartedSession> {
+  const v = await r
+  return typeof v === 'string' ? { sessionId: v } : v
+}
+
+/** 2c-1: the step's `server` and `workerSessions` for sessions it started (nothing when all are on home) */
+export function onWorkers(list: readonly StartedSession[]): { server?: StepServer; workerSessions?: { sessionId: string; workerId: string; name: string }[] } {
+  const remote = list.filter((x): x is StartedSession & { server: StepServer } => x.server !== undefined)
+  if (remote.length === 0) return {}
+  return { server: remote[0].server, workerSessions: remote.map((x) => ({ sessionId: x.sessionId, workerId: x.server.id, name: x.server.name })) }
+}
+
+/** 2c-1: the step's `server` for a session it prompts in a worktree on a worker */
+function onWorktreeServer(wt: { server?: StepServer } | undefined): { server?: StepServer } {
+  return wt?.server ? { server: { id: wt.server.id, name: wt.server.name } } : {}
 }
 
 /** W7a: "luffy", "luffy and franky", "luffy, franky and nami" */
@@ -529,13 +561,19 @@ const startAgents: NodeHandler = {
       return { a, reuse: state === 'reuse' && prev ? { sessionId: prev, text: reusedPrompt(ctx, a, a.key) } : undefined }
     })
     const started: [string, { sessionId: string; status: string }][] = []
+    // 2c-1: the sessions this step started fresh (their worker, if any)
+    const fresh: StartedSession[] = []
     for (const { a, reuse } of plan) {
       let sessionId: string
       try {
         if (reuse) {
           await ctx.env.call(ctx.project.id, 'session.sendPrompt', { sessionId: reuse.sessionId, text: reuse.text }, reasonOf(ctx))
           sessionId = reuse.sessionId
-        } else sessionId = startPrepared(ctx, worktreeId, a)
+        } else {
+          const s = await startPrepared(ctx, worktreeId, a)
+          fresh.push(s)
+          sessionId = s.sessionId
+        }
       } catch (err) {
         // The agents already handled keep running (as the spec says); the step's record lists them
         throw new StepError(`couldn't ${reuse ? 'prompt' : 'start'} ${a.key}: ${messageOf(err)}`, started.length > 0 ? agentsOutputs(undefined, started) : undefined)
@@ -550,11 +588,13 @@ const startAgents: NodeHandler = {
       ...(reused.length > 0 ? { reused } : {})
     }
     const outputs = agentsOutputs(undefined, started)
-    if (c.wait !== true) return { port: 'next', inputs, outputs }
+    // 2c-1: where the agents run (a reused session on a worker: its worktree's worker) and the worker sessions started
+    const placed = { ...onWorktreeServer(found?.worktree), ...onWorkers(fresh) }
+    if (c.wait !== true) return { port: 'next', inputs, outputs, ...placed }
     const timeoutAt = ctx.env.now() + minutes(c.timeoutMinutes, 60) * 60_000
     // Reuse: a reused session may still read done from its last pass: it settles only once busy with this prompt (or exited)
     const busyNeeded = plan.flatMap((p) => (p.reuse ? [p.reuse.sessionId] : []))
-    return { wait: { kind: 'sessions', sessionIds: started.map(([, x]) => x.sessionId), settled: [], ...(busyNeeded.length > 0 ? { busyNeeded } : {}), timeoutAt }, inputs, outputs }
+    return { wait: { kind: 'sessions', sessionIds: started.map(([, x]) => x.sessionId), settled: [], ...(busyNeeded.length > 0 ? { busyNeeded } : {}), timeoutAt }, inputs, outputs, ...placed }
   },
   resume: (ctx, event) => {
     const prev = ctx.run.steps?.findLast((s) => s.nodeId === ctx.node.id)?.outputs
@@ -613,15 +653,15 @@ const workFindings: NodeHandler = {
       // The fixer's tab: as Start agent's (its session type, title and agent), the first finding as its first message
       const found = subjectWorktree(ctx.project, ctx.run.subject)
       if ((ctx.run.subject || lostWorktree(ctx.run)) && !found) throw fail("this run's worktree is gone")
-      let started: string
+      let fixer: StartedSession
       try {
         const ready = prepareAgent({ ...ctx, values }, { sessionTypeId: c.sessionTypeId, prompt: str(c.prompt), title: str(c.title), ...(c.llm !== undefined ? { llm: c.llm } : {}) }, `${ctx.run.workflowName} · ${ctx.node.id}`)
-        started = startPrepared(ctx, found ? found.worktree.id : null, ready)
+        fixer = await startPrepared(ctx, found ? found.worktree.id : null, ready)
       } catch (err) {
         throw fail(messageOf(err))
       }
-      sessionId = started
-      return { wait: { kind: 'session', sessionId, timeoutAt }, inputs, sessionId, outputs: { done: index, total, sessionId }, progress }
+      sessionId = fixer.sessionId
+      return { wait: { kind: 'session', sessionId, timeoutAt }, inputs, sessionId, outputs: { done: index, total, sessionId }, progress, ...onWorkers([fixer]) }
     }
     // A tab no agent runs any more (stopped, exited or gone) can't take the next one
     const now = ctx.env.sessionStatus(ctx.project.id, sessionId)
@@ -717,13 +757,13 @@ const runQuickButton: NodeHandler = {
     }
     // An empty title (or one rendering empty) is the button's label
     const title = (str(c.title) ? oneLineTitle(renderTemplate(str(c.title), ctx.values)) : '') || oneLineTitle(button.label)
-    const sessionId = ctx.env.startSession({
+    const s = await started(ctx.env.startSession({
       projectId: ctx.project.id, worktreeId: where === 'global' ? null : found!.worktree.id, ...(title ? { title } : {}), prompt: text,
       ...(c.llm !== undefined ? { llm: c.llm } : {}),
       context: { kind: 'workflow', workflowId: ctx.run.workflowId, runId: ctx.run.id, nodeId: ctx.node.id },
       reason: reasonOf(ctx)
-    })
-    return sessionStep(ctx, sessionId, record, false)
+    }))
+    return { ...sessionStep(ctx, s.sessionId, record, false), ...onWorkers([s]) }
   },
   resume: resumeSessionStep
 }
@@ -1356,12 +1396,12 @@ export const NODE_HANDLERS: Record<NodeKind, NodeHandler> = {
         } catch (err) {
           throw new StepError(`couldn't prompt the agent: ${messageOf(err)}`)
         }
-        return sessionStep(ctx, prev, { ...agent.got, prompt: text, ...(global ? { where: 'global' } : {}), reused: true }, true)
+        return { ...sessionStep(ctx, prev, { ...agent.got, prompt: text, ...(global ? { where: 'global' } : {}), reused: true }, true), ...onWorktreeServer(found?.worktree) }
       }
-      const sessionId = startPrepared(ctx, found ? found.worktree.id : null, agent)
+      const s = await startPrepared(ctx, found ? found.worktree.id : null, agent)
       // What the session got: the type's first message and name stand in for an empty prompt and title (as the manager does)
       const inputs = { ...agent.got, ...(global ? { where: 'global' } : {}) }
-      return sessionStep(ctx, sessionId, inputs, false)
+      return { ...sessionStep(ctx, s.sessionId, inputs, false), ...onWorkers([s]) }
     },
     resume: resumeSessionStep
   },
