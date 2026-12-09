@@ -169,6 +169,19 @@ export function workflowsForWorktree(list: readonly Workflow[] | undefined, work
   return worktree.branch ? sortWorkflows(list).filter((w) => triggerOf(w)?.kind === 'trigger.manual' && runBlocked(w) === null) : []
 }
 
+/**
+ * 2c-1: whether a worktree row offers Run workflow: it has a branch and git still lists it; a worker server's row only
+ * when home runs workflows on workers (workerWorkflows) and the worker is online
+ */
+export function canRunWorkflowsOn(
+  info: { branch?: string | null; worker?: unknown; workerOffline?: boolean },
+  missing: boolean,
+  features: { workflows: boolean; workerWorkflows: boolean }
+): boolean {
+  if (!features.workflows || !info.branch || missing) return false
+  return !info.worker || (features.workerWorkflows && info.workerOffline !== true)
+}
+
 /** Picking one there: with no inputs it starts at once, otherwise the Run dialog asks for them */
 export function worktreeRunAction(w: Pick<Workflow, 'inputs'>): 'start' | 'dialog' {
   return w.inputs.length === 0 ? 'start' : 'dialog'

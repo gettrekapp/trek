@@ -38,7 +38,7 @@ import { TicketModal } from './TicketModal'
 import { PullRequestModal } from './PullRequestModal'
 import { MoveWorktreeModal } from './MoveWorktreeModal'
 import { useWorktreeWorkflowRun } from './useWorktreeWorkflowRun'
-import { workflowsForWorktree } from '../workflows'
+import { canRunWorkflowsOn, workflowsForWorktree } from '../workflows'
 import { useAppServerLinks } from '../useAppServerLinks'
 import { moveTargets } from '../v2/moveFlow'
 import { rowServer, sessionReachable, shownStatus } from '../v2/workers'
@@ -780,7 +780,7 @@ export function WorktreeDetail({
                 )}
               </>
             )}
-            {features.workflows && info.branch && !missing && !onWorker && (
+            {canRunWorkflowsOn(info, missing, features) && (
               <>
                 <div className="detail-menu-divider" />
                 <div

@@ -45,6 +45,7 @@ export type FeatureName =
   | 'agentUsage'
   | 'worker'
   | 'serverLabels'
+  | 'workerWorkflows'
 
 export type BackendFeatures = Readonly<Record<FeatureName, boolean>>
 
@@ -91,7 +92,8 @@ export const FEATURE_NAMES: readonly FeatureName[] = [
   'prResolve',
   'agentUsage',
   'worker',
-  'serverLabels'
+  'serverLabels',
+  'workerWorkflows'
 ]
 
 /** An empty window: no project, so nothing to do. */
@@ -134,6 +136,7 @@ export const NO_FEATURES: BackendFeatures = Object.fromEntries(FEATURE_NAMES.map
  * - Worker servers (Settings → Servers, the Server picker) need `worker`: an older server has no `project.attachWorker`.
  * - Server labels (the labels editor in Settings → Servers, Add worktree's Needs labels) need `serverLabels`: an older
  *   server has no `server.labels` and ignores `worktree.create`'s `requires`.
+ * - Worker workflows (2c-1: Run workflow ▸ on worker rows, Create worktree's Server) need `workerWorkflows`
  * - Asking the server for a pull request's head branch (Add Worktree) needs `prResolve`: an older
  *   server has no `pr.resolve`, and the worktree falls back to `pr/<n>`.
  * - Settings are edited on the server (every v2 server has
@@ -196,7 +199,8 @@ export const V2_FEATURES: BackendFeatures = {
   prResolve: true,
   agentUsage: true,
   worker: true,
-  serverLabels: true
+  serverLabels: true,
+  workerWorkflows: true
 }
 
 /**
@@ -245,7 +249,8 @@ const CAPABILITY_FOR: Partial<Record<FeatureName, string>> = {
   prResolve: 'prResolve',
   agentUsage: 'agentUsage',
   worker: 'worker',
-  serverLabels: 'serverLabels'
+  serverLabels: 'serverLabels',
+  workerWorkflows: 'workerWorkflows'
 }
 
 /**

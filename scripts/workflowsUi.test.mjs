@@ -47,6 +47,7 @@ import {
   workflowSave,
   workflowsForTask,
   workflowsForWorktree,
+  canRunWorkflowsOn,
   worktreeRunAction,
   SAMPLE_TASK_ID,
   nextRunText,
@@ -1047,4 +1048,15 @@ test('nodeSummary: Run workflow names its target and whether it waits', () => {
   assert.equal(nodeSummary(n({ workflowId: 'w2' }), refs), 'Runs Review')
   assert.equal(nodeSummary(n({ workflowId: 'nope' }), refs), "Runs a workflow that's gone")
   assert.equal(nodeSummary(n({}), refs), 'No workflow yet')
+})
+
+test('canRunWorkflowsOn (2c-1): home rows; worker rows only on a 2c-1 home and while the worker is online', () => {
+  const f = { workflows: true, workerWorkflows: true }
+  assert.equal(canRunWorkflowsOn({ branch: 'b' }, false, f), true)
+  assert.equal(canRunWorkflowsOn({ branch: null }, false, f), false, 'no branch')
+  assert.equal(canRunWorkflowsOn({ branch: 'b' }, true, f), false, 'missing')
+  assert.equal(canRunWorkflowsOn({ branch: 'b', worker: { id: 'w', name: 'mac' } }, false, f), true)
+  assert.equal(canRunWorkflowsOn({ branch: 'b', worker: { id: 'w', name: 'mac' }, workerOffline: true }, false, f), false, 'offline worker')
+  assert.equal(canRunWorkflowsOn({ branch: 'b', worker: { id: 'w', name: 'mac' } }, false, { workflows: true, workerWorkflows: false }), false, 'older home')
+  assert.equal(canRunWorkflowsOn({ branch: 'b' }, false, { workflows: false, workerWorkflows: true }), false)
 })

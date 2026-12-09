@@ -48,7 +48,7 @@ import {
 } from '../sidebarRow'
 import { WorktreeHoverCard, type HoverCardProps } from './WorktreeHoverCard'
 import { useWorktreeWorkflowRun } from './useWorktreeWorkflowRun'
-import { workflowsForWorktree } from '../workflows'
+import { canRunWorkflowsOn, workflowsForWorktree } from '../workflows'
 import { offlineWorkerIds, rowServer, sessionReachable, shownStatus } from '../v2/workers'
 import { sameWorktree, worktreeKey } from '../../../shared/types'
 import {
@@ -481,11 +481,12 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
         onDragEnd={endDrag}
         onClick={() => selectWorktree({ path: info.path }, instance?.id)}
         // Right-click: run a workflow on it, or a plugin's entries (a worktree with no branch, or one git no longer lists,
-        // has nothing to run; workflows and plugins can't act on a worker server's worktrees yet)
+        // has nothing to run). 2c-1: a worker's row offers Run workflow only (plugins can't act on a worker's worktrees yet)
         onContextMenu={(e) => {
-          if (!info.branch || missing || info.worker) return
+          const workflowsHere = canRunWorkflowsOn(info, missing, features)
+          if (info.worker ? !workflowsHere : !info.branch || missing) return
           // Without workflows, only a plugin's entries fill the menu: no entries, no (empty) menu.
-          if (!features.workflows && menuItems(menuPlugins, asPluginWorktree(info), () => {}).length === 0) return
+          if (!workflowsHere && menuItems(menuPlugins, asPluginWorktree(info), () => {}).length === 0) return
           e.preventDefault()
           hideCard()
           setRowMenu({ info, x: Math.min(e.clientX, window.innerWidth - 200), y: Math.min(e.clientY, window.innerHeight - 160), open: false })
@@ -1031,7 +1032,7 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
             }}
           />
           <div className="tag-menu wt-context-menu" role="menu" aria-label={`${branchLabel(rowMenu.info)} menu`} style={{ left: rowMenu.x, top: rowMenu.y }}>
-            {features.workflows && (
+            {canRunWorkflowsOn(rowMenu.info, false, features) && (
               <>
                 <div
                   className={`tag-menu-item ${offline ? 'disabled' : ''}`}
@@ -1069,7 +1070,7 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
                   })()}
               </>
             )}
-            <RowMenuPluginItems worktree={asPluginWorktree(rowMenu.info)} offline={offline} close={() => setRowMenu(null)} />
+            {!rowMenu.info.worker && <RowMenuPluginItems worktree={asPluginWorktree(rowMenu.info)} offline={offline} close={() => setRowMenu(null)} />}
           </div>
         </>
       )}
