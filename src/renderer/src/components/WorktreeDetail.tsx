@@ -831,7 +831,8 @@ export function WorktreeDetail({
               </div>
             ))}
             <div className="detail-menu-divider" />
-            {instance && loaded && order.length > 0 && (
+            {/* Its shells (plugin tabs) count: unloading stops them too */}
+            {instance && loaded && (order.length > 0 || pluginTabs.length > 0) && (
               <div
                 className={`detail-menu-item ${cut ? 'disabled' : ''}`}
                 title={workerDown ? cutTitle : undefined}

@@ -39,6 +39,19 @@ function useTabEntries(): PluginEntry[] {
 
 /** The active plugins' tabs for a row, kept current */
 export function usePluginTabs(place: PluginTabPlace): ShownPluginTab[] {
+  const entries = useWatchedTabEntries()
+  if (place === undefined) return []
+  return collectPluginTabs(entries, place, logOnce)
+}
+
+/** Every row's plugin tabs, kept current (the sidebar's rows, which can't each call usePluginTabs) */
+export function usePluginTabsOf(): (place: PluginTabPlace) => ShownPluginTab[] {
+  const entries = useWatchedTabEntries()
+  return (place) => (place === undefined ? [] : collectPluginTabs(entries, place, logOnce))
+}
+
+/** The active sessionTabs entries, re-rendering when any plugin's tabs change */
+function useWatchedTabEntries(): PluginEntry[] {
   const entries = useTabEntries()
   const [, bump] = useReducer((n: number) => n + 1, 0)
   useEffect(() => {
@@ -60,8 +73,7 @@ export function usePluginTabs(place: PluginTabPlace): ShownPluginTab[] {
         }
       })
   }, [entries])
-  if (place === undefined) return []
-  return collectPluginTabs(entries, place, logOnce)
+  return entries
 }
 
 /**
