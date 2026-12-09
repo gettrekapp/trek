@@ -2369,7 +2369,7 @@ test('create_worktree (2c-1): server by name or id, and requires, go through the
   const s = await toolSetup(t, { mergedFrom: withWorkerSession, route })
   const out = await s.call('create_worktree', { branch: 'feat/mac', server: 'Mac-Mini', requires: ['xcode'] })
   assert.deepEqual(routed[0], ['worktree.create', { projectId: s.projectId, repoId: routed[0][1].repoId, branch: 'feat/mac', createBranch: true, server: 'wk1', requires: ['xcode'] }])
-  assert.equal(out.id, 'kw')
+  assert.equal(out.path, '/mac/k')
   assert.equal(out.server, 'mac-mini')
 })
 
