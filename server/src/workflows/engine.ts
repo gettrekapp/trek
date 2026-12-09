@@ -416,6 +416,8 @@ export class WorkflowEngine {
    */
   onSessionDecision(projectId: string, sessionId: string, state: 'answered' | 'dismissed'): void {
     if (this.stopped) return
+    // 2c-1: an offline worker's sessions read as not running (the overlay drops their pty): not an exit, keep waiting
+    if (this.offlineWorkerOf(projectId, sessionId)) return
     const found = this.deps.env.sessionStatus(projectId, sessionId)
     if (!found || found.status === 'exited' || !found.running) return this.onSessionStatus(projectId, sessionId, 'exited')
     const busy = BUSY.has(found.status)
@@ -936,7 +938,32 @@ export class WorkflowEngine {
     this.disarm(run.id)
     // A Request decision without a time limit has no timer: it waits for its answer (or a cancel) alone
     if (at !== undefined) this.armed.set(run.id, this.timers.set(() => this.resume(run, event), Math.max(0, at - this.deps.env.now())))
+    this.checkSessionWait(run)
+    if (wait.kind === 'run') {
+      // Run workflow: a child that ended before the wait began, or while the server was down, settles it now
+      // (one still holding a main checkout or stopping its stacks settles it once that is done: startQueuedAfter wakes the parents)
+      const child = this.deps.runs.get(run.projectId, wait.runId)
+      if (!child) this.resume(run, { kind: 'run', status: 'gone' })
+      else if (childSettled(child) && !child.stacks?.length && !this.returning.has(child.id) && !this.stoppingStacks.has(child.id)) this.childEnded(run, child)
+    }
+    if (isQueueWait(wait)) {
+      // W6b: its timer is its time limit (above); its turn comes from the poll and nudges (worktree changes; stack slots:
+      // run-end stops and Stop stack steps)
+      this.schedulePoll()
+      void this.checkKey(waitKey(run.projectId, wait))
+    }
+  }
+
+  /**
+   * The session checks of arm (2c-1: also run by onWorkerState when a worker is back): a `session` or `sessions` wait
+   * whose sessions already ended, settled or are gone resumes now; a session on an offline worker keeps waiting
+   */
+  private checkSessionWait(run: WorkflowRun): void {
+    const wait = run.wait
+    if (!wait) return
     if (wait.kind === 'session') {
+      // 2c-1: a session on an offline worker keeps waiting (its step shows the note); onWorkerState checks again
+      if (this.offlineWorkerOf(run.projectId, wait.sessionId)) return this.markOffline(run, true)
       const found = this.deps.env.sessionStatus(run.projectId, wait.sessionId)
       const status = found?.status
       // Gone, exited, or no agent runs it (stopped, or not resumed since a restart): it has ended, as
@@ -952,27 +979,56 @@ export class WorkflowEngine {
       }
     }
     if (wait.kind === 'sessions') {
+      // 2c-1: sessions on an offline worker keep waiting (the step shows the note); onWorkerState checks again
+      const down = wait.sessionIds.filter((id) => !wait.settled.includes(id) && this.offlineWorkerOf(run.projectId, id) !== undefined)
+      this.markOffline(run, down.length > 0)
       // W7a: sessions that settled before the wait began or while the server was down, or that are gone or no agent runs,
       // count now; those already settled stay so (after a restart too)
       // W8: one whose answered decision needs a new turn and is busy now has started it
       const started = (wait.busyNeeded ?? []).filter((id) => BUSY.has(this.deps.env.sessionStatus(run.projectId, id)?.status ?? ''))
       for (const id of started) this.unneedBusy(wait, id)
       if (started.length > 0) this.save(run)
-      const ended = wait.sessionIds.filter((id) => !wait.settled.includes(id) && sessionEnded(this.deps.env.sessionStatus(run.projectId, id), wait.busyNeeded?.includes(id)))
+      const ended = wait.sessionIds.filter((id) => !wait.settled.includes(id) && !down.includes(id) && sessionEnded(this.deps.env.sessionStatus(run.projectId, id), wait.busyNeeded?.includes(id)))
       if (ended.length > 0) this.settle(run, ended)
     }
-    if (wait.kind === 'run') {
-      // Run workflow: a child that ended before the wait began, or while the server was down, settles it now
-      // (one still holding a main checkout or stopping its stacks settles it once that is done: startQueuedAfter wakes the parents)
-      const child = this.deps.runs.get(run.projectId, wait.runId)
-      if (!child) this.resume(run, { kind: 'run', status: 'gone' })
-      else if (childSettled(child) && !child.stacks?.length && !this.returning.has(child.id) && !this.stoppingStacks.has(child.id)) this.childEnded(run, child)
+  }
+
+  /** 2c-1: the worker a session of an active run belongs to, when that worker is offline now */
+  private offlineWorkerOf(projectId: string, sessionId: string): string | undefined {
+    for (const run of this.deps.runs.active()) {
+      if (run.projectId !== projectId) continue
+      const entry = run.workerSessions?.[sessionId]
+      if (entry && this.deps.env.workerState?.(projectId, entry.workerId) === 'offline') return entry.workerId
     }
-    if (isQueueWait(wait)) {
-      // W6b: its timer is its time limit (above); its turn comes from the poll and nudges (worktree changes; stack slots:
-      // run-end stops and Stop stack steps)
-      this.schedulePoll()
-      void this.checkKey(waitKey(run.projectId, wait))
+    return undefined
+  }
+
+  /** 2c-1: the waiting step's offline note (StepRecord.offline), saved when it changes */
+  private markOffline(run: WorkflowRun, offline: boolean): void {
+    const step = run.steps.at(-1)
+    if (!step || (step.offline === true) === offline) return
+    if (offline) step.offline = true
+    else delete step.offline
+    this.save(run)
+  }
+
+  /**
+   * 2c-1: a worker went offline or came back (WorkerSessionWatch, after the reconnect's session events). Waits on its
+   * sessions: the offline note on, or off and checked again (a session that ended while it was away, or is gone, resumes)
+   */
+  onWorkerState(projectId: string, workerId: string, offline: boolean): void {
+    if (this.stopped) return
+    for (const run of this.deps.runs.active()) {
+      if (run.projectId !== projectId || run.status !== 'waiting') continue
+      const wait = run.wait
+      if (!wait || (wait.kind !== 'session' && wait.kind !== 'sessions')) continue
+      const ids = wait.kind === 'session' ? [wait.sessionId] : wait.sessionIds
+      if (!ids.some((id) => run.workerSessions?.[id]?.workerId === workerId)) continue
+      if (offline) this.markOffline(run, true)
+      else {
+        this.markOffline(run, false)
+        this.checkSessionWait(run)
+      }
     }
   }
 
@@ -997,6 +1053,8 @@ export class WorkflowEngine {
       const step = run.steps.at(-1)
       const node = step && this.nodeOf(run, step.nodeId)
       if (!step || !node) return this.end(run, 'failed', 'internal error: the waiting step is missing')
+      // 2c-1: the offline note is about the wait; a step that resumed (its time limit, a cancel) no longer waits
+      delete step.offline
       run.status = 'running'
       const wait = run.wait
       delete run.wait

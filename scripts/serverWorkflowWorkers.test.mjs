@@ -128,3 +128,97 @@ test('Start agents on a worker row records every session it started', async () =
   assert.deepEqual(Object.keys(run.workerSessions).sort(), ['k1', 'k2'])
   assert.deepEqual(run.steps.find((x) => x.nodeId === 'team').server, MAC)
 })
+
+const waitOnWorker = line([node('t', 'trigger.manual'), node('ag', 'action.startAgent', { prompt: 'go', wait: true, timeoutMinutes: 30 }), node('end', 'logic.end')])
+const setSession = (s, patch) => { const x = s.worker.sessions.find((k) => k.id === 'k1'); Object.assign(x, patch); for (const key of Object.keys(patch)) if (patch[key] === undefined) delete x[key] }
+
+test('a wait on a worker session resolves from the watch\'s events (fed as the activity feed is)', async () => {
+  let s
+  s = setup([waitOnWorker], { env: { startSession: (p) => startOnWorker(s)(p) } })
+  const id = s.engine.start('p1', 'w1', { subject: ON_WORKER, inputs: {}, by: 'user' }).id
+  assert.equal((await s.engine.settled('p1', id)).status, 'waiting')
+  setSession(s, { status: 'working' })
+  s.engine.onSessionStatus('p1', 'k1', 'working')
+  setSession(s, { status: 'done' })
+  s.engine.onSessionStatus('p1', 'k1', 'done')
+  const run = await s.engine.settled('p1', id)
+  assert.equal(run.status, 'succeeded', run.error)
+  assert.equal(run.steps.find((x) => x.nodeId === 'ag').outputs.status, 'done')
+})
+
+test('offline: the wait stays open (no exited on a re-arm or a decision event); the step says so; back online clears it', async () => {
+  let s
+  s = setup([waitOnWorker], { env: { startSession: (p) => startOnWorker(s)(p) } })
+  const id = s.engine.start('p1', 'w1', { subject: ON_WORKER, inputs: {}, by: 'user' }).id
+  await s.engine.settled('p1', id)
+  s.worker.offline = true
+  s.engine.onWorkerState('p1', 'wk1', true)
+  s.engine.onSessionDecision('p1', 'k1', 'dismissed')
+  s.engine.recover()
+  let run = s.runs.get('p1', id)
+  assert.equal(run.status, 'waiting')
+  assert.equal(run.steps.at(-1).offline, true)
+  s.worker.offline = false
+  s.engine.onWorkerState('p1', 'wk1', false)
+  run = s.runs.get('p1', id)
+  assert.equal(run.status, 'waiting', 'still idle: not settled')
+  assert.equal(run.steps.at(-1).offline, undefined)
+})
+
+test('reconnect: a session that ended while the worker was away resolves the wait once it is back', async () => {
+  let s
+  s = setup([waitOnWorker], { env: { startSession: (p) => startOnWorker(s)(p) } })
+  const id = s.engine.start('p1', 'w1', { subject: ON_WORKER, inputs: {}, by: 'user' }).id
+  await s.engine.settled('p1', id)
+  s.worker.offline = true
+  s.engine.onWorkerState('p1', 'wk1', true)
+  s.worker.sessions = []
+  s.worker.offline = false
+  s.engine.onSessionStatus('p1', 'k1', 'exited')
+  s.engine.onWorkerState('p1', 'wk1', false)
+  const run = await s.engine.settled('p1', id)
+  assert.equal(run.steps.find((x) => x.nodeId === 'ag').outputs.status, 'exited')
+})
+
+test('reconnect with no session event: a gone session resolves the wait when onWorkerState says back online', async () => {
+  let s
+  s = setup([waitOnWorker], { env: { startSession: (p) => startOnWorker(s)(p) } })
+  const id = s.engine.start('p1', 'w1', { subject: ON_WORKER, inputs: {}, by: 'user' }).id
+  await s.engine.settled('p1', id)
+  s.worker.offline = true
+  s.engine.onWorkerState('p1', 'wk1', true)
+  s.worker.sessions = []
+  s.worker.offline = false
+  s.engine.onWorkerState('p1', 'wk1', false)
+  const run = await s.engine.settled('p1', id)
+  const step = run.steps.find((x) => x.nodeId === 'ag')
+  assert.equal(step.outputs.status, 'exited')
+  assert.equal(step.offline, undefined)
+})
+
+test('a home restart while the worker is down keeps the wait (arm skips an offline worker\'s session)', async () => {
+  let s
+  s = setup([waitOnWorker], { env: { startSession: (p) => startOnWorker(s)(p) } })
+  const id = s.engine.start('p1', 'w1', { subject: ON_WORKER, inputs: {}, by: 'user' }).id
+  await s.engine.settled('p1', id)
+  s.worker.offline = true
+  const again = new WorkflowEngine({ projects: s.projects, runs: new WorkflowRunStore(s.runsDir), env: s.env, view: s.view, timers: { set: () => ({}), clear() {} } })
+  again.recover()
+  const stored = new WorkflowRunStore(s.runsDir).get('p1', id)
+  assert.equal(stored.status, 'waiting')
+  assert.equal(stored.steps.at(-1).offline, true)
+})
+
+test('the step\'s own timeout still applies while the worker is offline', async () => {
+  let s
+  s = setup([waitOnWorker], { env: { startSession: (p) => startOnWorker(s)(p) } })
+  const id = s.engine.start('p1', 'w1', { subject: ON_WORKER, inputs: {}, by: 'user' }).id
+  await s.engine.settled('p1', id)
+  s.worker.offline = true
+  s.engine.onWorkerState('p1', 'wk1', true)
+  await s.tick(31 * 60_000)
+  const run = await s.engine.settled('p1', id)
+  assert.equal(run.status, 'failed')
+  assert.match(run.steps.find((x) => x.nodeId === 'ag').error, /did not finish within 30 minutes/)
+  assert.equal(run.steps.find((x) => x.nodeId === 'ag').offline, undefined, 'the note goes once the step stops waiting')
+})
