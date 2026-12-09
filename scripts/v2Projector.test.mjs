@@ -131,11 +131,11 @@ test('git rows: one host key per repository, status fields only when known, miss
   const { slice } = projectV2(fixture())
   assert.deepEqual(Object.keys(slice.hostWorktrees), ['r1 local', 'r2 local'])
   assert.deepEqual(slice.hostWorktrees['r1 local'], [
-    { path: '/r/one', repoId: 'r1', isMain: true, branch: 'main', head: 'aaa', dirty: false, ahead: 0, behind: 2 },
-    { path: '/r/one-feat', repoId: 'r1', isMain: false, branch: 'feat' },
-    { path: '/r/one-gone', repoId: 'r1', isMain: false, branch: 'gone', prunable: true }
+    { worktreeId: 'w-main', path: '/r/one', repoId: 'r1', isMain: true, branch: 'main', head: 'aaa', dirty: false, ahead: 0, behind: 2 },
+    { worktreeId: 'w-feat', path: '/r/one-feat', repoId: 'r1', isMain: false, branch: 'feat' },
+    { worktreeId: 'w-gone', path: '/r/one-gone', repoId: 'r1', isMain: false, branch: 'gone', prunable: true }
   ])
-  assert.deepEqual(slice.hostWorktrees['r2 local'], [{ path: '/r/two', repoId: 'r2', isMain: true }])
+  assert.deepEqual(slice.hostWorktrees['r2 local'], [{ worktreeId: 'w2-main', path: '/r/two', repoId: 'r2', isMain: true }])
 })
 
 test('sessions with and without a pty, queues, and the pending agent id', () => {
@@ -472,7 +472,7 @@ test('a main checkout whose path differs from the repository path', () => {
   const { slice, ids } = projectV2(p)
   assert.equal(ids.worktreeByPath['/r/two'], '__primary__:r2')
   assert.equal(ids.worktreeByPath['/srv/two'], '__primary__:r2')
-  assert.deepEqual(slice.hostWorktrees['r2 local'], [{ path: '/srv/two', repoId: 'r2', isMain: true }])
+  assert.deepEqual(slice.hostWorktrees['r2 local'], [{ worktreeId: 'w2-main', path: '/srv/two', repoId: 'r2', isMain: true }])
   assert.equal(slice.project.repositories[1].path, '/r/two')
 })
 
@@ -671,7 +671,7 @@ test('worker servers: a worker row has worker (and workerOffline while offline);
   const rows = (p) => projectV2(p).slice.hostWorktrees['r1 local']
   const online = rows(workerFixture(false))
   assert.deepEqual(online.find((r) => r.path === '/b/one-remote'), {
-    path: '/b/one-remote', repoId: 'r1', isMain: false, branch: 'remote', worker: { id: 'w1', name: 'Server B' }
+    worktreeId: 'w-remote', path: '/b/one-remote', repoId: 'r1', isMain: false, branch: 'remote', worker: { id: 'w1', name: 'Server B' }
   })
   const home = online.find((r) => r.path === '/r/one-feat')
   assert.equal(Object.hasOwn(home, 'worker'), false)
@@ -721,5 +721,5 @@ test("2c-2b: a worker's main row keeps its own id, is an instance, and leaves ho
   assert.equal(repo.worktrees.some((w) => w.id === 'w-bmain' && w.path === '/b/one'), true, 'an instance of its own')
   assert.equal((repo.primaryTerminals ?? []).some((t) => t.sessionId === 's8'), false, "its saved sessions are not the primary tab's")
   const row = slice.hostWorktrees['r1 local'].find((r) => r.path === '/b/one')
-  assert.deepEqual(row, { path: '/b/one', repoId: 'r1', isMain: true, branch: 'main', worker: { id: 'w1', name: 'Server B' } })
+  assert.deepEqual(row, { worktreeId: 'w-bmain', path: '/b/one', repoId: 'r1', isMain: true, branch: 'main', worker: { id: 'w1', name: 'Server B' } })
 })

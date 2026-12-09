@@ -10,7 +10,7 @@ import type {
   ChangedFileStatus,
   ChangesSource,
   CommitInfo,
-  GitWorktreeInfo,
+  ListedWorktree,
   WorktreeChanges,
   WorktreeStatus
 } from '../shared/types'
@@ -103,9 +103,9 @@ export async function isInDefaultBranch(repoPath: string, ref: string): Promise<
   return false
 }
 
-export function parseWorktreeList(porcelain: string, platform: NodeJS.Platform = process.platform): GitWorktreeInfo[] {
-  const entries: GitWorktreeInfo[] = []
-  let current: Partial<GitWorktreeInfo> = {}
+export function parseWorktreeList(porcelain: string, platform: NodeJS.Platform = process.platform): ListedWorktree[] {
+  const entries: ListedWorktree[] = []
+  let current: Partial<ListedWorktree> = {}
   for (const line of porcelain.split(/\r?\n/)) {
     if (line.startsWith('worktree ')) {
       const path = line.slice('worktree '.length)
@@ -136,7 +136,7 @@ export function parseWorktreeList(porcelain: string, platform: NodeJS.Platform =
  * are, so this is cheap enough to poll often. Dirty/ahead/behind come from
  * worktreeStatuses instead.
  */
-export async function listWorktrees(repoPath: string): Promise<GitWorktreeInfo[]> {
+export async function listWorktrees(repoPath: string): Promise<ListedWorktree[]> {
   const out = await git(repoPath, ['worktree', 'list', '--porcelain'])
   return parseWorktreeList(out)
 }

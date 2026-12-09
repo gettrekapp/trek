@@ -497,6 +497,11 @@ export interface OpenedProject {
 }
 
 export interface GitWorktreeInfo {
+  /**
+   * The v2 worktree id, set by the desktop projector. Rows are told apart by it, never by path: two servers' rows can
+   * share one (a worker's clone at home's path).
+   */
+  worktreeId: string
   path: string
   /** Stamped by the multi-host aggregation layer; undefined = local */
   serverId?: string
@@ -525,6 +530,9 @@ export interface GitWorktreeInfo {
   /** Worker servers: the row's worker is not connected; the row is its last known state */
   workerOffline?: boolean
 }
+
+/** A row as `git worktree list` gives it, before it has an id (the host's and the server's git listings) */
+export type ListedWorktree = Omit<GitWorktreeInfo, 'worktreeId'>
 
 /**
  * Per-worktree git state, polled separately from the worktree list: reading it

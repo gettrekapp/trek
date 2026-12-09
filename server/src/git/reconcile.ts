@@ -3,7 +3,7 @@
 // rows exist and their branch, head and status.
 import { basename } from 'node:path'
 import type { Repository, Worktree } from '../../../src/shared/model/types'
-import type { GitWorktreeInfo, WorktreeStatus } from '../../../src/shared/types'
+import type { ListedWorktree, WorktreeStatus } from '../../../src/shared/types'
 import { MAX_REVIEW_COMMENTS } from '../../../src/shared/review.ts'
 import { realOrResolved as real } from '../repos.ts'
 import { fitsOnePrompt, lastRevision } from '../review/draft.ts'
@@ -51,7 +51,7 @@ function foldReview(first: Worktree, other: Worktree): void {
   }
 }
 
-export function reconcileWorktrees(repo: Repository, listed: readonly GitWorktreeInfo[], newId: () => string): Reconciled {
+export function reconcileWorktrees(repo: Repository, listed: readonly ListedWorktree[], newId: () => string): Reconciled {
   let membershipChanged = false
   let headsChanged = false
 
@@ -80,7 +80,7 @@ export function reconcileWorktrees(repo: Repository, listed: readonly GitWorktre
   // git's own main checkout then shows as an ordinary worktree.
   const mainReal = real(repo.worktrees.find((w) => w.isMain)?.path ?? repo.path)
   const mainInfo = listed.find((i) => real(i.path) === mainReal) ?? listed.find((i) => i.isMain)
-  const entries: GitWorktreeInfo[] = []
+  const entries: ListedWorktree[] = []
   for (const i of listed) {
     if (i === mainInfo) entries.push({ ...i, isMain: true })
     else if (!i.prunable && real(i.path) !== mainReal) entries.push({ ...i, isMain: false })

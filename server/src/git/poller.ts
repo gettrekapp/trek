@@ -6,7 +6,7 @@ import { parseTopic, projectTopic } from '../../../src/shared/model/topics.ts'
 import type { HealthWarning, Project, Repository } from '../../../src/shared/model/types'
 import type { ActivityEvent } from '../../../src/shared/plugins/activity.ts'
 import type { RemoteRepo } from '../../../src/shared/protocolV2'
-import type { GitWorktreeInfo, WorktreeStatus } from '../../../src/shared/types'
+import type { ListedWorktree, WorktreeStatus } from '../../../src/shared/types'
 import type { ProjectState } from '../projects/state.ts'
 import { realOrResolved as real } from '../repos.ts'
 import type { TopicHub } from '../topicHub.ts'
@@ -14,7 +14,7 @@ import { Coalescer } from './coalescer.ts'
 import { applyStatuses, reconcileWorktrees } from './reconcile.ts'
 
 export interface GitReader {
-  listWorktrees(repoPath: string): Promise<GitWorktreeInfo[]>
+  listWorktrees(repoPath: string): Promise<ListedWorktree[]>
   worktreeStatuses(worktreePaths: string[]): Promise<WorktreeStatus[]>
 }
 
@@ -241,7 +241,7 @@ export class GitPoller {
       this.warn(key, `${use.path} (used by ${names}) is not a registered repo; run \`trek-server add ${use.path}\` on the server`)
       return { listed: false, stale: false }
     }
-    let listed: GitWorktreeInfo[]
+    let listed: ListedWorktree[]
     try {
       listed = await this.git.listWorktrees(registered.path)
     } catch (err) {
@@ -263,7 +263,7 @@ export class GitPoller {
     return { listed: true, stale }
   }
 
-  private applyList(projectId: string, key: string, listed: GitWorktreeInfo[]): boolean {
+  private applyList(projectId: string, key: string, listed: ListedWorktree[]): boolean {
     const project = this.find(projectId)
     const repo = project && this.repoOf(project, key)
     if (!repo) return false

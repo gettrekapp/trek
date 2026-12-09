@@ -152,6 +152,7 @@ function dormantTerminal(session: Session): PersistedTerminal {
 
 function gitRow(repoId: string, worktree: Worktree): GitWorktreeInfo {
   return {
+    worktreeId: worktree.id,
     path: worktree.path,
     repoId,
     isMain: worktree.isMain,
