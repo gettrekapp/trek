@@ -218,3 +218,38 @@ test("same path: a worker whose clone is at home's clone path shows its main che
   const again = composeWithIndex(home(), [{ workerId: 'k1', name: 'Box', index: 1, project: clash, offline: false, repoMap: { hr: 'wr' }, status: { state: 'connected' } }], undefined, undefined)
   assert.deepEqual(again.project.repositories[0].worktrees.map((w) => `${w.id}@${w.server?.id ?? 'home'}`), ['hmain@home', 'h1@home', 'kmain@k1'])
 })
+
+test("F1: legacyPathView drops worker rows at home's paths or another worker row's (first shown wins); keeps the rest and home's untouched", async () => {
+  const { legacyPathView, legacyHiddenRows } = await import('../server/src/workers/overlay.ts')
+  const h = home()
+  const k1 = workerProject()
+  k1.repositories[0].worktrees.push(wt('k1h', 'same-as-home', { path: '/w/feat-a' }), wt('k1r', 'same-as-repo', { path: '/h/r' }), wt('k1s', 'shared', { path: '/shared' }))
+  const k2 = workerProject()
+  k2.repositories[0].worktrees = [wt('k2s', 'shared-too', { path: '/shared' }), wt('k2w', 'fine')]
+  h.workers.push({ id: 'k2', url: 'ws://y', name: 'Two', accepting: true })
+  const views = [
+    { workerId: 'k1', name: 'Box', index: 1, project: k1, offline: false, repoMap: { hr: 'wr' }, status: { state: 'connected' } },
+    { workerId: 'k2', name: 'Two', index: 2, project: k2, offline: false, repoMap: { hr: 'wr' }, status: { state: 'connected' } }
+  ]
+  const full = composeProject(h, views, undefined, undefined)
+  const before = structuredClone(full)
+  const legacy = legacyPathView(full)
+  assert.deepEqual(legacy.repositories[0].worktrees.map((r) => `${r.id}@${r.server?.id ?? 'home'}`), ['hmain@home', 'h1@home', 'kmain@k1', 'k1w@k1', 'k1s@k1', 'k2w@k2'])
+  assert.deepEqual(full, before, 'the full view is not changed')
+  assert.deepEqual([...legacyHiddenRows(full)].sort(), ['k1h', 'k1r', 'k2s'])
+  // Nothing to hide: the same object
+  const plain = composeProject(home(), [views[0]].map((v) => ({ ...v, project: workerProject() })), undefined, undefined)
+  assert.equal(legacyPathView(plain), plain)
+  const noWorkers = home()
+  delete noWorkers.workers
+  assert.equal(legacyPathView(noWorkers), noWorkers)
+})
+
+test('F1: legacyAttentionView drops the entries of hidden rows only', async () => {
+  const { legacyAttentionView } = await import('../server/src/workers/overlay.ts')
+  const e = (projectId, worktreeId, sessionId) => ({ projectId, worktreeId, sessionId, title: sessionId, status: 'attention', since: 1, projectName: 'P' })
+  const topic = { entries: [e('hp', 'k1h', 'a'), e('hp', 'h1', 'b'), e('hp', null, 'g'), e('other', 'k1h', 'c')] }
+  const out = legacyAttentionView(topic, new Map([['hp', new Set(['k1h'])]]))
+  assert.deepEqual(out.entries.map((x) => x.sessionId), ['b', 'g', 'c'])
+  assert.equal(legacyAttentionView(topic, new Map()), topic, 'nothing hidden: the same object')
+})

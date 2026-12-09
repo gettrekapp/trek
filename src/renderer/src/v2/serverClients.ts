@@ -4,6 +4,7 @@
 // token change or a URL save, call `connection.reconnect()` on the entry.
 import { ServerRegistry, type RegisteredServer } from '../../../shared/client/index.ts'
 import { ipcSocketFactory } from './ipcSocket.ts'
+import { CLIENT_CAPABILITIES } from '../../../shared/protocolV2.ts'
 import { version } from '../../../../package.json'
 
 let registry: ServerRegistry | null = null
@@ -16,7 +17,9 @@ function servers(): ServerRegistry {
   registry ??= new ServerRegistry({
     createSocket: ipcSocketFactory(window.api.v2Socket),
     client: CLIENT_NAME,
-    clientVersion: CLIENT_VERSION
+    clientVersion: CLIENT_VERSION,
+    // F1: rows go by worktree id here, so the server sends worker rows at home's paths too
+    capabilities: CLIENT_CAPABILITIES
   })
   return registry
 }

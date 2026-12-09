@@ -176,7 +176,26 @@ export interface HelloFrame {
   pairingCode?: string
   /** With `pairingCode`: the device's name, for the token's name (`phone-<deviceName>`) */
   deviceName?: string
+  /**
+   * What this client can do that a server cannot otherwise tell (`CLIENT_CAPABILITY` values; at most 64,
+   * each at most 64 characters). A server older than them ignores the field.
+   */
+  capabilities?: string[]
 }
+
+/** `hello.capabilities` values: what a client declares it can do (the reverse of `welcome.capabilities`). */
+export const CLIENT_CAPABILITY = {
+  /**
+   * Worker servers, same path: the client keys worktree rows by id, not by path, so it can show a worker's row at one
+   * of home's paths (a second Mac with the same folder layout). Without it, the server leaves out of its project topics
+   * (and of its attention topic) every worker row at one of home's repository or worktree paths, or at a path a worker
+   * row before it already has: such a client maps a path to one row and would send home's row's calls to the worker.
+   */
+  rowsById: 'rowsById'
+} as const
+
+/** The capabilities this repository's clients (the desktop, its main process, the phone, home's worker links) declare. */
+export const CLIENT_CAPABILITIES: readonly string[] = [CLIENT_CAPABILITY.rowsById]
 
 export interface ReqFrame {
   type: 'req'

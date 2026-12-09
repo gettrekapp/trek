@@ -196,3 +196,77 @@ test('emit serializes the event frame once, however many subscribers take it', (
   assert.equal(hub.eventSubscriberCount('project:p'), 3)
   assert.equal(hub.eventSubscriberCount('project:nope'), 0)
 })
+
+test('F1: a subscriber with a view gets the view: its snapshot at subscribe, its patches after, the same rev; others get the full topic', () => {
+  const hub = new TopicHub()
+  const calls = []
+  hub.setView('odd', (topic, snap) => {
+    calls.push(topic)
+    const items = snap.items.filter((n) => n % 2 === 1)
+    return items.length === snap.items.length ? snap : { ...snap, items }
+  })
+  hub.publish('attention', { items: [1, 2] })
+  const full = recorder()
+  const viewed = { ...recorder(), view: 'odd' }
+  const plain = hub.subscribe('attention', full)
+  let state = hub.subscribe('attention', viewed)
+  assert.deepEqual(plain.snapshot, { items: [1, 2] })
+  assert.deepEqual(state, { snapshot: { items: [1] }, rev: 0 })
+  hub.publish('attention', { items: [1, 2, 4] }) // nothing new in the view: an empty patch keeps its rev in step
+  hub.publish('attention', { items: [1, 2, 4, 5] })
+  assert.deepEqual(viewed.sent.map((p) => [p.rev, p.ops.length > 0]), [[1, false], [2, true]])
+  for (const patch of viewed.sent) {
+    const outcome = applyStatePatch(state, patch)
+    assert.equal(outcome.kind, 'applied')
+    state = outcome.state
+  }
+  assert.deepEqual(state, { snapshot: { items: [1, 5] }, rev: 2 })
+  assert.equal(full.sent.length, 2)
+  assert.deepEqual(hub.subscribe('attention', { ...recorder(), view: 'odd' }), state, 'a later subscriber with the view starts from the same view state')
+  // The view is computed once per publish, not once per subscriber
+  const before = calls.length
+  hub.publish('attention', { items: [7] })
+  assert.equal(calls.length - before, 1)
+})
+
+test('F1: an unknown view name gets the full topic; a view stops being computed once nobody uses it', () => {
+  const hub = new TopicHub()
+  let n = 0
+  hub.setView('v', (_t, snap) => {
+    n += 1
+    return snap
+  })
+  hub.publish('server', { a: 1 })
+  const other = { ...recorder(), view: 'nope' }
+  assert.deepEqual(hub.subscribe('server', other).snapshot, { a: 1 })
+  const viewed = { ...recorder(), view: 'v' }
+  hub.subscribe('server', viewed)
+  hub.unsubscribe('server', viewed)
+  hub.publish('server', { a: 2 })
+  const after = n
+  hub.publish('server', { a: 3 })
+  assert.equal(n, after, 'no subscriber with the view: not computed')
+  assert.equal(other.sent.length, 2)
+})
+
+test('F1: a view that throws is logged and its subscribers are dropped, never sent the full topic', () => {
+  const hub = new TopicHub()
+  let fail = false
+  hub.setView('v', (_t, snap) => {
+    if (fail) throw new Error('boom')
+    return snap
+  })
+  hub.publish('server', { a: 1 })
+  const viewed = { ...recorder(), view: 'v' }
+  hub.subscribe('server', viewed)
+  fail = true
+  const warn = console.warn
+  console.warn = () => {}
+  try {
+    hub.publish('server', { a: 2 })
+  } finally {
+    console.warn = warn
+  }
+  assert.equal(viewed.sent.length, 0)
+  assert.equal(hub.isSubscribed('server', viewed), false)
+})

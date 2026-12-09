@@ -23,6 +23,8 @@ export interface RegistryOptions {
   timers?: Timers
   client?: string
   clientVersion?: string
+  /** Each connection's hello capabilities (ServerConnectionOptions.capabilities) */
+  capabilities?: readonly string[]
 }
 
 type StatusListener = (e: { id: string; status: ConnectionStatus; message: string }) => void
@@ -53,7 +55,8 @@ export class ServerRegistry {
       createSocket: this.opts.createSocket,
       timers: this.opts.timers,
       client: this.opts.client,
-      clientVersion: this.opts.clientVersion
+      clientVersion: this.opts.clientVersion,
+      capabilities: this.opts.capabilities
     })
     // Mirror first: welcome listeners run in order, so the subscribes go out
     // before the pty re-attach replays.

@@ -60,6 +60,8 @@ export interface ConnectionOptions {
   timers?: Timers
   client?: string
   clientVersion?: string
+  /** The hello's `capabilities` (CLIENT_CAPABILITY values: what this client can do); unset or empty: none sent */
+  capabilities?: readonly string[]
   requestTimeoutMs?: number
 }
 
@@ -306,7 +308,8 @@ export class ServerConnection {
             protocolVersion: PROTOCOL_VERSION_V2,
             token: this.token,
             client: this.opts.client ?? 'trek-client',
-            clientVersion: this.opts.clientVersion ?? '0'
+            clientVersion: this.opts.clientVersion ?? '0',
+            ...(this.opts.capabilities?.length ? { capabilities: [...this.opts.capabilities] } : {})
           })
         )
       } catch (err) {

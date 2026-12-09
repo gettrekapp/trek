@@ -17,17 +17,44 @@ export interface Subscriber {
    * subscriber of one emit (a clip is serialized once, not once per window).
    */
   event?(event: string, payload: unknown, frame: () => string): boolean
+  /**
+   * The name of a view (`setView`) this subscriber gets every topic through: its subscribe snapshot
+   * and its patches are the view's (F1: a client that keys rows by path). Unset, or a name no view
+   * has: the topic itself. Read at subscribe and at each publish.
+   */
+  view?: string
 }
+
+/** A view of a topic's snapshot (pure: the same snapshot gives an equal result; return the snapshot itself for no change) */
+export type TopicView = (topic: Topic, snapshot: unknown) => unknown
 
 interface TopicEntry {
   snapshot: unknown
   rev: number
   subscribers: Set<Subscriber>
+  /** Each view's snapshot at `rev`, kept while a subscriber uses it */
+  views: Map<string, unknown>
 }
 
 export class TopicHub {
   private topics = new Map<Topic, TopicEntry>()
   private subscribeListeners = new Set<(topic: Topic) => void>()
+  private viewFns = new Map<string, TopicView>()
+
+  /**
+   * Registers a view: a subscriber whose `view` is `name` gets `view(topic, snapshot)` in place of
+   * each snapshot, and the diff between two of those as each patch. The rev is the topic's: a
+   * publish that leaves the view unchanged sends its subscribers an empty patch. A view that throws
+   * drops its subscribers (logged); they are never sent the topic itself instead.
+   */
+  setView(name: string, view: TopicView): void {
+    this.viewFns.set(name, view)
+    for (const entry of this.topics.values()) entry.views.delete(name)
+  }
+
+  private viewOf(subscriber: Subscriber): string | undefined {
+    return subscriber.view !== undefined && this.viewFns.has(subscriber.view) ? subscriber.view : undefined
+  }
 
   /**
    * Called after a subscriber joins a topic it was not on. Runs inside subscribe(),
@@ -64,16 +91,42 @@ export class TopicHub {
   publish(topic: Topic, snapshot: unknown): void {
     const entry = this.topics.get(topic)
     if (!entry) {
-      this.topics.set(topic, { snapshot, rev: 0, subscribers: new Set() })
+      this.topics.set(topic, { snapshot, rev: 0, subscribers: new Set(), views: new Map() })
       return
     }
     const ops = diffJson(entry.snapshot, snapshot)
     if (ops.length === 0) return
     entry.snapshot = snapshot
     entry.rev += 1
-    for (const subscriber of [...entry.subscribers]) {
+    // Each view in use: its new snapshot and its patch, once per publish
+    const viewOps = new Map<string, PatchOp[] | Error>()
+    const inUse = new Set<string>()
+    for (const subscriber of entry.subscribers) {
+      const name = this.viewOf(subscriber)
+      if (name !== undefined) inUse.add(name)
+    }
+    for (const name of [...entry.views.keys()]) if (!inUse.has(name)) entry.views.delete(name)
+    for (const name of inUse) {
+      const prev = entry.views.get(name)
       try {
-        subscriber.send(topic, entry.rev, ops)
+        const next = this.viewFns.get(name)!(topic, snapshot)
+        viewOps.set(name, diffJson(prev, next))
+        entry.views.set(name, next)
+      } catch (err) {
+        console.warn(`topic ${topic}: view ${name} failed; dropping its subscribers`, err)
+        entry.views.delete(name)
+        viewOps.set(name, err as Error)
+      }
+    }
+    for (const subscriber of [...entry.subscribers]) {
+      const name = this.viewOf(subscriber)
+      const own = name === undefined ? ops : viewOps.get(name)!
+      if (own instanceof Error) {
+        this.unsubscribeAll(subscriber)
+        continue
+      }
+      try {
+        subscriber.send(topic, entry.rev, own)
       } catch (err) {
         console.warn(`topic ${topic}: dropping subscriber after send failed`, err)
         this.unsubscribeAll(subscriber)
@@ -90,6 +143,13 @@ export class TopicHub {
   subscribe(topic: Topic, subscriber: Subscriber): { snapshot: unknown; rev: number } | undefined {
     const entry = this.topics.get(topic)
     if (!entry) return undefined
+    const name = this.viewOf(subscriber)
+    let snapshot = entry.snapshot
+    if (name !== undefined) {
+      // Before joining: a view that throws refuses the subscribe (never the topic itself)
+      if (!entry.views.has(name)) entry.views.set(name, this.viewFns.get(name)!(topic, entry.snapshot))
+      snapshot = entry.views.get(name)
+    }
     const joined = !entry.subscribers.has(subscriber)
     entry.subscribers.add(subscriber)
     if (joined) {
@@ -101,7 +161,7 @@ export class TopicHub {
         }
       }
     }
-    return { snapshot: entry.snapshot, rev: entry.rev }
+    return { snapshot, rev: entry.rev }
   }
 
   /**

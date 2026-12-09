@@ -11,6 +11,7 @@
 // connection's status and welcome, so no token can reach it.
 import { ServerRegistry, type ConnectionStatus, type RegisteredServer, type SocketFactory, type Timers } from '../shared/client/index.ts'
 import type { AppServer } from './appServersRules.ts'
+import { CLIENT_CAPABILITIES } from '../shared/protocolV2.ts'
 import type { AppServerLink, AppServersChanged } from '../shared/types.ts'
 
 /** At most this many connections; an entry beyond it shows TOO_MANY_SERVERS. */
@@ -95,7 +96,9 @@ export function createServerLinks(deps: ServerLinksDeps): ServerLinks {
     createSocket: deps.createSocket,
     timers: deps.timers,
     client: 'trek-desktop-main',
-    clientVersion: deps.clientVersion
+    clientVersion: deps.clientVersion,
+    // F1: the same app as the windows: rows by worktree id
+    capabilities: CLIENT_CAPABILITIES
   })
   /** The token each connection was made with, by entry id: a sync compares against it */
   const linkTokens = new Map<string, string>()

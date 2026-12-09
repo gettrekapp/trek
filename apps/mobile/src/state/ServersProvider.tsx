@@ -5,7 +5,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AppState, type AppStateStatus } from 'react-native'
 import * as Notifications from 'expo-notifications'
-import { ServerRegistry, globalSocketFactory, type ConnectionStatus, type RegisteredServer, type AttentionEntry } from '../shared.ts'
+import { CLIENT_CAPABILITIES, ServerRegistry, globalSocketFactory, type ConnectionStatus, type RegisteredServer, type AttentionEntry } from '../shared.ts'
 import { bumpGenerations, type Generations } from '../logic/generations.ts'
 import { attentionKey, mergeAttention, newItems, notificationContent, takesWorkflowDecisions, type AttentionItem } from '../logic/attention.ts'
 import { createDemoSocketFactory, DemoServer, DEMO_ENTRY, DEMO_PROJECT_ID, DEMO_SERVER_ID, DEMO_TOKEN, isDemoUrl } from '../demo/index.ts'
@@ -55,7 +55,7 @@ export function ServersProvider({ children }: { children: ReactNode }): React.JS
     return demoRef.current
   }, [])
   const registry = useMemo(
-    () => new ServerRegistry({ createSocket: createDemoSocketFactory(globalSocketFactory, demoServer), client: 'trek-mobile', clientVersion: CLIENT_VERSION }),
+    () => new ServerRegistry({ createSocket: createDemoSocketFactory(globalSocketFactory, demoServer), client: 'trek-mobile', clientVersion: CLIENT_VERSION, capabilities: CLIENT_CAPABILITIES }),
     [demoServer]
   )
   const [saved, setSaved] = useState<SavedServer[]>([])

@@ -1,6 +1,7 @@
 // Worker servers: the home project as published, with each worker's worktrees appended to the
 // matching repository (approach A, spec section 2). Pure: home's own state is never changed.
 import type { Project, ServerLoad, Session, WorkerStatus, Worktree } from '../../../src/shared/model/types'
+import type { AttentionTopic } from '../../../src/shared/model/topics.ts'
 import type { ServerLabels } from '../../../src/shared/serverLabels.ts'
 import { encodePtyId } from './ptyIds.ts'
 
@@ -162,4 +163,48 @@ export function composeProject(project: Project, views: readonly WorkerView[], h
 /** Who owns each worker row and session, as `composeWithIndex` gives it. */
 export function ownershipIndex(project: Project, views: readonly WorkerView[]): OwnershipIndex {
   return composeWithIndex(project, views, undefined, undefined).index
+}
+
+/**
+ * F1: the worker rows a client that keys rows by path (one older than the same-path follow-up, which
+ * declares no `rowsById` in its hello) must not see: a worker row at one of home's repository or
+ * worktree paths, or at the path of a worker row shown before it (the old overlay's rule, first wins).
+ * Such a client maps a path to one row, so two rows on one path would send home's row's calls to the worker.
+ */
+export function legacyHiddenRows(project: Project): Set<string> {
+  const hidden = new Set<string>()
+  if (!project.workers?.length) return hidden
+  const homePaths = new Set<string>()
+  for (const r of project.repositories) {
+    homePaths.add(r.path)
+    for (const w of r.worktrees) if (w.server === undefined) homePaths.add(w.path)
+  }
+  const shownPaths = new Set<string>()
+  for (const r of project.repositories) {
+    for (const w of r.worktrees) {
+      if (w.server === undefined) continue
+      if (homePaths.has(w.path) || shownPaths.has(w.path)) hidden.add(w.id)
+      else shownPaths.add(w.path)
+    }
+  }
+  return hidden
+}
+
+/** F1: the project as a path-keyed client gets it: `legacyHiddenRows` left out; nothing to hide: `project` itself. */
+export function legacyPathView(project: Project): Project {
+  const hidden = legacyHiddenRows(project)
+  if (hidden.size === 0) return project
+  return {
+    ...project,
+    repositories: project.repositories.map((r) =>
+      r.worktrees.some((w) => hidden.has(w.id)) ? { ...r, worktrees: r.worktrees.filter((w) => !hidden.has(w.id)) } : r
+    )
+  }
+}
+
+/** F1: the attention topic for a path-keyed client: the entries of rows it doesn't see (project id → hidden row ids) left out. */
+export function legacyAttentionView(topic: AttentionTopic, hidden: ReadonlyMap<string, ReadonlySet<string>>): AttentionTopic {
+  const isHidden = (e: AttentionTopic['entries'][number]): boolean => e.worktreeId !== null && hidden.get(e.projectId)?.has(e.worktreeId) === true
+  if (!topic.entries.some(isHidden)) return topic
+  return { ...topic, entries: topic.entries.filter((e) => !isHidden(e)) }
 }

@@ -11,6 +11,7 @@ import {
   CLOSE_REASON_UPGRADE_CLIENT,
   CLOSE_UNAUTHORIZED,
   CLOSE_UNSUPPORTED_VERSION,
+  CLIENT_CAPABILITIES,
   PAIRING_CLOSE_REASON,
   PROTOCOL_VERSION_V2,
   SUPPORTED_PROTOCOL_VERSIONS,
@@ -20,6 +21,8 @@ import {
   type UpdateStatus
 } from '../../src/shared/protocolV2.ts'
 import { welcomeCapabilities } from './capabilities.ts'
+import { connectionView, helloCapabilities, registerClientViews } from './clientViews.ts'
+import { legacyHiddenRows } from './workers/overlay.ts'
 import type { Outcome } from './errors'
 import { isRecord } from './validate.ts'
 import type { ConfigStore } from './configStore'
@@ -358,7 +361,7 @@ export function startServer(
             homeProjectId: projectId,
             homeProject: () => projects.require(projectId),
             originOf: (repo) => readOrigin(repo.path),
-            connect: (url, tk) => new ServerConnection({ url, token: tk, createSocket: globalSocketFactory, client: 'trek-server', clientVersion: daemonVersion }),
+            connect: (url, tk) => new ServerConnection({ url, token: tk, createSocket: globalSocketFactory, client: 'trek-server', clientVersion: daemonVersion, capabilities: CLIENT_CAPABILITIES }),
             onChange: hooks.onChange,
             onName: hooks.onName,
             duplicateOf: hooks.duplicateOf,
@@ -368,6 +371,8 @@ export function startServer(
       })
   // Home's attention lists its workers' sessions too (under the home project).
   if (workers) sessions.setAttentionProjects(() => workers.decoratedAll())
+  // F1: a connection whose hello has no rowsById (a path-keyed client) gets the topics without worker rows at home's paths
+  registerClientViews(hub, () => new Map(workers ? workers.decoratedAll().map((p) => [p.id, legacyHiddenRows(p)]) : []))
   // 2c-1: the project as workflows and MCP tools read it: home's rows plus its workers' rows
   const combined = (projectId: string): Project => {
     const saved = projects.require(projectId)
@@ -1099,7 +1104,8 @@ export function startServer(
           typeof frame.protocolVersion !== 'number' ||
           (frame.token !== undefined && typeof frame.token !== 'string') ||
           (frame.pairingCode !== undefined && (typeof frame.pairingCode !== 'string' || frame.pairingCode.length > 64)) ||
-          (frame.deviceName !== undefined && (typeof frame.deviceName !== 'string' || frame.deviceName.length > 200))
+          (frame.deviceName !== undefined && (typeof frame.deviceName !== 'string' || frame.deviceName.length > 200)) ||
+          helloCapabilities(frame.capabilities) === null
         ) {
           ws.close(1002, 'invalid hello')
           return
@@ -1146,6 +1152,8 @@ export function startServer(
         const entry = auth.entry
         const token = auth.token
         protocolVersion = frame.protocolVersion
+        // F1: set before the first subscribe (none is read before auth)
+        subscriber.view = connectionView(helloCapabilities(frame.capabilities) ?? [])
         authed.set(ws, entry.hash)
         disconnectCaller = plugins?.connect(caller, (event, payload) => events.send(event, payload))
         if (frame.client === PHONE_CLIENT) {

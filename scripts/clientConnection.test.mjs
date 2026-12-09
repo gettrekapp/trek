@@ -635,3 +635,11 @@ test('a plugins.list before any welcome is ignored without throwing: there is no
   sock.welcome({ plugins: [{ id: 'voice', version: '1.0.0', defaultEnabled: true }] })
   assert.deepEqual(conn.welcome.plugins.map((p) => p.id), ['voice'], "the welcome's own list, not the early one")
 })
+
+test('F1: capabilities go in the hello when given (a client that keys rows by id says rowsById); none: no field', () => {
+  const server = fakeServer()
+  const conn = new ServerConnection({ url: 'ws://x', token: 't', createSocket: server.factory, timers: fakeTimers().timers, client: 'test', clientVersion: '1', capabilities: ['rowsById'] })
+  conn.connect()
+  server.last().open()
+  assert.deepEqual(server.last().sent[0], { type: 'hello', protocolVersion: 2, token: 't', client: 'test', clientVersion: '1', capabilities: ['rowsById'] })
+})

@@ -138,3 +138,22 @@ test('on a welcome the mirror resubscribes before the ptys re-attach', async () 
   await tick()
   assert.deepEqual(next.sent.filter((f) => f.type === 'req').map((f) => f.method), ['sub.subscribe', 'pty.attach'])
 })
+
+test("F1: the registry's capabilities go in each connection's hello", () => {
+  const server = fakeServer()
+  const reg = new ServerRegistry({ createSocket: server.factory, timers: fakeTimers().timers, client: 't', clientVersion: '1', capabilities: ['rowsById'] })
+  reg.add({ id: 'a', url: 'ws://a', token: 'x' })
+  server.last().open()
+  assert.deepEqual(server.last().sent[0].capabilities, ['rowsById'])
+  reg.remove('a')
+})
+
+test("F1: this repository's clients declare CLIENT_CAPABILITIES (rowsById): the desktop window, its main process, the phone, home's worker links", async () => {
+  const { readFileSync } = await import('node:fs')
+  const { CLIENT_CAPABILITIES } = await import('../src/shared/protocolV2.ts')
+  assert.deepEqual(CLIENT_CAPABILITIES, ['rowsById'])
+  for (const file of ['src/renderer/src/v2/serverClients.ts', 'src/main/serverLinks.ts', 'apps/mobile/src/state/ServersProvider.tsx', 'server/src/server.ts']) {
+    const text = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8')
+    assert.match(text, /capabilities: CLIENT_CAPABILITIES/, file)
+  }
+})

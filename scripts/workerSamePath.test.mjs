@@ -69,3 +69,17 @@ test("Discard and Promote on the worker's rows name the worker's rows; home's na
     ['worktree.promote', 'kfeat']
   ])
 })
+
+test("F1: a path-keyed (older) client is sent the project without the worker's rows at home's paths: a path maps to home's row only", async () => {
+  const { legacyPathView } = await import('../server/src/workers/overlay.ts')
+  const { connectionView, LEGACY_PATH_VIEW } = await import('../server/src/clientViews.ts')
+  assert.equal(connectionView([]), LEGACY_PATH_VIEW, 'no rowsById in its hello')
+  const sent = legacyPathView(combined())
+  const rows = sent.repositories[0].worktrees
+  assert.deepEqual(rows.map((r) => `${r.id}:${r.path}`), ['hmain:/Users/me/app', 'hfeat:/Users/me/app-feat'])
+  // The old projector's path → row map (last wins) gives home's ids back
+  const byPath = new Map(rows.map((r) => [r.path, r.id]))
+  assert.deepEqual([byPath.get('/Users/me/app'), byPath.get('/Users/me/app-feat')], ['hmain', 'hfeat'])
+  // This desktop declares rowsById and gets the whole view
+  assert.equal(connectionView(['rowsById']), undefined)
+})
