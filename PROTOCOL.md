@@ -181,6 +181,8 @@ new optional field needs no capability: its absence says enough.
 | `workerWorkflows` | Workflows on worker worktrees (2c-1; see [Workflows](#workflows), "Worker worktrees"): `workflow.run` takes a worker's worktree, Create worktree's `server` and `requires`, `WorkflowRun.workerSessions`, `StepRecord.server` and `StepRecord.offline`; steps reach the worker through the hub |
 | `worktreeExec` | `worktree.exec` / `worktree.execCancel` (worker servers 2c-2a; see [Workflows](#workflows), "Worker worktrees"): home's Run command steps run in a worker's worktrees. Only the home server's link token may call them (`UNAUTHORIZED` otherwise). Home forwards them only for its own steps; a worker without it answers `BAD_REQUEST` "`<name>` needs an update to run commands" |
 | `prRefCreate` | `worktree.create`'s `fromPrRef` (2c-2a): a pull request's worktree on a worker, from the ref home resolved. Home turns `fromPr` into it for a worker target; a worker without it answers `BAD_REQUEST` "`<name>` needs an update to check out pull requests" |
+| `workerStacks` | A worker that runs its worktrees' dev stacks for home (2c-2b): `stack.status`/`up`/`down`/`destroy`/`log` forwarded by worktree, and `stack.usageInternal`. A worker without it answers `BAD_REQUEST` "`<name>` needs an update to run stacks" (`details.reason: 'worker'`). Clients show a worker row's Stack panel only when `WorkerStatus.capabilities` lists it |
+| `workerPromote` | A worker that promotes into, and returns from, its own main checkout for home (2c-2b): `worktree.promote` forwarded by worktree, `worktree.demote {server}`, `worktree.primaryFree`. A worker without it answers `BAD_REQUEST` "`<name>` needs an update to promote" (`details.reason: 'worker'`). Clients gate a worker row's Promote items on `WorkerStatus.capabilities` |
 | `pairing` | Phone pairing (see [Phone pairing](#phone-pairing)): `pairing.create`, and a `pairingCode` redeemed at `hello`. Every server; a phone reaches the local one only through its phone listener (`phoneAccess`) |
 | `update` | This server can update itself (see [Updating the server](#updating-the-server)): `update.status`, `update.check` and `update.apply`, and the `update.changed` event to every authenticated connection. Listed only by a release tarball install on macOS or Linux whose build has an update key; never by the local server (it is updated with the app). Decided when the server starts |
 | `pluginInstall` | The server takes `plugins.install` and `plugins.remove` from a client (see [Installed plugins](#installed-plugins)). Not listed when its config has `"plugins": {"remoteInstall": false}`; the local server lists it too. Read from the config as each welcome is sent |
@@ -1130,7 +1132,8 @@ server user), and they follow the protocol's rules:
 | `env.composeFiles` | `{projectId, worktreeId}` | the compose files in the worktree's root |
 | `env.logs` | `{projectId, worktreeId, composeFile?, service, tail?}` | the service's last lines |
 | `stack.status` | `{projectId, worktreeId}` | `StackStatus` |
-| `stack.usage` (`stackLimit`) | `{projectId}` | `{running, max}`: how many of the project's worktrees have a stack starting or running, and its `maxRunningStacks` (`null`: no limit); `TOOL_ERROR` `unsupported` on a Windows server |
+| `stack.usage` (`stackLimit`) | `{projectId, server?}` | `{running, max}`: how many of the project's worktrees have a stack starting or running, and its `maxRunningStacks` (`null`: no limit); `TOOL_ERROR` `unsupported` on a Windows server. `server` (2c-2b), a worker id: that worker's stacks, counted there (home's hub asks the worker's `stack.usageInternal`), against this project's `maxRunningStacks`; absent or `home`: home's own; an unknown id `NOT_FOUND` "no worker `<id>` in this project" |
+| `stack.usageInternal` (`workerStacks`) | `{projectId}` | `{running}`: this server's starting and running stacks in the project (a worker's hidden project). Home's link token only (`UNAUTHORIZED` for any other caller) and only in a worker project (`NOT_FOUND` otherwise). INTERNAL_ONLY: home's hub never forwards a client's call, it is the hub's own (the Start stack queue and `stack.usage {server}`) |
 | `stack.up` | `{projectId, worktreeId, starter}` | `null`; `stack.sh up` runs detached and outlives the server |
 | `stack.down`, `stack.destroy` | `{projectId, worktreeId}` | stack.sh's exit code |
 | `stack.log` | `{projectId, worktreeId, fileId, offset}` | `StackLogChunk`: from `offset` in the file `fileId` names (at most 1 MiB), else the last 64 KiB of the current one |
@@ -1722,7 +1725,7 @@ Request decision answered over MCP: `{kind: 'mcp', terminalId?, sessionTitle?, r
 `WaitCondition`, `run.wait`, is `{kind: 'session', sessionId, timeoutAt, needsBusy?, busySeen?}`, for Start agents
 (`workflowAgents`) `{kind: 'sessions', sessionIds, settled, timeoutAt, busyNeeded?}` (`settled`: the sessions that have, in that order; `busyNeeded`, `workflowReviewLoops`: see above, and Start agents, "Reusing sessions"),
 `{kind: 'time', at}`, for a Request decision `{kind: 'decision', question, options, timeoutAt?}`
-(`question` rendered), for a Run workflow with `wait` (`workflowSubruns`) `{kind: 'run', runId, timeoutAt}` (the child run; see Run workflow), for a Promote (`workflowPrimary`) `{kind: 'primary', repositoryId, queuedAt, timeoutAt, position?}`
+(`question` rendered), for a Run workflow with `wait` (`workflowSubruns`) `{kind: 'run', runId, timeoutAt}` (the child run; see Run workflow), for a Promote (`workflowPrimary`) `{kind: 'primary', repositoryId, queuedAt, timeoutAt, position?, server?}`
 (`position` filled by `workflowRun.get` only, never stored), or for a Start stack (`stackLimit`) `{kind: 'stackSlot', queuedAt, timeoutAt, position?, running?, max?}`
 (`position`, `running` and `max` filled by `workflowRun.get` only, never stored; see Stack slots). With `workflowPrimary`, `primary` is `{repositoryId, branch,
 mainWorktreeId, at, promoting?}` while the run holds a main checkout (`promoting: true` while the hold is provisional: its
@@ -2211,7 +2214,7 @@ An agent's `run_workflow` can start an enabled workflow with a Promote, so it is
     both exist, and a repository whose default has another name (`trunk`, `develop`) and no `origin/HEAD` naming it is
     never free: its Promote waits until its time limit. A look that fails counts as not free.
   - Runs wait for a main checkout in a queue per project and repository, first come, first served. The step's wait is
-    `{kind: 'primary', repositoryId, queuedAt, timeoutAt}`, `queuedAt` the step's start. Only the first in line (the
+    `{kind: 'primary', repositoryId, queuedAt, timeoutAt, server?}` (`server` 2c-2b: the worker whose main checkout), `queuedAt` the step's start. Only the first in line (the
     oldest `queuedAt`, then the lower run id) may take it, and one run at a time; a run that reaches Promote while
     others wait queues behind them, even when the main checkout is free. A Promote first tries at once, and goes on at
     once when it is first and the main checkout is free.
@@ -2305,7 +2308,8 @@ An agent's `run_workflow` can start an enabled workflow with a Promote, so it is
   hold is provisional), and list the run's notes; the place in line is as of the last time the run was read.
 - A person's own promote or demote in a window isn't blocked by a run. A run whose main checkout was changed under it
   fails its Return, or notes it when it ends.
-- **Known gaps.** The queue is per project: a repository registered in two projects has two queues, and two runs from
+- **Per server (2c-2b).** Each server's main checkout has its own line: the `primary` wait is `{kind: 'primary', ..., server?}` (`server` the worker's id, absent for home) and a Promote on a worker's worktree waits for that worker's main checkout (`worktree.primaryFree {server}`), apart from home's queue. `run.primary` and the run's hold (`RunPrimary`) carry `server` (`{id, name}`) for a worker's main checkout. The Promote promotes through `worktree.promote {strict: true, teardown: 'default'}` and notes the ignored entries it deleted from the result's `ignoredCount`. The Return demotes through `worktree.demote {server, expectBranch, carry}`; the automatic return on a worker carries the sessions the run started there (`workerSessions`) as well as those its Promote moved.
+- **Known gaps.** The queue is per project and server: a repository registered in two projects has two queues, and two runs from
   them that both see it free race; the repository's lock and the in-lock re-check fail the second (`the main checkout
   <path> isn't on <branch>`, or another `CONFLICT`) instead of making it wait. A promote or demote can't be aborted
   part-way. A promote that throws after it could not put things back (`… so it was not put back: it is on <branch>
@@ -2322,6 +2326,9 @@ run's `subject`): without one, or when it is gone, they fail `this run's worktre
   the project's worktrees, however it was started (a window, an agent's `start_stack`, a workflow). A stack that is
   stopping doesn't count, and a project without `maxRunningStacks` has no limit, so a Start stack never waits.
   `stack.usage` is the count: `{running, max}`.
+  **Per server (2c-2b).** `maxRunningStacks` counts each server's stacks apart: home's own, and each worker's (the
+  machine that runs them), so every server has its own line (queue) and its own count. A worker's count is its
+  `stack.usageInternal`, compared with this project's limit; `stack.usage {server}` reads it.
 - **Start stack** (`action.startStack`). Config: `starter` (restore a new stack database from the starter dataset),
   `waitUntilRunning` (default on; off goes on once `stack.sh up` has started, the stack still `starting`),
   `runningTimeoutMinutes` (1-240, default 30: how long it waits for the containers; the step fails `the stack wasn't
@@ -2338,8 +2345,8 @@ run's `subject`): without one, or when it is gone, they fail `this run's worktre
     still *stopping* waits in line without taking a turn until it has stopped, then starts.
   - Unless `keepRunning`, the run records the stack (`run.stacks`) just before `stack.up`, so a run that ends,
     however it ends, stops it. With `keepRunning` nothing is recorded: the stack keeps its slot when the run ends.
-- **The wait.** `{kind: 'stackSlot', queuedAt, timeoutAt}` (`queuedAt` the step's start), the run `waiting`. Runs
-  wait in a queue per project, first come, first served: only the first in line (the oldest `queuedAt`, then the lower
+- **The wait.** `{kind: 'stackSlot', queuedAt, timeoutAt, server?}` (`queuedAt` the step's start; `server` (2c-2b) the worker's id, absent for home), the run `waiting`. Runs
+  wait in a queue per project and server, first come, first served: only the first in line (the oldest `queuedAt`, then the lower
   run id) may take a slot, one run at a time, and a run that reaches Start stack while others wait queues behind them,
   even when a slot is free. It is not a wait for a particular worktree. The server looks at the queue every 10 s
   (`QUEUE_POLL_MS`) while any run waits, and at once when a stack of the project starts or stops (a Stop stack, a
@@ -2375,7 +2382,7 @@ run's `subject`): without one, or when it is gone, they fail `this run's worktre
 - **Cancel.** A run cancelled while it waits for a slot leaves the queue; one woken for its turn but with no `stack.up`
   begun lets the turn go at once.
 - `workflowRun.get` fills a waiting Start stack's `wait.position` (1 + the runs waiting ahead of it, so 1 is next),
-  `wait.running` and `wait.max` (the project's `stack.usage` as the queue last counted them, `max` `null` for no
+  `wait.running` and `wait.max` (the `stack.usage` of the wait's server as the queue last counted them, `max` `null` for no
   limit; absent before its first count). The desktop's run view and the phone show `Waiting for a dev stack slot (2nd in line · 3 of 3 running)`
   (without a place or a count when the fields are missing, and `1 running` without a limit) and
   `Stops the dev stack of <branch> when it ends` (`<n> dev stacks`; `Stopping the dev stack of <branch>…` once it has ended), and list the run's notes; the place in line
@@ -2619,8 +2626,18 @@ the step with `NOT_CONNECTED`.
   with no worktree does).
 - **Run quick button** (2c-2a): `[repo_path]` of a worker's worktree is the worker's clone (`Worktree.serverRepoPath`);
   text sent into a Global tab about a worker's worktree starts with the line "(paths are on `<name>`)".
-- **Home only for now.** On a worker's worktree these steps fail before they do anything, with `<step name> isn't
-  available on worker servers yet (<worker name>)`: Start stack, Stop stack, Promote, Return from primary.
+- **Start stack, Stop stack** (2c-2b) run the stack on the worker (`workerStacks`); its URLs are the worker's own
+  (they open on that machine). `maxRunningStacks` counts each server's stacks apart, one line per server.
+  **Promote, Return from primary** (2c-2b) use the worker's own main checkout (`workerPromote`), one line per server.
+  These four steps fail at once while the worker is offline ("`<name>` is offline") or detached ("`<name>` is no
+  longer attached to this project"). A Promote or Start stack already waiting in line keeps waiting, with the offline
+  note, and looks again when the worker is back (a Promote also when the worker's rows change). A detach fails it with
+  "`<name>` is no longer attached to this project". A Start stack waiting until its stack runs keeps looking while
+  the worker is offline. A run that ends while its worker is offline leaves the stack running (note "Dev stack of
+  `<branch>` left running: `<name>` offline") or the branch in the worker's main checkout ("`<branch>` left in
+  `<name>`'s main checkout: offline"). Home stops or returns it when the worker is back, with a second note. The list
+  is in home's memory: a home restart forgets it, and recovery adds it again while the worker is still offline. A
+  detach drops it with a note.
 - **Triggers** (2c-2a). The PR and ticket triggers read the combined view: a PR linked to a branch checked out on a
   worker, or a ticket linked on one, starts its runs on the worker's row (the PR watch polls it with home's provider;
   its prompts and notices stay on home's worktrees). A schedule's pinned worktree may be a worker's too. While that
@@ -2943,6 +2960,8 @@ branch checked out anywhere in the project (home or any connected worker) is ref
 `CONFLICT`; home's main checkout counts, so a worker cannot take the branch home's main checkout is on. On the worker, the project made by `worker.bind` has `workerOf: {serverId, projectId, bridged?}`: it is
 left out of that server's `project.list`, its `server` topic project list and its `attention` topic.
 
+**Main checkout rows (2c-2b).** A worker's main checkout is a row of the overlay too (`isMain: true`, with `server`): clients label it "main checkout · `<name>`" and use it for that worker's Stack panel and Promote. Home's own main checkout is the only `isMain` row without `server`; "the main checkout" of a repository is per server. A branch on home and on a worker (a worker's main checkout is on its default branch too) names home's row when a client or an MCP tool resolves it by branch or name.
+
 **Placement.** `server.load` answers `{runningAgents, loadavg1, cpus}` (`loadavg1` is `null` on Windows, else rounded to 0.1).
 Home polls each connected worker every 15 s and reads its own load in process. `worktree.create` takes
 `server?: 'auto' | 'home' | <workerId>`; absent means `'home'`, so a client that does not send it keeps
@@ -2960,7 +2979,7 @@ creates at home for `auto`.
 forwarded to the worker, with `projectId` (and `repoId`) rewritten to the worker's, when the worktree,
 session or pty they name is a worker's: `worktree.remove`, `worktree.teardownPlan`, `worktree.load`,
 `worktree.unload`, `worktree.pull`, `worktree.push`, `worktree.changes`, `worktree.diff`, `worktree.commits`,
-`worktree.dirty`, `worktree.exec`, `worktree.execCancel`, `session.start`, `session.restart`, `session.close`, `session.rename`, `session.sendPrompt`,
+`worktree.dirty`, `worktree.exec`, `worktree.execCancel`, `worktree.promote`, `stack.status`, `stack.up`, `stack.down`, `stack.destroy`, `stack.log`, `session.start`, `session.restart`, `session.close`, `session.rename`, `session.sendPrompt`,
 `session.enqueue`, `session.setQueue`, `session.dequeue`, `session.markComplete`, `session.seen`,
 `session.dismissDecision`, `session.requestDecision`, `review.add`, `review.edit`, `review.remove`, `review.clear`, `review.send`, and
 the `pty.*` calls. After a forwarded call succeeds, home waits until its mirror of the worker has reached the
@@ -2970,19 +2989,30 @@ sees a worker's rev). `session.start` and `session.restart` answer the new pty's
 worker answers `NOT_CONNECTED`. A forwarded call is recorded (worktree history, who did it) on the worker, under
 home's token there, not in home's history (phase 2). Home's call to the worker times out after the SDK's 60 s,
 except `worktree.create` (7 minutes: it may fetch), `worktree.remove` with a `teardown` (10 minutes, as a
-client's own teardown request) and `worktree.pull` / `worktree.push` (3 minutes); a timeout answers `TIMEOUT`.
+client's own teardown request) and `worktree.pull` / `worktree.push` (3 minutes); 2c-2b adds `stack.down` / `stack.destroy` (5 minutes: `stack.sh` first waits up to a minute for a running `up` to exit) and `worktree.promote` / `worktree.demote` that are not a dry run (10 minutes); a timeout answers `TIMEOUT`.
 `worktree.exec` and `worktree.execCancel` (2c-2a) are forwarded for home's own workflow steps only: a client's wire
 call naming a worker's worktree answers `UNAUTHORIZED`. `worktree.exec` waits for its own `timeoutMs` (at most 120
 minutes) plus 30 s.
 
+`worktree.demote`, `worktree.primaryFree` and `stack.usageInternal` (2c-2b) are routed by their `server` param
+(absent or `'home'`: home; a saved worker id: forwarded without `server`; another: `NOT_FOUND` "no worker `<id>` in
+this project"). `worktree.primaryFree` and `stack.usageInternal` are home's own (INTERNAL_ONLY, like
+`worktree.exec`; its workflow steps): a client's call naming a worker answers `UNAUTHORIZED`. `stack.usage {server:
+<worker>}` is answered by home's hub: the worker's `stack.usageInternal` count with home's `maxRunningStacks`.
+`worktree.promote` with a `requestId` is always answered by home (it binds the request, then forwards a plain
+promote). A worker that lacks the capability a forwarded method needs (`workerStacks`, `workerPromote`) answers
+`BAD_REQUEST` "`<name>` needs an update to run stacks / promote" (`details.reason: 'worker'`). The link's own side
+accepts `worktree.demote`, `worktree.primaryFree` and `stack.usageInternal` from home's link token only where
+stated, and `stack.usageInternal` and `worktree.primaryFree` act only in a worker project.
+
 `workflow.run` naming a worker's worktree is answered by home (`HOME_ANSWERED`). Home's own callers (workflow steps,
 the MCP tools `create_worktree` and `request_decision`) route through the hub the same way (`routeInternal`).
 
-Any other wire method naming a worker's worktree, session or pty (stacks, env, Docker, move, promote, PR watch,
+Any other wire method naming a worker's worktree, session or pty (env, Docker, move, PR watch,
 worktree history) answers `BAD_REQUEST` with `details.reason: 'worker'` ("not available on worker servers yet").
 A call naming one of home's own worktree or session ids is home's, whatever a worker has. Only wire calls are
 routed: home's MCP tools, workflows and automations naming a worker's worktree or session get `NOT_FOUND` in
-phase 1. `branch.*` stays on home. Sessions running on
+phase 1 (the MCP stack tools and `promote_to_primary` on a worker's row, 2c-2b, and workflow steps are routed through the hub). `branch.*` stays on home. Sessions running on
 a worker reach that worker's own `trek-dev` MCP, scoped to its hidden worker project.
 
 **Terminals.** A pty on a worker is published with the id `w<n>:<ptyId>` (n is the worker's index in home's
@@ -3077,7 +3107,7 @@ workerId}` call the worker's `server.setTags` / `server.detectLabels` over home'
 worker older than server labels (its welcome has no `labels`) has only its OS label, taken from its `platform`
 (`macos`, `windows`, `linux`), and its tags cannot be edited here: `BAD_REQUEST` "Update <name> to edit its tags".
 
-**What clients see.** `WorkerStatus.labels` (`{detected, custom}`; kept while the worker is offline, absent before
+**What clients see.** `WorkerStatus.capabilities` (2c-2b: the worker's `workerStacks` / `workerPromote`, from its last welcome; kept while it is offline, absent before its first welcome) and `WorkerStatus.labels` (`{detected, custom}`; kept while the worker is offline, absent before
 its first welcome) and `labelsReadOnly: true` for that older worker; `Project.homeLabels` is home's own. Both are
 runtime: published only while the project has workers, never saved. A client of home sees every server's labels
 in the project topic and by `server.labelsChanged` for home's own connection.
@@ -3109,8 +3139,9 @@ after the same checks, and changes nothing.
 
 | Method | Params | Result |
 |---|---|---|
-| `worktree.promote` | `{projectId, worktreeId, dryRun?, requestId?, teardown?}` (`teardown`: see [Worktree teardown](#worktree-teardown); `BAD_REQUEST` with `dryRun`) | With `dryRun`, the plan: `{branch, mainPath, worktreePath, mainBranch, dirty, loaded, otherLoaded, sessions, reviewComments, reviewCarried, ignored, ignoredCount, hiddenChanges, hiddenChangesCount, mainIgnored, mainIgnoredCount, overwrittenIgnored, overwrittenIgnoredCount}` (`mainBranch`: what the main checkout is on now, `null` when detached; `sessions`: each `{title, provider, carried, reason?}`; `ignored` and `hiddenChanges` as `move.prepare`'s: they are deleted with the worktree; `mainIgnored`: the main checkout's ignored files and folders, which stay; `overwrittenIgnored`: those of its ignored files the branch tracks, which the switch overwrites, as git does without asking; each list at most 50, the counts complete; `outgoing?`: `{branch, worktreePath, sessions}` when the main checkout's branch moves out to a worktree first, see below). Else `{worktreeId, moved, notes, recoveryFile?, promotedOut?}`: the main checkout's worktree id, the ids of the sessions that moved, one line per thing that did not come along, the copy of the work kept when the worktree's folder could not be fully removed, and `{worktreeId, branch, path, moved}` of the outgoing branch's new worktree. `requestId`: the `promote.request` this promote answers (see below): it must be this project's and this worktree's (`NOT_FOUND`, `BAD_REQUEST`), not claimed by another connection (unless `claimToken` is the claim's: a new connection of the claimant takes it back) or already running (`CONFLICT`); the server settles it with this promote's result. `BAD_REQUEST` for a main checkout, a detached HEAD, an untracked nested git repository, or uncommitted work over 64 MiB or not UTF-8; `CONFLICT` when the main checkout has uncommitted changes, the outgoing branch's worktree path exists or the branch is checked out in another worktree too, the worktree is locked (`git worktree lock`), something changed while it ran (see below), while another promote or demote changes the repository, or while another operation (a remove, a move) has the worktree's or the main checkout's path blocked or is tearing the worktree down (a dry run too); `IN_USE` when another project has the worktree loaded |
-| `worktree.demote` | `{projectId, repoId, dryRun?}` | The same plan (`worktreePath`: the new worktree, `<repo>-<branch>`; `mainBranch`: the default branch the main checkout goes back to; no `ignored` or `hiddenChanges`: the main checkout keeps them; `mainIgnored`: its ignored files, which stay there, so the new worktree does not have them; `overwrittenIgnored`: those the default branch tracks; a session that belongs to another branch, the default one, is listed with `kept: true` and stays), else `{worktreeId, moved, notes}` with the new worktree's id (the main checkout's, with `moved` empty and a note, when the worktrees could not be re-read after the commitment). `BAD_REQUEST` when the main checkout is on the default branch, on a detached HEAD, or the default branch can't be told (`origin/HEAD`, else `master`/`main`); `CONFLICT` when the default branch, or the branch itself, is checked out in another worktree, the path exists, something changed while it ran, another promote or demote runs, or another operation has the main checkout's or the new worktree's path blocked; `IN_USE` when another project has the main checkout loaded |
+| `worktree.promote` | `{projectId, worktreeId, dryRun?, requestId?, teardown?}` (`teardown`: see [Worktree teardown](#worktree-teardown); `BAD_REQUEST` with `dryRun`) | With `dryRun`, the plan: `{branch, mainPath, worktreePath, mainBranch, dirty, loaded, otherLoaded, sessions, reviewComments, reviewCarried, ignored, ignoredCount, hiddenChanges, hiddenChangesCount, mainIgnored, mainIgnoredCount, overwrittenIgnored, overwrittenIgnoredCount}` (`mainBranch`: what the main checkout is on now, `null` when detached; `sessions`: each `{title, provider, carried, reason?}`; `ignored` and `hiddenChanges` as `move.prepare`'s: they are deleted with the worktree; `mainIgnored`: the main checkout's ignored files and folders, which stay; `overwrittenIgnored`: those of its ignored files the branch tracks, which the switch overwrites, as git does without asking; each list at most 50, the counts complete; `outgoing?`: `{branch, worktreePath, sessions}` when the main checkout's branch moves out to a worktree first, see below). Else `{worktreeId, moved, notes, recoveryFile?, promotedOut?}`: the main checkout's worktree id, the ids of the sessions that moved, one line per thing that did not come along, the copy of the work kept when the worktree's folder could not be fully removed, and `{worktreeId, branch, path, moved}` of the outgoing branch's new worktree. `requestId`: the `promote.request` this promote answers (see below): it must be this project's and this worktree's (`NOT_FOUND`, `BAD_REQUEST`), not claimed by another connection (unless `claimToken` is the claim's: a new connection of the claimant takes it back) or already running (`CONFLICT`); the server settles it with this promote's result. `BAD_REQUEST` for a main checkout, a detached HEAD, an untracked nested git repository, or uncommitted work over 64 MiB or not UTF-8; `CONFLICT` when the main checkout has uncommitted changes, the outgoing branch's worktree path exists or the branch is checked out in another worktree too, the worktree is locked (`git worktree lock`), something changed while it ran (see below), while another promote or demote changes the repository, or while another operation (a remove, a move) has the worktree's or the main checkout's path blocked or is tearing the worktree down (a dry run too); `IN_USE` when another project has the worktree loaded | **Worker rows (2c-2b, `workerPromote`).** A worker's worktree is promoted into that worker's own main checkout. Home's hub forwards `worktree.promote` to the worker that holds the worktree, with a plain call: a client's `requestId` is not forwarded. A promote with a `requestId` (an agent's `promote_to_primary` request for a worker's row) is always answered by home: home binds the request to this worktree, forwards a plain `worktree.promote` (no `requestId`, no claim token: those are home's), and the worker's answer, success or failure, settles the request (`promoted` or `failed`). Two params, which only narrow what a client could already ask and so any caller may send them: `strict` (boolean) also refuses a main checkout off its default branch and hidden changes in the worktree, as a workflow's Promote does; `teardown` may be `'default'`, the items the plan ticks by default (BAD_REQUEST with `dryRun`, as for a list). The result gains `ignoredCount`: the ignored files and folders deleted with the worktree. A forwarded promote that is not a dry run waits up to 10 minutes (as a client's own teardown request); a worker without `workerPromote` answers `BAD_REQUEST` "`<name>` needs an update to promote".
+| `worktree.demote` | `{projectId, repoId, dryRun?}` | The same plan (`worktreePath`: the new worktree, `<repo>-<branch>`; `mainBranch`: the default branch the main checkout goes back to; no `ignored` or `hiddenChanges`: the main checkout keeps them; `mainIgnored`: its ignored files, which stay there, so the new worktree does not have them; `overwrittenIgnored`: those the default branch tracks; a session that belongs to another branch, the default one, is listed with `kept: true` and stays), else `{worktreeId, moved, notes}` with the new worktree's id (the main checkout's, with `moved` empty and a note, when the worktrees could not be re-read after the commitment). `BAD_REQUEST` when the main checkout is on the default branch, on a detached HEAD, or the default branch can't be told (`origin/HEAD`, else `master`/`main`); `CONFLICT` when the default branch, or the branch itself, is checked out in another worktree, the path exists, something changed while it ran, another promote or demote runs, or another operation has the main checkout's or the new worktree's path blocked; `IN_USE` when another project has the main checkout loaded | **2c-2b (`workerPromote`).** Params `{projectId, repoId, dryRun?, server?, expectBranch?, carry?}`. `server` (absent or `home`: home's main checkout) names whose main checkout goes back: home's hub forwards a saved worker id to that worker, without `server`; an id that is not the project's worker answers `NOT_FOUND` "no worker `<id>` in this project". `expectBranch` refuses (`CONFLICT`, `details.reason: 'primaryMoved'`) a main checkout that is not on that branch. `carry` (session ids, at most 1000) only narrows: of the sessions that can follow and belong to the branch, only those it lists follow; it never adds one that would stay (a workflow's Return sends the run's own sessions). A demote that is not a dry run waits up to 10 minutes through the hub.
+| `worktree.primaryFree` (`workerPromote`) | `{projectId, repoId, server?}` | `{free}`: whether the repository's main checkout is free for a workflow's Promote (present, on its default branch, clean, nothing changing or blocking it; the same check as the Promote step). On a worker: home's link token only (`UNAUTHORIZED` for any other caller), in a worker project (`NOT_FOUND` otherwise). INTERNAL_ONLY at home's hub: `server` names the worker, a client's call naming one answers `UNAUTHORIZED`. On home, `server` absent or `home` |
 | `promote.listen` | `{projectId, listen?}` | `null`: this connection can confirm promote_to_primary's requests for the project (`listen: false`: no longer). Only listening connections that are subscribed to the project's topic count as windows and get `promote.request`; a closed connection stops listening |
 | `promote.claim` | `{projectId, requestId, claimToken?}` | `{accepted, claimToken?}`: the user confirmed a `promote.request`. Sent before anything else (the teardown included); the first claim wins and gets a `claimToken`. Sent again by the claimant (or with the token, from a new connection of it, which takes the claim back) before its promote starts, it refreshes the claim (the same token). `false` when the request is unknown, ended, started, or claimed by another connection |
 | `promote.answer` | `{projectId, requestId, outcome, error?, claimToken?}` | `{accepted}`: `outcome` `declined` (while nobody has claimed the request, or by its claimant before its promote starts), `failed` with an `error` of at most 2000 characters (only by its claimant, before its promote starts: a teardown that failed), or `unknown-worktree` (this window doesn't list the worktree; while nobody has claimed it: once every listening window has said so, the request fails with `no open window lists that worktree`). `claimToken` as `promote.claim`'s. `promoted` is refused (`BAD_REQUEST`): the claimant's `worktree.promote {requestId}` settles it. `false` when late, or not the claimant's |
@@ -3906,7 +3937,7 @@ or `null`, and `watchingPullRequest` says the server watches the branch's pull r
 
 That is 60 tools, besides the plugins'. Every tool whose change goes in the worktree's history also takes `reason?` (why, in a sentence, shown in the worktree's history) and `terminalId?` (your `$TREK_TERMINAL_ID`, so the history names your session). The stack tools run through `stack.status`, `stack.up`, `stack.down` and
 `stack.log` (their path checks), on the server's machine; a worktree without
-`docker/stack/stack.sh` has no stack (`get_stack` says so, the others are `BAD_REQUEST`). Tags are matched by name or id, case-insensitively, and an
+`docker/stack/stack.sh` has no stack (`get_stack` says so, the others are `BAD_REQUEST`). On a worker's row (2c-2b: `worktree` resolves in the combined view; a branch on home and on a worker's main checkout names home's row) `get_stack`, `start_stack`, `stop_stack` and `read_stack_log` act on the worker through the hub (`stack.*` forwarded, the stack's URLs are the worker's own and open on that machine), `start_stack`'s limit is that server's (`stack.usage {server}`: "`<n>` of `<max>` dev stacks are running on `<name>` (its limit)"), and `promote_to_primary` asks for a promote into the worker's own main checkout (`promote.request` carries `server`). An agent session on a worker still can't call the stack tools through the bridge (they are machine-local and answer "not available on worker servers yet"). Tags are matched by name or id, case-insensitively, and an
 unknown name fails with the list of valid ones. `set_worktree_ticket` parses through the
 project's trackers (see [Plugins](#plugins)) and saves the settings a URL implies (the Linear
 workspace, the Azure DevOps base URL) to the project's settings. A worktree with a detached HEAD has no branch data, so the `set_worktree_*`
@@ -3994,7 +4025,7 @@ URL, each at most 200 characters.
 | `<id>.<event>` | A plugin's event (see [Plugins](#plugins)): the voice plugin's `voice.summary` |
 | `plugins.changed` | `{id}`: a plugin's server-wide state (a key, its config) changed, by any client, to every authenticated connection. Also sent for an installed plugin that was added, replaced or removed, after that change's `plugins.list` |
 | `plugins.list` | `{plugins}`: the welcome's `plugins` as it now is, after an installed plugin was added, replaced or removed (see [Installed plugins](#installed-plugins)), to every authenticated connection |
-| `promote.request` | `{projectId, requestId, worktreeId, branch, from?}`: the MCP tool `promote_to_primary` asks the project's listening windows (`promote.listen`) to confirm a promote; the one that confirms claims it (`promote.claim`) and runs `worktree.promote {requestId}`, a decline is `promote.answer` (see [Promote to primary](#promote-to-primary)) |
+| `promote.request` | `{projectId, requestId, worktreeId, branch, from?, server?}` (`server` `{id, name}`, 2c-2b: the worktree is a worker's row, so the confirmation names that worker's main checkout: "`<branch>` will be checked out in `<name>`'s main checkout at `<path>`"): the MCP tool `promote_to_primary` asks the project's listening windows (`promote.listen`) to confirm a promote; the one that confirms claims it (`promote.claim`) and runs `worktree.promote {requestId}`, a decline is `promote.answer` (see [Promote to primary](#promote-to-primary)) |
 | `promote.settled` | `{projectId, requestId, claimed?}`: that request ended, or (`claimed: true`) a window claimed it: close its dialog, unless this connection is the claimant |
 | `ui.focus` | `{projectId, worktreeId, sessionId}`: the MCP tool `focus_session` asks this client to select the worktree and the session's tab (see [What a client shows](#what-a-client-shows)). Sent to one connection only: the project's most recently used client (the one whose active `ui.report` came last), among those still subscribed to its topic. The client does not raise its window, give the terminal the keyboard focus or send `session.seen`; the phone opens the session's screen, replacing a session screen it shows |
 | `history.added` | `{projectId, event}`: on the project topic, a new worktree history entry, or a newer version of one (same id; see [Worktree history](#worktree-history)) |
