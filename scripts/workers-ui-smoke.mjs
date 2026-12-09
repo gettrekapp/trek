@@ -18,8 +18,8 @@
 //   - New worktree (home runs an agent): the Server picker lists Auto, Server A, Server B with load
 //     labels; Auto creates the worktree on B: its row has the badge, its folder is beside B's clone;
 //   - neither the sidebar row's badge nor the detail header's is clipped by its long branch name;
-//   - the worker row's menu has no Reveal, Open in VS Code, Move, Promote or Run workflow (a home
-//     row's has Move, Promote and Run workflow); no History tab; no right-click menu;
+//   - the worker row's menu has no Reveal, Open in VS Code, Move or Promote, but Run workflow (a home
+//     row's has Move, Promote and Run workflow too); no History tab; its right-click menu has only Run workflow, which runs on B;
 //   - its first session shows the fake agent's banner; typing comes back;
 //   - the link to B cut (B is saved at a loopback proxy's address, which drops it): the row is
 //     greyed with a quiet (idle) dot, the pane says Worker server Server B is offline, no Process exited or Restart, New
@@ -439,13 +439,26 @@ try {
     if (await backdrop.count()) await backdrop.first().click()
     return items
   }
-  const refused = /Reveal|VS Code|Move to another server|Promote|Return|Run workflow/
+  const refused = /Reveal|VS Code|Move to another server|Promote|Return/
   const workerItems = await menuItems()
-  check("the worker row's menu has no Reveal, Open in VS Code, Move, Promote or Run workflow", workerItems.filter((t) => refused.test(t)), [])
+  check("the worker row's menu has no Reveal, Open in VS Code, Move or Promote", workerItems.filter((t) => refused.test(t)), [])
+  check("the worker row's menu has Run workflow ▸ (2c-1)", workerItems.filter((t) => /Run workflow/.test(t)).length, 1)
   check('and no History tab', await detail.locator('.panel-btn', { hasText: /^History$/ }).count(), 0)
+  // 2c-1: the row's right-click menu offers Run workflow ▸ only (no plugin entries), and runs one on the worker
+  const wfId = (await a.request('workflow.save', { projectId, workflow: { name: 'Note it', enabled: true, inputs: [], settings: { concurrency: 'parallel' }, nodes: [
+    { id: 't', kind: 'trigger.manual', position: { x: 0, y: 0 }, config: {} },
+    { id: 'note', kind: 'action.setNote', position: { x: 280, y: 0 }, config: { mode: 'replace', note: 'from the worker row' } },
+    { id: 'end', kind: 'logic.end', position: { x: 560, y: 0 }, config: {} }
+  ], edges: [{ id: 'e1', from: { node: 't', port: 'next' }, to: { node: 'note' } }, { id: 'e2', from: { node: 'note', port: 'next' }, to: { node: 'end' } }] } })).id
   await wRow.click({ button: 'right' })
-  await sleep(300)
-  check("the worker row's right-click menu doesn't open", await win.locator('.wt-context-menu').count(), 0)
+  const ctxMenu = win.locator('.wt-context-menu')
+  check("the worker row's right-click menu opens", await until(() => ctxMenu.count(), 1, 5000), 1)
+  check("it holds Run workflow ▸ only", (await ctxMenu.locator('[role=menuitem]').allTextContents()).map((t) => t.trim()), ['Run workflow ▸'])
+  await ctxMenu.getByRole('menuitem', { name: /Run workflow/ }).click()
+  await ctxMenu.getByRole('menuitem', { name: 'Note it' }).click()
+  check('the run from the worker row succeeds', await until(async () => (await a.request('workflowRun.list', { projectId, workflowId: wfId })).runs[0]?.status, 'succeeded', 20_000), 'succeeded')
+  check("and set the note on the worker's branch", await until(async () => (await project()).repositories[0].branchData?.[BRANCH]?.note ?? null, 'from the worker row', 10_000), 'from the worker row')
+  await until(() => win.locator('.wt-context-menu').count(), 0, 5000)
 
   // Compared with a home row, which has them.
   const hRow = rows.filter({ hasText: 'feat-home' })
@@ -497,6 +510,9 @@ try {
   const ptyBefore = (await sessionOf())?.ptyId
   await proxy.cut()
   await offlineChecks('link cut')
+  await wRow.click({ button: 'right' })
+  check('an offline worker row offers no Run workflow', await until(async () => (await win.locator('.wt-context-menu [role=menuitem]').allTextContents()).filter((t) => /Run workflow/.test(t) && true).length, 0, 3000), 0)
+  if (await win.locator('.detail-menu-backdrop').count()) await win.locator('.detail-menu-backdrop').first().click()
   check('the worker shows Offline in Servers', await (async () => {
     await openServers()
     const offlineText = await until(async () => /Offline/.test((await workerRow.textContent()) ?? ''), true, 5000)
