@@ -35,6 +35,14 @@ reconnecting with backoff, so it must be updated to talk to this server.
    A phone pairing (6a) sends a one-time `pairingCode` (and the phone's `deviceName`)
    with no token instead: see [Phone pairing](#phone-pairing).
 
+   `capabilities` (optional): what the client can do that the server can't otherwise tell, an array of at most 64
+   strings of at most 64 characters each (anything else closes `1002`, invalid hello). A server older than the field
+   ignores it. Values:
+
+   | Value | Meaning |
+   |---|---|
+   | `rowsById` | The client keys worktree rows by id, not by path, so it can show a worker's row at one of home's paths (since the same-path follow-up: the desktop's windows and main process, the phone, and home's links to its workers declare it). Without it the server sends that connection project and attention topics with those rows left out: see [Worker servers](#worker-servers), "Path-keyed clients" |
+
 2. The server replies with `welcome` on success (below).
 
 3. Failure closes the socket:
@@ -2960,6 +2968,10 @@ or the instructions changed).
 Trust: a call without `terminalId` runs unattributed on the home project, like any home agent's, so an attached
 worker's agents can do what home's agents can (start sessions, run workflows): attach only workers you trust as much
 as home. After 2a, tools naming a worker's worktree or session still answer `NOT_FOUND` (2b).
+`load_worktree`, `unload_worktree`, `start_session` and `remove_worktree` run home's own handlers: a call through the
+bridge that names a worker row (one with `server`, the calling worker's or another's, by path, branch or id) is
+refused before anything runs with `BAD_REQUEST` (reason `worker`) "`<tool>` isn't available for worktrees on worker
+servers from an agent yet".
 
 **Model.** `Project.workers` (saved on home): `[{id, url, name, accepting}]`. Published only while
 `workers` is non-empty: `Project.workerStatus[workerId]` = `{state, message?, load?, unmatchedRepoIds?}`
@@ -2971,7 +2983,18 @@ row whose id, or a session id in it, is one of home's, or whose id another worke
 out (and logged): the overlay refuses only id clashes. A worker row may share its `path` with one of home's rows or
 another worker's (a worker's clone at home's path, on a machine with the same folder layout): clients tell rows apart
 by id, never by path. An MCP tool given such a path takes the calling server's row (a call an agent on that worker
-sent through the bridge), otherwise home's. A worker project home cannot read (not the expected shape, or over 5000 worktrees or 5000
+sent through the bridge), otherwise home's.
+
+**Path-keyed clients.** A client older than the same-path follow-up maps a path to one row, so a second row at the same
+path would make it send home's row's calls (a discard, a stack, a remove) to the worker. A connection whose `hello` does
+not declare `rowsById` therefore gets each project topic without the worker rows at one of home's repository or worktree
+paths, or at a path a worker row before it in the project already has (the first one, in topic order, stays): its
+subscribe snapshot and every `state.patch` are of that view, at the topic's own rev (a publish that changes nothing
+in the view sends it an empty patch, so revs stay in step). Its `attention` topic leaves out those rows' entries too.
+Everything else in the project (`workers`, `workerStatus`, home's rows, the other worker rows) is the same, and calls
+still go by id. A connection that declares `rowsById` gets every row. Known gap: when a change on home alone hides or
+shows a worker row (home makes or removes a worktree at that path), a path-keyed connection's `attention` topic follows
+at the next attention change, not at once. A worker project home cannot read (not the expected shape, or over 5000 worktrees or 5000
 sessions) is not taken: home keeps its last good rows and shows the worker `offline` with a message until a
 good one comes.
 Note, tags, custom tags, ticket and PR link for a worker worktree's branch live in home's branch data. A
