@@ -348,6 +348,18 @@ test('the write-back keeps, unchanged, every entry it cannot match (a worker not
   assert.deepEqual(projectV2(dup).orderWriteBack, ['r1 id:w-feat', 'r1 /gone'])
 })
 
+test("ids.serverOrder: the server's order for a drag to merge into, path entries that named rows in the id form, the rest as they are", () => {
+  const p = fixture()
+  p.settings.worktreeOrder = ['r1 /worker/only', 'r1 /r/one-feat', 'r1 id:k-later', 'r1 id:w-main']
+  assert.deepEqual(projectV2(p).ids.serverOrder, ['r1 /worker/only', 'r1 id:w-feat', 'r1 id:k-later', 'r1 id:w-main'])
+  const ids = fixture()
+  ids.settings.worktreeOrder = ['r1 id:w-feat', 'r1 id:k-later']
+  assert.deepEqual(projectV2(ids).ids.serverOrder, ['r1 id:w-feat', 'r1 id:k-later'], 'not migrated: as it is')
+  const bare = fixture()
+  delete bare.settings.worktreeOrder
+  assert.equal(projectV2(bare).ids.serverOrder, undefined)
+})
+
 test('an order of id entries only is not migrated; no order, no key', () => {
   const p = fixture()
   p.settings.worktreeOrder = ['r1 id:w-feat', 'r1 id:w-main']

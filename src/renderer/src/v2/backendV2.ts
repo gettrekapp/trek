@@ -27,7 +27,7 @@ import {
 } from './promoteFlow.ts'
 import { v2Features, type BackendFeatures } from '../backendFeatures.ts'
 import type { PluginPresence } from '../../../shared/plugins/manifest.ts'
-import { V2_GLOBAL_WORKTREE_ID, v2WorktreeOrder, type V2IdMap } from './projector.ts'
+import { mergeDraggedOrder, V2_GLOBAL_WORKTREE_ID, v2WorktreeOrder, type V2IdMap } from './projector.ts'
 import { selectionOf, selectionReporter, type SelectionState } from './uiSelection.ts'
 import { errorCode, errorText, PROMPT_NOT_CONFIRMED, withPromptText } from './errors.ts'
 import { CAPABILITY } from '../../../shared/protocolV2.ts'
@@ -861,10 +861,12 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
         return ref ? { projectId, worktreeId: ref.worktreeId } : null
       },
       // The settings writes a server window makes (settings are read-only in v2): this and writeOrder.
-      // No keys clears the order; keys none of which map (a stale drag) send nothing.
+      // No keys clears the order; keys none of which map (a stale drag) send nothing. The server's entries no row
+      // matches now (a worker not connected yet) keep their places (mergeDraggedOrder).
       setOrder: async (keys) => {
-        const order = keys.length === 0 ? null : v2WorktreeOrder(keys, ids())
-        if (order !== null && order.length === 0) return
+        const dragged = keys.length === 0 ? null : v2WorktreeOrder(keys, ids())
+        if (dragged !== null && dragged.length === 0) return
+        const order = dragged === null ? null : mergeDraggedOrder(dragged, ids())
         await request('project.updateSettings', { projectId, settings: { worktreeOrder: order } })
       },
       // A migrated order as it is (applyProjection.ts): its unmatched entries are kept, not dropped.

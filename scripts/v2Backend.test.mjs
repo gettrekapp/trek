@@ -876,6 +876,25 @@ test('setOrder converts the Sidebar\'s id keys and sends the one settings write'
   assert.equal(calls.length, 2)
 })
 
+test("setOrder: a drag while a worker isn't connected keeps that worker's saved places (unknown id and path entries, in place)", async () => {
+  const { backend, calls, idMap } = setup()
+  // The server's order now (the projection's, path entries that named rows already in the id form): k1 and the
+  // path entry are a worker's rows that aren't listed yet.
+  idMap.serverOrder = ['r1 id:wm', 'r1 id:k1', 'r1 /worker/only', 'r1 id:w2', 'r9 id:k2']
+  // The drag lists only what shows (and may carry the unknown id key the Sidebar ranked): w2 moves above wm.
+  await backend.worktrees.setOrder(['id:w2', 'id:wm', 'id:k1'])
+  assert.deepEqual(calls, [['project.updateSettings', { projectId: 'p1', settings: { worktreeOrder: ['r1 id:w2', 'r1 id:k1', 'r1 /worker/only', 'r1 id:wm', 'r9 id:k2'] } }]])
+  // A row new to the order goes after everything kept.
+  idMap.serverOrder = ['r1 id:k1', 'r1 id:wm']
+  await backend.worktrees.setOrder(['id:wm', 'id:w2'])
+  assert.deepEqual(calls[1][1].settings.worktreeOrder, ['r1 id:k1', 'r1 id:wm', 'r1 id:w2'])
+  // No keys still clears it; keys none of which map still send nothing.
+  await backend.worktrees.setOrder([])
+  assert.deepEqual(calls[2][1].settings, { worktreeOrder: null })
+  await backend.worktrees.setOrder(['id:k1'])
+  assert.equal(calls.length, 3)
+})
+
 test('writeOrder sends the server-form order as it is, entries no row matches included', async () => {
   const { backend, calls } = setup()
   await backend.worktrees.writeOrder(['r1 id:w2', 'r1 /worker/only', 'r9 id:k1'])

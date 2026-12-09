@@ -72,6 +72,11 @@ export interface V2IdMap {
   sessions: Record<string, V2SessionRef>
   /** v2 worktree id → legacy worktree instance id (differs only for a main checkout, `__primary__:<repoId>`) */
   legacyByWorktree: Record<string, string>
+  /**
+   * The server's saved order (`legacyOrderKeys`'s `written`: path entries that named rows in the id form, the rest as
+   * they are), for a drag to merge into; absent without one
+   */
+  serverOrder?: string[]
 }
 
 /** The part of the legacy store a v2 project replaces. */
@@ -141,6 +146,26 @@ export function legacyOrderKeys(
     keys.push(key)
   }
   return { keys, migrated, written }
+}
+
+/**
+ * A drag's order (`v2WorktreeOrder`'s) merged into the server's (`ids.serverOrder`): each entry naming a row known now
+ * gives its place to the drag's next one, and every other entry (a worker's row not connected yet, by id or by path)
+ * keeps its place. Drag entries left over (rows new to the order) go last.
+ */
+export function mergeDraggedOrder(dragged: readonly string[], ids: V2IdMap): string[] {
+  const known = (entry: string): boolean => {
+    const parsed = parseOrderKey(entry)
+    return !!parsed && 'worktreeId' in parsed && ids.legacyByWorktree[parsed.worktreeId] !== undefined
+  }
+  const out: string[] = []
+  let next = 0
+  for (const entry of ids.serverOrder ?? []) {
+    if (!known(entry)) out.push(entry)
+    else if (next < dragged.length) out.push(dragged[next++])
+  }
+  out.push(...dragged.slice(next))
+  return out
 }
 
 /** The other way, for a reorder in a server window: the Sidebar's `id:<wid>` keys → `<repoId> id:<wid>`, dropping unknown ones. */
@@ -389,6 +414,7 @@ export function projectV2(project: Project, options: ProjectionOptions = {}): V2
   void _servers
   void _serverPaths
   const order = worktreeOrder ? legacyOrderKeys(worktreeOrder, project.repositories) : undefined
+  if (order) ids.serverOrder = order.written
   const file: ProjectFile = {
     ...settings,
     version: 3,

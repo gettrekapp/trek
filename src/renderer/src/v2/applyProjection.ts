@@ -6,6 +6,7 @@ import { getBackend } from '../backend'
 import { GLOBAL_WORKTREE_ID, useAppStore } from '../store'
 import { syncV2Terminals } from '../terminals'
 import { projectV2, reconcileView, shareSlice, V2_GLOBAL_WORKTREE_ID, type ProjectionOptions, type V2IdMap } from './projector.ts'
+import { createOrderWriteBack } from './orderWriteBack.ts'
 import type { PtyStream } from '../../../shared/client/index.ts'
 import type { Project } from '../../../shared/model/types'
 
@@ -14,8 +15,8 @@ const _sameGlobalId: typeof GLOBAL_WORKTREE_ID = V2_GLOBAL_WORKTREE_ID
 void _sameGlobalId
 
 let currentIds: V2IdMap | null = null
-/** The project whose legacy order this window already wrote back in the id form (once per project per window) */
-let orderWrittenFor: string | null = null
+/** The legacy order's write-back in the id form: once per project per window, a failure that may pass tried a few times (orderWriteBack.ts) */
+const orderWrite = createOrderWriteBack()
 /** The window's pending settings edits (settingsWriter.ts), applied before the projector; null outside a server window. */
 let overlay: ((project: Project) => Project) | null = null
 
@@ -52,16 +53,11 @@ export function applyV2Project(project: Project, ptys: PtyStream): void {
   // entries no row matches now (a worker that hasn't connected yet) are kept as they are, in their places.
   // Not yet a v2 backend (the window is still switching): the next projection tries again.
   const backend = getBackend()
-  if (orderWriteBack && orderWrittenFor !== project.id && backend.kind === 'v2') {
-    orderWrittenFor = project.id
-    void backend.worktrees.writeOrder(orderWriteBack).catch(() => {
-      orderWrittenFor = null
-    })
-  }
+  if (orderWriteBack && backend.kind === 'v2') orderWrite.offer(project.id, orderWriteBack, (order) => backend.worktrees.writeOrder(order))
 }
 
 /** The server window went away: forget the ids (the caller disposes the terminals). */
 export function clearV2Projection(): void {
   currentIds = null
-  orderWrittenFor = null
+  orderWrite.reset()
 }
