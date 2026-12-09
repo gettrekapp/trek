@@ -25,6 +25,20 @@ test('linkedTickets: each ticket linked on a branch a worktree on disk has check
   assert.deepEqual([...linkedTickets({ repositories: [] })], [])
 })
 
+test("2c-2a: linkedTickets on the combined view: a branch checked out on home and a worker links once, home's row first", () => {
+  const onMac = { server: { id: 'wk1', name: 'mac-mini' } }
+  const project = {
+    repositories: [
+      { id: 'r1', branchData: { a: { ticket: 'ENG-7' }, b: { ticket: 'ENG-8' } }, worktrees: [wt('ka', 'a', onMac), wt('wa', 'a'), wt('kb', 'b', onMac), wt('kb2', 'b', { server: { id: 'wk2', name: 'pc' } })] },
+      { id: 'r2', branchData: { a: { ticket: 'ENG-7' } }, worktrees: [wt('x', 'a'), wt('kx', 'a', onMac)] }
+    ]
+  }
+  assert.deepEqual([...linkedTickets(project)], [
+    ['ENG-7', [{ repoId: 'r1', worktreeId: 'wa', branch: 'a' }, { repoId: 'r2', worktreeId: 'x', branch: 'a' }]],
+    ['ENG-8', [{ repoId: 'r1', worktreeId: 'kb', branch: 'b' }]]
+  ], "home's row over a worker's, wherever it is listed; with no home row, the first worker's")
+})
+
 test("branchTicket: the branch's ticket; none for no entry, no ticket, an empty one, or a name an object inherits", () => {
   const repo = { branchData: { a: { ticket: 'ENG-7' }, d: { note: 'x' }, e: { ticket: '' } } }
   assert.equal(branchTicket(repo, 'a'), 'ENG-7')

@@ -36,16 +36,31 @@ export function branchTicket(repo: Pick<Repository, 'branchData'>, branch: strin
  * Every ticket linked in the project, with the worktrees that link it: for each repository, each
  * worktree on disk with a branch checked out whose branch data has a ticket. A ticket linked in two
  * repositories (or on two branches) lists both. Branch data of a branch no worktree has is left out.
+ * 2c-2a: on the combined view a branch can be checked out on home and on a worker: it links once,
+ * through home's row (else the first worker's), as a PR trigger picks one worktree per branch.
  */
 export function linkedTickets(project: Pick<Project, 'repositories'>): Map<string, TicketLink[]> {
   const out = new Map<string, TicketLink[]>()
   for (const repo of project.repositories) {
+    // Each branch's link, and whether it is home's row
+    const byBranch = new Map<string, { link: TicketLink; home: boolean }>()
     for (const w of repo.worktrees) {
       if (w.missing || !w.branch) continue
       const ticket = branchTicket(repo, w.branch)
       if (ticket === undefined) continue
-      const links = out.get(ticket)
+      const home = !w.server
+      const had = byBranch.get(w.branch)
+      if (had) {
+        // Home's row takes the place a worker's row had
+        if (home && !had.home) {
+          had.link.worktreeId = w.id
+          had.home = true
+        }
+        continue
+      }
       const link = { repoId: repo.id, worktreeId: w.id, branch: w.branch }
+      byBranch.set(w.branch, { link, home })
+      const links = out.get(ticket)
       if (links) links.push(link)
       else out.set(ticket, [link])
     }

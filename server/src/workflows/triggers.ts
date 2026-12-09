@@ -125,10 +125,14 @@ export function ticketListeners(projects: { require(projectId: string): Pick<Pro
   return listeningWorkflowIds(workflows, 'ticket')
 }
 
-/** The worktree that has `branch` checked out in the repository `repoId` (and is still on disk) */
+/**
+ * The worktree that has `branch` checked out in the repository `repoId` (and is still on disk). 2c-2a: on the
+ * combined view, home's row before a worker's (linkedTickets picks the same)
+ */
 export function worktreeOnBranch(project: Pick<Project, 'repositories'>, repoId: string, branch: string): { worktreeId: string; repoId: string; branch: string } | null {
   const repo = project.repositories.find((r) => r.id === repoId)
-  const wt = repo?.worktrees.find((w) => w.branch === branch && !w.missing)
+  const on = repo?.worktrees.filter((w) => w.branch === branch && !w.missing) ?? []
+  const wt = on.find((w) => !w.server) ?? on[0]
   return repo && wt ? { worktreeId: wt.id, repoId: repo.id, branch } : null
 }
 

@@ -62,6 +62,22 @@ test('the marks file: what is held is saved without its trigger fields; recover 
   assert.equal(lines.length, 2, 'once')
 })
 
+test('recover: a marks file that cannot be emptied is logged, not thrown (the server still starts)', () => {
+  const lines = []
+  const marks = { load: () => [held()], save: () => { throw new Error('read-only disk') } }
+  const h = new HeldEvents({ line: (mark, text) => lines.push(text), marks })
+  const errors = []
+  const original = console.error
+  console.error = (m) => errors.push(m)
+  try {
+    assert.doesNotThrow(() => h.recover())
+  } finally {
+    console.error = original
+  }
+  assert.deepEqual(lines, ['Held PR event for feat/mac dropped: home restarted'])
+  assert.match(errors.join('\n'), /read-only disk/)
+})
+
 test('heldMarkFile: a missing, corrupt or odd file loads as nothing usable', () => {
   const dir = tempDir()
   assert.deepEqual(heldMarkFile(join(dir, 'none.json')).load(), [])

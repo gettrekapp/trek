@@ -449,6 +449,24 @@ test("2c-2a: viewLookups.ticketEvent and projects: a ticket linked on a worker's
   assert.deepEqual((await s.engine.settled('p1', a.started[0])).subject, { repositoryId: 'r1', worktreeId: 'kw' })
 })
 
+test("2c-2a: a branch checked out on home and on a worker gives one ticket event worktree (home's) and one PR worktree (home's)", async () => {
+  const s = setup([flow('review', TICKET(['In Review']))])
+  s.projects.apply('p1', (d) => { d.repositories[0].branchData['feature/x'] = { ticket: 'ENG-9' } })
+  const kx = { id: 'kx', name: 'x', path: '/mac/x', branch: 'feature/x', isMain: false, loaded: true, sessions: [], server: { id: 'wk1', name: 'mac-mini' } }
+  const view = (projectId) => {
+    const p = s.projects.require(projectId)
+    return { ...p, repositories: p.repositories.map((r) => ({ ...r, worktrees: [kx, ...r.worktrees] })) }
+  }
+  const lookups = viewLookups(view, () => 'online')
+  const event = lookups.ticketEvent({ projectId: 'p1', ticketId: 'ENG-9', from: 'Todo', to: 'In Review', byWorkflow: false })
+  assert.deepEqual(event.worktrees, [{ repoId: 'r1', worktreeId: 'wt1' }])
+  const a = await s.router.fire(event)
+  assert.equal(a.started.length, 1, 'one run')
+  assert.deepEqual(lookups.worktreeFor('p1', 'r1', 'feature/x'), { worktreeId: 'wt1', repoId: 'r1', branch: 'feature/x' }, "home's row, even listed after the worker's")
+  assert.deepEqual(worktreeOnBranch(view('p1'), 'r1', 'feature/x').worktreeId, 'wt1')
+  assert.equal(worktreeOnBranch({ repositories: [{ id: 'r1', worktrees: [kx] }] }, 'r1', 'feature/x').worktreeId, 'kx', "a worker's row when home has none")
+})
+
 const MAC_PR = { kind: 'pr', projectId: 'p1', repoId: 'r1', branch: 'feat/mac', url: 'https://code.example/pr/2', event: 'checksFailed', checks: ['build'], comments: 0 }
 
 test('2c-2a: a PR event for an offline worker\'s row is held (newest wins) and started when the worker is back', async () => {

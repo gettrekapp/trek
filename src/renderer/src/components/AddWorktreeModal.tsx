@@ -95,7 +95,8 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
 
   const createNew = async (): Promise<void> => {
     const branch = newBranch.trim()
-    if (!branch) return
+    // Enter goes through here too: the same guards as the Create button (Auto with nowhere to go creates nothing)
+    if (!branch || creating || autoBlocked) return
     setCreating(true)
     setError(null)
     try {
@@ -115,7 +116,8 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
 
   const createFromPr = async (): Promise<void> => {
     // A second Enter while the first is in flight would create the worktree twice.
-    if (!pr || addingPr) return
+    // Auto with nowhere to go: the Add PR button is disabled, and Enter does nothing either
+    if (!pr || addingPr || autoBlocked) return
     setAddingPr(true)
     setError(null)
     try {

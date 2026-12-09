@@ -48,7 +48,7 @@ function project({ pr = EX, prWatch } = {}) {
   }
 }
 
-function setup({ initial = project(), views = [], listening = true, view } = {}) {
+function setup({ initial = project(), views = [], listening = true, view, workerState } = {}) {
   const hub = new TopicHub()
   const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {} }, [initial])
   const queued = []
@@ -69,7 +69,8 @@ function setup({ initial = project(), views = [], listening = true, view } = {})
     onPrEvent: (e) => events.push(e),
     now: () => state.now,
     schedule: () => ({ cancel() {} }),
-    ...(view ? { view: view(projects) } : {})
+    ...(view ? { view: view(projects) } : {}),
+    ...(workerState ? { workerState } : {})
   })
   const round = async () => {
     await watcher.checkSignIn()
@@ -422,4 +423,39 @@ test("2c-2a: a watched PR on a worker's branch keeps its seen (not forgotten as 
   await s.round()
   assert.deepEqual(s.events, [fact({ kind: 'checksFailed', names: ['build'] })], 'once: seen moved')
   assert.deepEqual([s.queued, s.reports, s.projects.require('p1').repositories[0].worktrees.length], [[], [], 1], 'no prompt, no report, no row added to the saved project')
+})
+
+/** 2c-2a: home's saved project with a worker wk1; the view as the hub publishes it (workerStatus set) */
+const withWorker = (p) => ({ ...p, workers: [{ id: 'wk1', url: 'ws://mac', name: 'mac-mini', accepting: true }] })
+const SEEN = { checks: 'aaa none', conflict: false, review: 'none' }
+const published = (rows) => (projects) => (id) => {
+  const p = projects.require(id)
+  return { ...p, workerStatus: { wk1: { state: 'connected' } }, repositories: p.repositories.map((r) => ({ ...r, worktrees: [...r.worktrees, ...rows] })) }
+}
+
+test("2c-2a: a worker not online yet (no rows before its first snapshot) or a view without its rows (decorate's fallback): the worker branch's seen is kept", async () => {
+  const offline = setup({ initial: withWorker(workerOnly({ prWatch: { seen: SEEN } })), view: published([]), workerState: () => 'offline' })
+  await offline.round()
+  assert.deepEqual([offline.data().prWatch, offline.reads], [{ seen: SEEN }, []], 'kept, not polled (no row to poll)')
+  const fallback = setup({ initial: withWorker(workerOnly({ prWatch: { seen: SEEN } })), view: (projects) => (id) => projects.require(id), workerState: () => 'online' })
+  await fallback.round()
+  assert.deepEqual(fallback.data().prWatch, { seen: SEEN }, "the view is home's saved project: the worker's rows are left out, not gone")
+  const online = setup({ initial: withWorker(workerOnly({ prWatch: { seen: SEEN } })), view: published([]), workerState: () => 'online' })
+  await online.round()
+  assert.deepEqual(online.data().prWatch, {}, 'every worker up and no row has the branch: forgotten')
+})
+
+test("2c-2a: an offline worker's last known row keeps its PR's seen and is still polled", async () => {
+  const row = { ...KW, serverOffline: true }
+  const s = setup({ initial: withWorker(workerOnly({ prWatch: { seen: SEEN } })), views: [open()], view: published([row]), workerState: () => 'offline' })
+  await s.round()
+  assert.deepEqual(s.reads, [EX], 'polled')
+  assert.ok(s.data().prWatch.seen, 'seen kept')
+})
+
+test('2c-2a: a branch checked out on home and on a worker is one PR target: one read a round, one event', async () => {
+  const s = setup({ initial: withWorker(project()), views: [open(), open({ checks: 'failing', failed: ['build'] })], view: published([KW]), workerState: () => 'online' })
+  await s.round()
+  await s.round()
+  assert.deepEqual([s.reads.length, s.events], [2, [fact({ kind: 'checksFailed', names: ['build'] })]])
 })

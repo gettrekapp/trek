@@ -100,7 +100,11 @@ export class HeldEvents {
     const lost = marks.load()
     if (lost.length === 0) return
     for (const m of lost) this.deps.line(m, `Held ${m.what} for ${m.branch} dropped: home restarted`)
-    marks.save([])
+    try {
+      marks.save([])
+    } catch (err) {
+      console.error(`[workflows] held events: ${(err as Error).message}`)
+    }
   }
 
   size(): number {

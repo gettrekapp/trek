@@ -81,6 +81,11 @@ export interface PrWatcherDeps {
    * (none for a worker's branch). Absent: the saved project
    */
   view?: (projectId: string) => Project
+  /**
+   * 2c-2a: the hub's: whether a project's worker is up. While one isn't (or the view is home's saved project, decorate's
+   * fallback), a branch no row has may be on it: its `seen` is kept. Absent: a worker is up when the view says connected
+   */
+  workerState?: (projectId: string, workerId: string) => 'online' | 'offline' | 'gone'
   pollMs?: number
   recheckMs?: number
   now?: () => number
@@ -517,6 +522,8 @@ export class PrWatcher {
     for (const project of this.deps.projects.all()) {
       // 2c-2a: a branch checked out on a worker is still polled: its seen stays
       const view = this.deps.view ? this.viewOf(project.id) : project
+      // 2c-2a: a worker's rows may be missing from the view: nothing is known gone until they are all there
+      if (this.workerRowsUnknown(project, view)) continue
       const gone = (repoId: string, branch: string): boolean => {
         const repo = view.repositories.find((r) => r.id === repoId)
         return !repo || !worktreeOn(repo, branch)
@@ -529,6 +536,17 @@ export class PrWatcher {
         }
       })
     }
+  }
+
+  /**
+   * 2c-2a: whether the view may lack a worker's rows: a worker not online (offline before its first snapshot has none),
+   * or no `workerStatus` (decorate's fallback publishes home's saved project)
+   */
+  private workerRowsUnknown(project: Project, view: Project): boolean {
+    const workers = project.workers ?? []
+    if (workers.length === 0 || !this.deps.view) return false
+    if (!view.workerStatus) return true
+    return workers.some((w) => (this.deps.workerState ? this.deps.workerState(project.id, w.id) : view.workerStatus?.[w.id]?.state === 'connected' ? 'online' : 'offline') !== 'online')
   }
 
   /** 2c-2a: a project as the "is the branch checked out" tests read it */

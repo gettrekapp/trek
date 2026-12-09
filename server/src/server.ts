@@ -410,6 +410,7 @@ export function startServer(
         },
         // 2c-2a: a branch checked out on a worker is polled for the triggers (its prompts and notices stay home's)
         view: combined,
+        ...(workers ? { workerState: (projectId: string, workerId: string) => workers.workerState(projectId, workerId) } : {}),
         activity
       })
     : undefined
