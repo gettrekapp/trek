@@ -248,7 +248,7 @@ function toSnapshot(value: unknown): BotSnapshot | null {
   // describeChanges reads every entry, so one bad entry would otherwise break each later check.
   return {
     worktrees: value.worktrees.filter(
-      (w) => isRecord(w) && isString(w.path) && nullableString(w.branch) && nullableString(w.head)
+      (w) => isRecord(w) && isString(w.path) && (w.id === undefined || isString(w.id)) && nullableString(w.branch) && nullableString(w.head)
     ),
     sessions: value.sessions.filter(
       (s) =>

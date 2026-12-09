@@ -529,3 +529,12 @@ test('only a folder with BOT.md or a state folder looks like a bot folder', () =
   mkdirSync(join(withState, 'state'))
   assert.equal(looksLikeBotFolder(withState), true)
 })
+
+test("a snapshot's worktree keeps a string id, and an entry with a bad id is dropped", () => {
+  const dir = folder()
+  const withId = { worktrees: [{ id: 'k', path: '/a', branch: 'm', head: 'h' }, { path: '/a', branch: null, head: null }], sessions: [], heartbeat: 'x' }
+  writeState(dir, { snapshot: withId })
+  assert.deepEqual(loadState(dir).snapshot, withId)
+  writeState(dir, { snapshot: { ...withId, worktrees: [{ id: 3, path: '/a', branch: 'm', head: 'h' }, ...withId.worktrees] } })
+  assert.deepEqual(loadState(dir).snapshot, withId)
+})

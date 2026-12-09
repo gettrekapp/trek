@@ -53,7 +53,8 @@ export async function teardownBlocker(
   server: RegisteredServer,
   projectId: string,
   repoId: string,
-  worktree: { id: string; path: string; missing?: boolean },
+  /** `server`: a worker's row; the env plugin's VMs are home's machine's, so none is ever its */
+  worktree: { id: string; path: string; missing?: boolean; server?: { id: string } },
   options: { strict?: boolean } = {}
 ): Promise<string | null> {
   const conn = server.connection
@@ -67,7 +68,8 @@ export async function teardownBlocker(
   }
   const askStack = caps.includes(CAPABILITY.stacks) && !(strict && worktree.missing === true)
   const stack = askStack ? await conn.request('stack.status', { projectId, worktreeId: worktree.id }).catch(failed(null, noStackThere)) : null
-  const envs = caps.includes(CAPABILITY.env) ? await listEnvironments(conn, projectId, repoId).catch(failed([], noEnvTool)) : []
+  const askEnv = caps.includes(CAPABILITY.env) && worktree.server === undefined
+  const envs = askEnv ? await listEnvironments(conn, projectId, repoId).catch(failed([], noEnvTool)) : []
   const vm = envs.find((e) => e.worktreePath === worktree.path && e.vmState === 'running')
   if (stack && (stack.containers > 0 || stack.upRunning)) return 'its dev stack is running'
   if (vm) return `its Docker VM (${vm.profile}) is running`

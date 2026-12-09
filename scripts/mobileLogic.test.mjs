@@ -1032,6 +1032,16 @@ test("teardown: a running dev stack or Docker VM is the desktop's to tear down; 
   }
 })
 
+test("teardown: a worker's row never matches home's Docker VMs, even at home's path", async () => {
+  const idle = { containers: 0, upRunning: false }
+  const vm = { worktreePath: '/r/x', vmState: 'running', profile: 'trek-x' }
+  const workerRow = { id: 'k1', path: '/r/x', server: { id: 'wk' } }
+  for (const options of [undefined, { strict: true }]) {
+    assert.deepEqual(await tdCheck(['stacks', 'env'], { 'stack.status': idle, 'env.list': [vm] }, options, workerRow), { why: null, asked: ['stack.status'] })
+    assert.equal((await tdCheck(['stacks', 'env'], { 'stack.status': idle, 'env.list': [vm] }, options)).why, 'its Docker VM (trek-x) is running', "home's row at that path still does")
+  }
+})
+
 test('teardown: a check that fails counts as nothing running for a promote, and stops a removal', async () => {
   const down = new Error('Not connected')
   const idle = { containers: 0, upRunning: false }

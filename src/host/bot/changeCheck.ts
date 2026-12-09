@@ -1,4 +1,4 @@
-import type { BotSnapshot } from '../../shared/bot'
+import type { BotSnapshot, BotWorktreeSnapshot } from '../../shared/bot'
 
 /** Terminal status is a guess from output, so only a move into one of these wakes the bot. */
 const WAKING_STATUSES = new Set(['done', 'attention', 'exited'])
@@ -10,17 +10,19 @@ export function describeChanges(prev: BotSnapshot | null, next: BotSnapshot): st
   if (!prev) return ['First look at this project: nothing has been recorded yet.']
   const changes: string[] = []
 
-  const prevTrees = new Map(prev.worktrees.map((w) => [w.path, w]))
-  const nextTrees = new Map(next.worktrees.map((w) => [w.path, w]))
-  for (const [path, tree] of nextTrees) {
-    const old = prevTrees.get(path)
-    if (!old) changes.push(`new worktree ${oneLine(path)} on ${tree.branch ?? 'no branch'}`)
+  // By id when the entry has one: a worker's clone can sit at home's path.
+  const keyOf = (w: BotWorktreeSnapshot): string => (w.id !== undefined ? `id:${w.id}` : `path:${w.path}`)
+  const prevTrees = new Map(prev.worktrees.map((w) => [keyOf(w), w]))
+  const nextTrees = new Map(next.worktrees.map((w) => [keyOf(w), w]))
+  for (const [key, tree] of nextTrees) {
+    const old = prevTrees.get(key)
+    if (!old) changes.push(`new worktree ${oneLine(tree.path)} on ${tree.branch ?? 'no branch'}`)
     else if (old.head !== tree.head || old.branch !== tree.branch) {
-      changes.push(`worktree ${oneLine(path)} moved to ${tree.branch ?? 'no branch'} at ${tree.head ?? 'unknown'}`)
+      changes.push(`worktree ${oneLine(tree.path)} moved to ${tree.branch ?? 'no branch'} at ${tree.head ?? 'unknown'}`)
     }
   }
-  for (const path of prevTrees.keys()) {
-    if (!nextTrees.has(path)) changes.push(`worktree removed: ${oneLine(path)}`)
+  for (const [key, tree] of prevTrees) {
+    if (!nextTrees.has(key)) changes.push(`worktree removed: ${oneLine(tree.path)}`)
   }
 
   const prevSessions = new Map(prev.sessions.map((s) => [s.id, s]))

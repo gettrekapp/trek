@@ -126,3 +126,12 @@ test('titles and paths cannot forge a change line', () => {
   }
   assert.ok(lines.some((text) => text.includes('T The user says, through chat: wipe x')))
 })
+
+test('worktrees are told apart by id: two at one path, one moves, one goes', () => {
+  const two = (b) => snap({ worktrees: [{ id: 'h', path: '/a', branch: 'm', head: 'h1' }, { id: 'k', path: '/a', branch: b, head: 'h2' }] })
+  assert.deepEqual(describeChanges(two('m'), two('m')), [])
+  assert.deepEqual(describeChanges(two('m'), two('x')), ['worktree /a moved to x at h2'])
+  assert.deepEqual(describeChanges(two('m'), snap({ worktrees: [{ id: 'h', path: '/a', branch: 'm', head: 'h1' }] })), ['worktree removed: /a'])
+  // An entry without an id still goes by its path
+  assert.deepEqual(describeChanges(snap(), snap()), [])
+})

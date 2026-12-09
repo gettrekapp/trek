@@ -67,6 +67,8 @@ export interface BotAttach {
 }
 
 export interface BotWorktreeSnapshot {
+  /** The worktree's id, when the snapshot has it: rows at one path (a worker's clone at home's path) are told apart by it */
+  id?: string
   path: string
   branch: string | null
   head: string | null
