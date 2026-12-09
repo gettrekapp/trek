@@ -76,9 +76,10 @@ function setup(workflows, { max = 1, workerMain = true, homeRows = [], workerRow
       if (params.worktreeId !== undefined && !view('p1').repositories[0].worktrees.some((w) => w.id === params.worktreeId)) throw Object.assign(new Error(`no worktree ${params.worktreeId}`), { code: 'NOT_FOUND' })
       const onWorker = params.worktreeId !== undefined && serverOf(params.worktreeId) !== 'home'
       if (onWorker && worker.offline) throw Object.assign(new Error(`worker ${MAC.name} is not connected`), { code: 'NOT_CONNECTED' })
+      if (method === 'stack.status' && m.statusFails?.(params.worktreeId)) throw Object.assign(new Error(`worker ${MAC.name} is not connected`), { code: 'NOT_CONNECTED' })
       if (method === 'stack.status') return status(params.worktreeId)
-      if (method === 'stack.up') { m.state[params.worktreeId] = 'starting'; return null }
-      if (method === 'stack.down') { m.state[params.worktreeId] = 'stopped'; return 0 }
+      if (method === 'stack.up') { m.state[params.worktreeId] = 'starting'; m.onUp?.(params.worktreeId); return null }
+      if (method === 'stack.down') { await m.downGate; m.state[params.worktreeId] = 'stopped'; return 0 }
       if (method === 'stack.usage') {
         const server = params.server ?? 'home'
         m.usageServers.push(server)
@@ -494,6 +495,85 @@ test("a left return goes before a Promote in line for the same worker's main che
   open()
   await until(() => s.onAsk(b), 'run2 promotes after the return')
   assert.deepEqual(s.m.order, ['promote feat/mac', 'demote feat/mac', 'promote feat/mac2'])
+})
+
+test("T: a left stop holds its worker's stack slots: a run in line on that worktree doesn't adopt the stack it takes down, and starts it again after", async () => {
+  const s = setup([HOLD_STACK()])
+  const c = s.start('kw2')
+  await until(() => s.onAsk(c), 'run1 holds the only slot with kw2')
+  const a = s.start('kw')
+  await until(() => s.inLine(a, 'stackSlot'), 'run2 in line on kw')
+  const b = s.start('kw')
+  await until(() => s.inLine(b, 'stackSlot'), 'run3 in line on kw')
+  // run3's look right after run2 started kw's stack doesn't get through, so it stays in line; then the worker drops
+  let up = false
+  s.m.onUp = (id) => { if (id === 'kw') up = true }
+  s.m.statusFails = (id) => { if (id !== 'kw' || !up) return false; s.m.statusFails = undefined; return true }
+  s.m.state.kw2 = 'stopped' // run1's stack stopped by hand: a slot is free
+  await s.tick(60_000)
+  await until(() => s.onAsk(a), 'run2 started kw')
+  s.worker.offline = true
+  s.engine.onWorkerState('p1', 'wk1', true)
+  assert.ok(s.inLine(b, 'stackSlot'), 'run3 still in line')
+  s.answer(a, 'no')
+  await s.engine.settled('p1', a)
+  assert.equal(s.engine.pendingOn('p1', 'wk1'), 1, "run2's stop of kw is left for the worker")
+  const down = s.m.calls.length
+  let open
+  s.m.downGate = new Promise((r) => { open = r })
+  s.worker.offline = false
+  s.engine.onWorkerState('p1', 'wk1', false)
+  await until(() => s.downs().length === 1, 'the left stop started')
+  await s.tick(60_000) // the poll looks meanwhile
+  assert.ok(s.inLine(b, 'stackSlot'), "run3 waits while the stop runs: it doesn't adopt the stack going down")
+  open()
+  await until(() => s.onAsk(b), 'run3 has its stack')
+  await until(() => s.engine.pendingOn('p1', 'wk1') === 0, 'the left stop is done')
+  const after = s.m.calls.slice(down).filter(([m]) => m === 'stack.down' || m === 'stack.up').map(([m, p]) => `${m} ${p.worktreeId}`)
+  assert.deepEqual(after, ['stack.down kw', 'stack.up kw'], "the stop goes first; run3 then starts kw itself, in its slot")
+  assert.equal(s.m.state.kw, 'starting', 'kw is up for run3')
+  assert.deepEqual(s.run(b).stacks?.map((x) => x.worktreeId), ['kw'], 'run3 recorded the stack it started (its run-end stop)')
+})
+
+test('W: a deleted project drops the run-end work left for its worker', async () => {
+  const s = setup([HOLD_STACK()])
+  const a = s.start('kw')
+  await until(() => s.onAsk(a), 'run1 on its ask')
+  s.worker.offline = true
+  s.answer(a, 'no')
+  await s.engine.settled('p1', a)
+  assert.equal(s.engine.pendingOn('p1', 'wk1'), 1)
+  s.engine.forgetProject('p1')
+  assert.equal(s.engine.pendingOn('p1', 'wk1'), 0)
+  s.worker.offline = false
+  s.engine.onWorkerState('p1', 'wk1', false)
+  await settle()
+  assert.deepEqual(s.downs(), [], 'nothing sent for a deleted project')
+})
+
+test('X: a left return that fails because the worker went offline again stays left, and is done when it is back', async () => {
+  const s = setup([HOLD_MAIN()])
+  const a = s.start('kw')
+  await until(() => s.onAsk(a), 'run1 holds the main checkout')
+  s.worker.offline = true
+  s.answer(a)
+  await s.engine.settled('p1', a)
+  // Back, but it drops again during the return
+  const gate = Promise.reject(Object.assign(new Error('mac-mini went offline while the command ran'), { code: 'NOT_CONNECTED' }))
+  gate.catch(() => {})
+  s.m.demoteGate = gate
+  s.worker.offline = false
+  s.engine.onWorkerState('p1', 'wk1', false)
+  await until(() => s.m.demotes.length === 1, 'the return was tried')
+  await settle()
+  assert.equal(s.engine.pendingOn('p1', 'wk1'), 1, 'still left for the worker')
+  assert.deepEqual(s.run(a).notes, ["feat/mac left in mac-mini's main checkout: offline"], 'no failure note')
+  s.m.demoteGate = undefined
+  s.engine.onWorkerState('p1', 'wk1', true)
+  s.engine.onWorkerState('p1', 'wk1', false)
+  await until(() => s.engine.pendingOn('p1', 'wk1') === 0, 'returned once it is back')
+  assert.equal(s.m.demotes.length, 2)
+  assert.equal(s.run(a).notes.at(-1), "Returned feat/mac from mac-mini's main checkout to /feat/mac-back")
 })
 
 test('a worker detached before it came back: the left work is dropped with a note', async () => {

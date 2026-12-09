@@ -269,3 +269,31 @@ test("M: an agent's request forwarded to a worker records promoted on home's his
   const events = s.ctx.history.list(s.projectId, s.repoId, 'feat/mac').events
   assert.deepEqual(events.map((e) => [e.kind, e.actor, e.reason]), [['promoted', attribution.actor, 'ship it']])
 })
+
+test("U: the forwarded promote's history line takes the row's branch from before the worker answered (the row is gone after)", async (t) => {
+  const s = await promoteSetup(t)
+  s.ctx.history = new HistoryStore(join(s.dir, 'history'))
+  let answered = false
+  const workers = {
+    routeInternal(_method, params) {
+      if (!String(params.worktreeId).startsWith('kw')) return undefined
+      answered = true
+      return { ok: true, result: { worktreeId: 'kmain', moved: [], notes: [] } }
+    },
+    // The worker's promote moved kw into its main checkout: its next snapshot has no kw row any more
+    decorate: (project) => answered ? project : ({
+      ...project,
+      repositories: project.repositories.map((r) => ({ ...r, worktrees: [...r.worktrees, { id: 'kw', name: 'feat/mac', path: '/mac/kw', branch: 'feat/mac', isMain: false, sessions: [], server: { id: 'wk1', name: 'mac-mini' } }] }))
+    })
+  }
+  const w = await windowOf(s, async (payload, window) => {
+    const claimed = await s.callAs(window, 'promote.claim', { projectId: s.projectId, requestId: payload.requestId })
+    await promoteAs(s, window, workers, { worktreeId: payload.worktreeId, requestId: payload.requestId, claimToken: claimed.result.claimToken })
+  })
+  const attribution = { actor: { kind: 'mcp', terminalId: 't1', sessionTitle: 'Claude' }, reason: 'ship it' }
+  const asked = await s.promoteRequests.ask(s.projectId, { worktreeId: 'kw', branch: 'feat/mac', server: { id: 'wk1', name: 'mac-mini' } }, undefined, attribution)
+  await w.handled()
+  assert.deepEqual(asked, { outcome: 'promoted', worktreeId: 'kmain' })
+  const events = s.ctx.history.list(s.projectId, s.repoId, 'feat/mac').events
+  assert.deepEqual(events.map((e) => [e.kind, e.actor, e.reason]), [['promoted', attribution.actor, 'ship it']])
+})

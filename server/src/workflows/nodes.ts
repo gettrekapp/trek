@@ -1007,7 +1007,8 @@ export type GiveBack =
   | { kind: 'returned'; worktreeId: string; path: string; moved: string[]; notes: string[] }
   /** The main checkout wasn't on the run's branch any more: nothing to give back */
   | { kind: 'moved' }
-  | { kind: 'failed'; message: string }
+  /** `code`: the error's (NOT_CONNECTED: the worker holding the main checkout dropped) */
+  | { kind: 'failed'; message: string; code?: string }
 
 /**
  * W6b: demotes the run's branch out of the main checkout it holds (Return, and the engine's automatic return); only the
@@ -1025,7 +1026,8 @@ export async function giveBack(env: WorkflowEnv, run: { id: string; projectId: s
     // Anything else, an AbortError included (the env checks the signal only before the demote starts, so an abort
     // means nothing was moved): the branch is still in the main checkout, so the hold stays and the automatic
     // return tries again when the run ends
-    return { kind: 'failed', message: messageOf(err) }
+    const code = (err as { code?: unknown } | null)?.code
+    return { kind: 'failed', message: messageOf(err), ...(typeof code === 'string' ? { code } : {}) }
   }
 }
 

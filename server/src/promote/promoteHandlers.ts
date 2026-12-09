@@ -1126,19 +1126,38 @@ function optionalExpectBranch(value: unknown): string | undefined {
   return branch
 }
 
-/**
- * 2c-2b: a requested promote a worker ran (its main checkout): home's history says promoted on the row's branch, naming
- * who asked (the worker's own line names home's link). Never throws.
- */
-function recordForwardedPromote(ctx: V2Context, p: { projectId?: unknown; worktreeId?: unknown }, attribution: Attribution): void {
+/** 2c-2b: a forwarded promote's row in the combined view, read before the worker answers (its promote may take the row away) */
+interface ForwardedRow {
+  projectId: string
+  repoId: string
+  /** Undefined on a detached HEAD: nothing is recorded */
+  branch: string | undefined
+}
+
+/** 2c-2b: the row a requested promote is forwarded for, as the combined view has it now. Never throws */
+function forwardedRow(ctx: V2Context, p: { projectId?: unknown; worktreeId?: unknown }): ForwardedRow | undefined {
   try {
     const project = ctx.workers?.decorate(ctx.projects.require(p.projectId))
     for (const repo of project?.repositories ?? []) {
       const row = repo.worktrees.find((w) => w.id === p.worktreeId)
-      if (row) return recordHistory(ctx, project!.id, repo.id, row.branch, [{ kind: 'promoted' }], attribution)
+      if (row) return { projectId: project!.id, repoId: repo.id, branch: row.branch }
     }
   } catch {
-    // The project or row is gone: nothing to record
+    // The project is gone: nothing to record
+  }
+  return undefined
+}
+
+/**
+ * 2c-2b: a requested promote a worker ran (its main checkout): home's history says promoted on the row's branch (read
+ * before forwarding), naming who asked (the worker's own line names home's link). Never throws.
+ */
+function recordForwardedPromote(ctx: V2Context, row: ForwardedRow | undefined, attribution: Attribution): void {
+  if (!row) return
+  try {
+    recordHistory(ctx, row.projectId, row.repoId, row.branch, [{ kind: 'promoted' }], attribution)
+  } catch {
+    // The history couldn't be written: the promote itself went through
   }
 }
 
@@ -1168,7 +1187,10 @@ export const promoteHandlers: Record<string, Handler> = {
     // bound here, to this worktreeId, and the worker promotes into its own main checkout. It gets a plain promote (no
     // requestId, no claimToken: those are home's), and its answer, success or failure, settles the request.
     let out: Outcome | undefined
+    let row: ForwardedRow | undefined
     if (binding && ctx.workers) {
+      // The row's branch for home's history line, read now: once the worker has promoted, its row may be gone
+      if (binding.attribution) row = forwardedRow(ctx, p)
       try {
         // Inside the try: a routing call that throws at once settles the request too
         const routed = ctx.workers.routeInternal('worktree.promote', {
@@ -1188,7 +1210,7 @@ export const promoteHandlers: Record<string, Handler> = {
         const result = out.result as PromoteResult
         binding.settle({ outcome: 'promoted', worktreeId: result.worktreeId })
         // The worker's own history names home's link; home's names who asked for it
-        if (binding.attribution) recordForwardedPromote(ctx, p, binding.attribution)
+        if (binding.attribution) recordForwardedPromote(ctx, row, binding.attribution)
         return result
       }
       binding.settle({ outcome: 'failed', error: out.error.message.slice(0, 2000) })
