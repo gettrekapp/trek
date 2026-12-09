@@ -203,7 +203,7 @@ const onTask = (over = {}) => ({
 /** A router that records each event and answers `answer` */
 const fakeRouter = (answer = { started: ['run1'], refused: [] }) => {
   const fired = []
-  return { fired, router: { fire: async (e) => (fired.push(e), answer) } }
+  return { fired, router: { fire: async (e) => (fired.push(e), answer), pruneHeld() {} } }
 }
 const saveWorkflow = async (s, workflow) => (await s.call('workflow.save', { projectId: s.projectId, workflow })).result.id
 
