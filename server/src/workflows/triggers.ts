@@ -133,6 +133,45 @@ export function ticketTriggerEventOf(e: TicketEventFact, project: Pick<Project, 
   return { kind: 'ticket', projectId: e.projectId, ticketId: e.ticketId, from: e.from, to: e.to, byWorkflow: e.byWorkflow, worktrees }
 }
 
+/** 2c-2a: a worktree row of the combined view: where it is, and on which worker (offline: not online now) */
+export interface RowOf {
+  repoId: string
+  branch: string
+  server?: { id: string; name: string; offline: boolean }
+}
+
+/**
+ * 2c-2a: the triggers' lookups on the combined view (home's rows and its workers'): `server.ts` passes `combined`.
+ * `workerState` (the hub's) says whether a worker is up; without it a row's `serverOffline` does
+ */
+export function viewLookups(view: (projectId: string) => Project, workerState?: (projectId: string, workerId: string) => 'online' | 'offline' | 'gone') {
+  const viewOf = (projectId: string): Project | undefined => {
+    try {
+      return view(projectId)
+    } catch {
+      return undefined // the project is gone
+    }
+  }
+  return {
+    worktreeFor: (projectId: string, repoId: string, branch: string) => worktreeOnBranch(view(projectId), repoId, branch),
+    /** The ticket watch's projects, each as the combined view (a project gone meanwhile is left as it is) */
+    projects: (all: () => Iterable<Project>) => ({ all: (): Project[] => [...all()].map((p) => viewOf(p.id) ?? p) }),
+    ticketEvent: (e: TicketEventFact): TriggerEvent => ticketTriggerEventOf(e, view(e.projectId)),
+    rowOf(projectId: string, worktreeId: string): RowOf | undefined {
+      const project = viewOf(projectId)
+      for (const repo of project?.repositories ?? []) {
+        const w = repo.worktrees.find((x) => x.id === worktreeId && !x.missing)
+        if (!w) continue
+        const server = w.server
+          ? { id: w.server.id, name: w.server.name, offline: workerState ? workerState(projectId, w.server.id) !== 'online' : w.serverOffline === true }
+          : undefined
+        return { repoId: repo.id, branch: w.branch ?? '', ...(server ? { server } : {}) }
+      }
+      return undefined
+    }
+  }
+}
+
 /**
  * Whether a ticket trigger takes a change from `from` to `to`: `to` is one of its To names, and its From is empty (any)
  * or names `from`. Exact names, both sides trimmed (the trigger's read as ticketTriggerStatuses reads them, the

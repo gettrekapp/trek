@@ -60,7 +60,7 @@ import { migrateAutomationRuns } from './history/migrate.ts'
 import { WorkflowEngine } from './workflows/engine.ts'
 import { createWorkflowEnv } from './workflows/env.ts'
 import { WorkflowRunStore } from './workflows/runStore.ts'
-import { createTriggerRouter, listeningWorkflowIds, prTriggerEventOf, ticketListeners, ticketTriggerEventOf, workflowsListening, worktreeOnBranch, type TriggerRouter } from './workflows/triggers.ts'
+import { createTriggerRouter, listeningWorkflowIds, prTriggerEventOf, ticketListeners, ticketTriggerEventOf, viewLookups, workflowsListening, type TriggerRouter } from './workflows/triggers.ts'
 import { createTicketWatch, type TicketWatch } from './workflows/ticketWatch.ts'
 import { createTicketSearch, type TicketSearchWatch } from './workflows/ticketSearch.ts'
 import { createWorkflowSchedule } from './workflows/schedule.ts'
@@ -371,6 +371,8 @@ export function startServer(
     const saved = projects.require(projectId)
     return workers ? workers.decoratedFor(saved) : saved
   }
+  // 2c-2a: the triggers' lookups on the combined view (a PR or ticket on a worker's row starts its runs)
+  const lookups = viewLookups(combined, workers ? (projectId, workerId) => workers.workerState(projectId, workerId) : undefined)
   // 2c-1: a server-side call (workflow steps, MCP tools) routed as a wire call is, with no pty relay: a worker's
   // goes to it (forwarded, or refused); undefined for home's own
   const routeInternal = (method: string, params: unknown): Promise<Outcome> | Outcome | undefined =>
@@ -404,6 +406,8 @@ export function startServer(
         onPrEvent: (e) => {
           void workflowTriggers?.fire(prTriggerEventOf(e)).catch((err: unknown) => console.error(`[workflows] a PR event for ${e.url}: ${(err as Error).message}`))
         },
+        // 2c-2a: a branch checked out on a worker is polled for the triggers (its prompts and notices stay home's)
+        view: combined,
         activity
       })
     : undefined
@@ -483,7 +487,7 @@ export function startServer(
     workflowTriggers = createTriggerRouter({
       engine,
       workflows: (projectId) => projects.require(projectId).workflows ?? [],
-      worktreeFor: (projectId, repoId, branch) => worktreeOnBranch(projects.require(projectId), repoId, branch),
+      worktreeFor: lookups.worktreeFor,
       now: () => engine.now(),
       log: (message) => console.error(message)
     })

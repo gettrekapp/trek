@@ -75,6 +75,12 @@ export interface PrWatcherDeps {
   quietTargets?: (projectId: string) => boolean
   /** W3a: every event a poll finds, watched PRs' and quiet ones' (the workflows' PR triggers); W3b: approved and changesRequested come only here */
   onPrEvent?: (e: { projectId: string; repoId: string; branch: string; url: string; event: PrEvent }) => void
+  /**
+   * 2c-2a: the project as the triggers read it (home's rows and its workers': server.ts's `combined`). A branch checked
+   * out on a worker is polled and its events reach onPrEvent; its prompts and notices stay on home's own worktrees
+   * (none for a worker's branch). Absent: the saved project
+   */
+  view?: (projectId: string) => Project
   pollMs?: number
   recheckMs?: number
   now?: () => number
@@ -239,7 +245,7 @@ export class PrWatcher {
 
   /** A watch was turned on (or its PR changed): poll it now rather than at the next round. */
   pollSoon(projectId: string, repoId: string, branch: string): void {
-    const target = watchTargets([this.deps.projects.require(projectId)], (id) => this.deps.providers.forProject(id)).find((t) => t.repoId === repoId && t.branch === branch)
+    const target = watchTargets([this.viewOf(projectId)], (id) => this.deps.providers.forProject(id)).find((t) => t.repoId === repoId && t.branch === branch)
     if (target && this.availableFor(target.providerId)) void this.poll(target)
   }
 
@@ -359,8 +365,10 @@ export class PrWatcher {
   async round(): Promise<void> {
     try {
       this.forgetUnpolled()
-      const targets = watchTargets(this.deps.projects.all(), (id) => this.deps.providers.forProject(id))
-      const quiet = this.deps.quietTargets ? quietPrTargets(this.deps.projects.all(), (id) => this.deps.providers.forProject(id), (id) => this.listening(id)) : []
+      // 2c-2a: a branch checked out on a worker (the view) is polled too
+      const views = this.allViews()
+      const targets = watchTargets(views, (id) => this.deps.providers.forProject(id))
+      const quiet = this.deps.quietTargets ? quietPrTargets(views, (id) => this.deps.providers.forProject(id), (id) => this.listening(id)) : []
       const quietKeys = new Set(quiet.map(keyOf))
       const live = new Set([...targets.map(keyOf), ...quietKeys])
       this.forgetKeys((key) => !live.has(key) && !this.inFlight.has(key))
@@ -483,7 +491,7 @@ export class PrWatcher {
     try {
       const repo = this.deps.projects.require(target.projectId).repositories.find((r) => r.id === target.repoId)
       const data = repo && Object.hasOwn(repo.branchData, target.branch) ? repo.branchData[target.branch] : undefined
-      return !!repo && data?.pr === target.url && !data.prWatch && !!worktreeOn(repo, target.branch) && this.listening(target.projectId)
+      return !!repo && data?.pr === target.url && !data.prWatch && this.checkedOut(target.projectId, target.repoId, target.branch) && this.listening(target.projectId)
     } catch {
       return false // the project is gone
     }
@@ -507,13 +515,39 @@ export class PrWatcher {
    */
   private forgetUnpolled(): void {
     for (const project of this.deps.projects.all()) {
-      const stale = project.repositories.some((r) => Object.entries(r.branchData).some(([b, d]) => d.prWatch?.seen && !worktreeOn(r, b)))
+      // 2c-2a: a branch checked out on a worker is still polled: its seen stays
+      const view = this.deps.view ? this.viewOf(project.id) : project
+      const gone = (repoId: string, branch: string): boolean => {
+        const repo = view.repositories.find((r) => r.id === repoId)
+        return !repo || !worktreeOn(repo, branch)
+      }
+      const stale = project.repositories.some((r) => Object.entries(r.branchData).some(([b, d]) => d.prWatch?.seen && gone(r.id, b)))
       if (!stale) continue
       this.deps.projects.apply(project.id, (d) => {
         for (const r of d.repositories) {
-          for (const [b, data] of Object.entries(r.branchData)) if (data.prWatch?.seen && !worktreeOn(r, b)) data.prWatch = {}
+          for (const [b, data] of Object.entries(r.branchData)) if (data.prWatch?.seen && gone(r.id, b)) data.prWatch = {}
         }
       })
+    }
+  }
+
+  /** 2c-2a: a project as the "is the branch checked out" tests read it */
+  private viewOf(projectId: string): Project {
+    return this.deps.view ? this.deps.view(projectId) : this.deps.projects.require(projectId)
+  }
+
+  private allViews(): Project[] {
+    const all = [...this.deps.projects.all()]
+    return this.deps.view ? all.map((p) => this.viewOf(p.id)) : all
+  }
+
+  /** 2c-2a: the branch is checked out on home or a worker (the view), still on disk */
+  private checkedOut(projectId: string, repoId: string, branch: string): boolean {
+    try {
+      const repo = this.viewOf(projectId).repositories.find((r) => r.id === repoId)
+      return !!repo && !!worktreeOn(repo, branch)
+    } catch {
+      return false // the project is gone
     }
   }
 
@@ -613,10 +647,12 @@ export class PrWatcher {
     let ended: 'merged' | 'closed' | undefined
     let opened = false
     try {
+      // 2c-2a: read before the apply: the view is built from the saved project, not the draft
+      const checkedOut = this.checkedOut(target.projectId, target.repoId, target.branch)
       const applied = this.deps.projects.apply(target.projectId, (d): { events: PrEvent[]; ended?: 'merged' | 'closed'; opened?: boolean } => {
         const repo = d.repositories.find((r) => r.id === target.repoId)
         const data = repo && Object.hasOwn(repo.branchData, target.branch) ? repo.branchData[target.branch] : undefined
-        if (!repo || !data?.prWatch || data.pr !== target.url || !worktreeOn(repo, target.branch)) return { events: [] }
+        if (!repo || !data?.prWatch || data.pr !== target.url || !checkedOut) return { events: [] }
         // W5: the opened event, once per link branch.setPr set (see openedOnce), cleared in this same save
         const fire = opensNow(data, target.url, view.state, this.now())
         delete data.prOpenPending

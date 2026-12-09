@@ -9,7 +9,7 @@ import { TopicHub } from '../server/src/topicHub.ts'
 import { ProjectState } from '../server/src/projects/state.ts'
 import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
 import { WorkflowEngine } from '../server/src/workflows/engine.ts'
-import { LOOP_GUARD_MS, LOOP_GUARD_STARTS, clockTime, createTriggerRouter, listeningWorkflowIds, prTriggerEventOf, searchTriggers, ticketListeners, ticketTriggerEventOf, ticketTriggerMatches, workflowsListening, worktreeOnBranch } from '../server/src/workflows/triggers.ts'
+import { LOOP_GUARD_MS, LOOP_GUARD_STARTS, clockTime, createTriggerRouter, listeningWorkflowIds, prTriggerEventOf, searchTriggers, ticketListeners, ticketTriggerEventOf, ticketTriggerMatches, viewLookups, workflowsListening, worktreeOnBranch } from '../server/src/workflows/triggers.ts'
 import { dispatchV2 } from '../server/src/v2.ts'
 
 const dirs = []
@@ -24,7 +24,7 @@ const flow = (id, trigger, over = {}) => ({
 const SCHEDULE = { cron: '0 9 * * *', timeZone: 'UTC' }
 const TASK = { id: 'k1', title: 'Fix it', description: 'It 500s.', branch: 'feature/x' }
 
-function setup(workflows, { now } = {}) {
+function setup(workflows, { now, worker = false } = {}) {
   const hub = new TopicHub()
   const project = {
     id: 'p1', name: 'Demo', settings: {}, globalSessions: [], workflows,
@@ -41,19 +41,29 @@ function setup(workflows, { now } = {}) {
   dirs.push(dir)
   const logged = []
   let ids = 0
+  /** 2c-2a: a worker row kw (feat/mac on mac-mini) in the view; state.worker is its worker's state, state.rows whether it is there */
+  const state = { worker: 'online', rows: true }
+  const view = (projectId) => {
+    const p = projects.require(projectId)
+    if (!worker || !state.rows) return p
+    const kw = { id: 'kw', name: 'mac', path: '/mac/feat', branch: 'feat/mac', isMain: false, loaded: true, sessions: [], server: { id: 'wk1', name: 'mac-mini' }, ...(state.worker === 'offline' ? { serverOffline: true } : {}) }
+    return { ...p, repositories: p.repositories.map((r) => ({ ...r, worktrees: [...r.worktrees, kw] })) }
+  }
+  const lookups = viewLookups(view, worker ? () => state.worker : undefined)
   const engine = new WorkflowEngine({
     projects, runs: new WorkflowRunStore(dir), newId: () => `run${++ids}`, log: (m) => logged.push(m),
-    env: { now: () => 5_000, call: async () => null, startSession: () => 's1', sessionStatus: () => undefined, shell: async () => ({ exitCode: 0, stdout: '', stderr: '', timedOut: false }) }
+    ...(worker ? { view } : {}),
+    env: { now: () => 5_000, call: async () => null, startSession: () => 's1', sessionStatus: () => undefined, shell: async () => ({ exitCode: 0, stdout: '', stderr: '', timedOut: false }), ...(worker ? { workerState: () => state.worker } : {}) }
   })
   const router = createTriggerRouter({
     engine,
     workflows: (projectId) => projects.require(projectId).workflows ?? [],
-    worktreeFor: (projectId, repoId, branch) => worktreeOnBranch(projects.require(projectId), repoId, branch),
+    worktreeFor: lookups.worktreeFor,
     log: (m) => logged.push(m),
     ...(now ? { now } : {})
   })
   const wf = (id) => projects.require('p1').workflows.find((w) => w.id === id)
-  return { engine, router, projects, wf, logged, hub }
+  return { engine, router, projects, wf, logged, hub, state, view, lookups }
 }
 
 test('a schedule event starts the named workflow: on no worktree, or on its pinned one', async () => {
@@ -400,4 +410,24 @@ test('W7c: a ticketEntered ticket is cut once: the loop guard keys on, and its r
   }
   assert.equal(s.wf('wa').lastTriggerProblem.text, 'the ticket has no id')
   assert.equal(s.router.loopGuardSize(), 1)
+})
+
+test('2c-2a: viewLookups: worktreeFor and rowOf read the combined view; rowOf says whose row it is and whether its worker is up', () => {
+  const s = setup([], { worker: true })
+  assert.deepEqual(s.lookups.worktreeFor('p1', 'r1', 'feat/mac'), { worktreeId: 'kw', repoId: 'r1', branch: 'feat/mac' })
+  assert.deepEqual(s.lookups.rowOf('p1', 'kw'), { repoId: 'r1', branch: 'feat/mac', server: { id: 'wk1', name: 'mac-mini', offline: false } })
+  assert.deepEqual(s.lookups.rowOf('p1', 'wt1'), { repoId: 'r1', branch: 'feature/x' })
+  s.state.worker = 'offline'
+  assert.equal(s.lookups.rowOf('p1', 'kw').server.offline, true)
+  assert.equal(s.lookups.rowOf('p1', 'gone'), undefined)
+  assert.equal(s.lookups.rowOf('nope', 'kw'), undefined, 'a project gone')
+  const byFlag = viewLookups(s.view)
+  assert.equal(byFlag.rowOf('p1', 'kw').server.offline, true, 'without workerState: the row\'s serverOffline')
+})
+
+test("2c-2a: a PR event on a branch checked out on a worker starts the PR workflow on the worker's row", async () => {
+  const s = setup([flow('failed', node('t', 'trigger.pr', { events: ['checksFailed'] }))], { worker: true })
+  const a = await s.router.fire({ kind: 'pr', projectId: 'p1', repoId: 'r1', branch: 'feat/mac', url: 'https://code.example/pr/2', event: 'checksFailed', checks: ['build'], comments: 0 })
+  assert.deepEqual([a.started.length, a.refused], [1, []])
+  assert.deepEqual((await s.engine.settled('p1', a.started[0])).subject, { repositoryId: 'r1', worktreeId: 'kw' })
 })

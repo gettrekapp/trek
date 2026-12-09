@@ -48,7 +48,7 @@ function project({ pr = EX, prWatch } = {}) {
   }
 }
 
-function setup({ initial = project(), views = [], listening = true } = {}) {
+function setup({ initial = project(), views = [], listening = true, view } = {}) {
   const hub = new TopicHub()
   const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {} }, [initial])
   const queued = []
@@ -68,7 +68,8 @@ function setup({ initial = project(), views = [], listening = true } = {}) {
     },
     onPrEvent: (e) => events.push(e),
     now: () => state.now,
-    schedule: () => ({ cancel() {} })
+    schedule: () => ({ cancel() {} }),
+    ...(view ? { view: view(projects) } : {})
   })
   const round = async () => {
     await watcher.checkSignIn()
@@ -388,4 +389,37 @@ test('W5: the link changed while it was read (branch.setPr meanwhile): the old r
 test('prTriggerEventOf (W5): opened carries no checks and no comments', () => {
   const base = { projectId: 'p1', repoId: 'r1', branch: 'b', url: EX }
   assert.deepEqual(prTriggerEventOf({ ...base, event: { kind: 'opened' } }), { kind: 'pr', ...base, event: 'opened', checks: [], comments: 0 })
+})
+
+/** 2c-2a: the PR's branch checked out on a worker only: home's saved project has no worktree on it */
+const workerOnly = (over) => {
+  const p = project(over)
+  p.repositories[0].worktrees = p.repositories[0].worktrees.slice(0, 1)
+  return p
+}
+const KW = { id: 'kw', name: 'feature', path: '/mac/feature', branch: 'feature', isMain: false, loaded: true, sessions: [], server: { id: 'wk1', name: 'mac-mini' } }
+const combinedOf = (projects) => (id) => {
+  const p = projects.require(id)
+  return { ...p, repositories: p.repositories.map((r) => ({ ...r, worktrees: [...r.worktrees, KW] })) }
+}
+
+test("2c-2a: a branch checked out only on a worker is polled for the triggers (the view); its events reach onPrEvent, never a prompt or notice", async () => {
+  const s = setup({ initial: workerOnly(), views: [open(), open({ checks: 'failing', failed: ['build'] })], view: combinedOf })
+  await s.round()
+  await s.round()
+  assert.deepEqual(s.events, [fact({ kind: 'checksFailed', names: ['build'] })])
+  assert.deepEqual([s.queued, s.reports], [[], []])
+  const plain = setup({ initial: workerOnly(), views: [open()] })
+  await plain.round()
+  assert.deepEqual(plain.reads, [], 'without the view: no worktree has the branch, nothing is polled')
+})
+
+test("2c-2a: a watched PR on a worker's branch keeps its seen (not forgotten as unpolled) and fires its events to the triggers only", async () => {
+  const s = setup({ initial: workerOnly({ prWatch: {} }), views: [open(), open({ checks: 'failing', failed: ['build'] }), open({ checks: 'failing', failed: ['build'] })], view: combinedOf })
+  await s.round()
+  assert.ok(s.data().prWatch.seen, 'the baseline is kept')
+  await s.round()
+  await s.round()
+  assert.deepEqual(s.events, [fact({ kind: 'checksFailed', names: ['build'] })], 'once: seen moved')
+  assert.deepEqual([s.queued, s.reports, s.projects.require('p1').repositories[0].worktrees.length], [[], [], 1], 'no prompt, no report, no row added to the saved project')
 })
