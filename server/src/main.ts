@@ -350,7 +350,8 @@ const server = startServer(
     historyDir: resolve(serverDataDir, 'history'),
     workflowRunsDir: resolve(serverDataDir, 'workflow-runs'),
     local: local !== undefined,
-    detectLabels: true,
+    // Server labels (L): the smokes' knob, fixed detected labels (comma-separated) instead of the real probes
+    detectLabels: process.env.TREK_SERVER_TEST_LABELS !== undefined ? async () => process.env.TREK_SERVER_TEST_LABELS!.split(',').filter(Boolean) : true,
     machine: createMachine(serverDataDir),
     prWatch: {
       // The smokes' knob: the time between polls, and between sign-in checks.

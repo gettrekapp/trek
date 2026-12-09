@@ -12,6 +12,9 @@
 //   - Servers → Add worker server… lists B (not A); Attach: the row says Connected with a load
 //     label; A's secrets file has worker:<id>;
 //   - no window's store or page holds A's token, B's token or the minted worker token;
+//   - server labels (L; TREK_SERVER_TEST_LABELS fixes each server's detected labels): Servers shows
+//     home's detected chips; + Tag gpu on the worker adds a custom chip, Remove gpu takes it away;
+//     Needs labels xcode in Add Worktree greys home out of the Server picker;
 //   - New worktree (home runs an agent): the Server picker lists Auto, Server A, Server B with load
 //     labels; Auto creates the worktree on B: its row has the badge, its folder is beside B's clone;
 //   - neither the sidebar row's badge nor the detail header's is clipped by its long branch name;
@@ -105,10 +108,13 @@ function serverFiles(name) {
   for (const dir of [home, data, configDir]) mkdirSync(dir, { recursive: true })
   const repo = join(home, 'repos', 'app')
   const token = randomBytes(16).toString('base64url')
-  return { name, label: `Server ${name.toUpperCase()}`, home, data, repo, token, configDir, configPath: join(configDir, 'config.json'), port: 0, proc: null }
+  return { name, label: `Server ${name.toUpperCase()}`, home, data, repo, token, configDir, configPath: join(configDir, 'config.json'), port: 0, proc: null, labels: '' }
 }
 const A = serverFiles('a')
 const B = serverFiles('b')
+// Server labels (L): fixed detected labels per server (TREK_SERVER_TEST_LABELS), not this machine's probes.
+A.labels = 'linux,x64'
+B.labels = 'macos,macos:26.1,xcode,xcode:27.2'
 git('init', '-q', '-b', 'main', A.repo)
 writeFileSync(join(A.repo, 'README'), 'one\n')
 git('-C', A.repo, 'add', '.')
@@ -194,7 +200,7 @@ async function startDaemon(s) {
   await new Promise((resolve, reject) => {
     const d = spawn(process.execPath, ['dist/trek-server.cjs', 'start', '--config', s.configPath, '--port', String(s.port), '--data-dir', s.data], {
       cwd: join(root, 'server'),
-      env: { ...gitEnv, ...homeEnv(s.home), XDG_STATE_HOME: join(s.home, '.local', 'state'), SHELL: '/bin/sh' },
+      env: { ...gitEnv, ...homeEnv(s.home), XDG_STATE_HOME: join(s.home, '.local', 'state'), SHELL: '/bin/sh', TREK_SERVER_TEST_LABELS: s.labels },
       stdio: ['ignore', 'pipe', 'pipe']
     })
     s.proc = d
@@ -351,6 +357,19 @@ try {
   check("A's secrets file has worker:<id>", [typeof workerId, typeof minted, (minted ?? '').length > 0], ['string', 'string', true])
   check("B's secrets file has no copy of it", Object.values(secretsOf(B)).includes(minted), false)
 
+  // ---- 2b. Server labels (L) in Servers -------------------------------------------------------
+  const homeRow = settings.locator('.worker-row', { hasText: '(home)' })
+  check('the home row shows a detected chip linux', await until(() => homeRow.locator('.server-label-chip.detected', { hasText: /^linux$/ }).count(), 1, 10_000), 1)
+  const workerCustom = workerRow.locator('.server-label-chip.custom', { hasText: /^gpu/ })
+  await until(() => workerRow.locator('.server-label-chip.detected', { hasText: /^xcode:27\.2$/ }).count(), 1, 10_000)
+  await workerRow.locator('button', { hasText: '+ Tag' }).click()
+  const tagInput = workerRow.getByLabel('New tag', { exact: true })
+  await tagInput.fill('gpu')
+  await tagInput.press('Enter')
+  check('+ Tag gpu on the worker row: a custom chip gpu appears', await until(() => workerCustom.count(), 1, 10_000), 1)
+  await workerRow.getByRole('button', { name: 'Remove gpu', exact: true }).click()
+  check('Remove gpu: the chip goes', await until(() => workerCustom.count(), 0, 10_000), 0)
+
   // ---- 3. No token in a window ---------------------------------------------------------------
 
   const held = await Promise.all(app.windows().map((w) => w.evaluate(() => [JSON.stringify(window.__store.getState()), document.documentElement.outerHTML].join('\n'))))
@@ -375,6 +394,14 @@ try {
   check('the Server picker lists Auto, Server A, Server B', options.map((o) => o.split(' — ')[0]), ['Auto', 'Server A', 'Server B'])
   check('home and B have load labels', [/^Server A — \d+ agents? · load \d+\.\d$/.test(options[1] ?? ''), /^Server B — \d+ agents? · load \d+\.\d$/.test(options[2] ?? '')], [true, true])
   check('Auto is the default', await picker.inputValue(), 'auto')
+  // Server labels (L): Needs labels xcode greys home out (B has xcode); then the requirement goes again.
+  const needs = wtModal.getByLabel('Needs labels', { exact: true })
+  await needs.fill('xcode')
+  await needs.press('Enter')
+  const optionDisabled = (i) => picker.locator('option').nth(i).evaluate((el) => el.disabled)
+  check('Needs labels xcode: the Server picker greys home out, not B', await until(async () => [await optionDisabled(1), await optionDisabled(2)], [true, false], 5000), [true, false])
+  await wtModal.getByRole('button', { name: 'Remove xcode', exact: true }).click()
+  await until(() => optionDisabled(1), false, 5000)
   await wtModal.locator('input[placeholder="branch name"]').fill(BRANCH)
   await wtModal.locator('button', { hasText: 'Create' }).click()
   await wtModal.waitFor({ state: 'detached', timeout: 30_000 })

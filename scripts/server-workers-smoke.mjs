@@ -28,6 +28,9 @@
 //   - the worker stopped: the row turns serverOffline, its session has no ptyId, workerStatus
 //     offline, worktree.dirty NOT_CONNECTED; restarted: connected again, the row back;
 //   - session.close and worktree.remove through home; project.detachWorker clears workers.
+//   - server labels (L; TREK_SERVER_TEST_LABELS fixes each server's detected labels): home's server.labels,
+//     the worker's labels in workerStatus, project.setWorkerTags, worktree.create requires placing on the
+//     worker, NO_MATCHING_SERVER naming both servers, tags cleared and the worktree removed.
 //
 // Prints SERVER WORKERS SMOKE PASS (n checks) or SERVER WORKERS SMOKE FAIL and exits 0 or 1.
 import './smokeGh.mjs'
@@ -107,10 +110,13 @@ function serverFiles(name, label) {
   const repo = join(home, 'repos', 'app')
   const token = randomBytes(16).toString('base64url')
   const configPath = join(work, `${name}-config.json`)
-  return { name, label, home, data, repo, token, configPath, port: 0, proc: null }
+  return { name, label, home, data, repo, token, configPath, port: 0, proc: null, labels: '' }
 }
 const H = serverFiles('home', 'Home')
 const W = serverFiles('worker', 'Worker')
+// Server labels (L): fixed detected labels per server (TREK_SERVER_TEST_LABELS), not this machine's probes.
+H.labels = 'linux,x64'
+W.labels = 'macos,macos:26.1,xcode,xcode:27.2'
 git('init', '-q', '-b', 'main', H.repo)
 writeFileSync(join(H.repo, 'README'), 'one\n')
 git('-C', H.repo, 'add', '.')
@@ -169,7 +175,7 @@ async function startDaemon(s) {
   await new Promise((resolve, reject) => {
     const d = spawn(process.execPath, ['dist/trek-server.cjs', 'start', '--config', s.configPath, '--port', String(s.port), '--data-dir', s.data], {
       cwd: join(root, 'server'),
-      env: { ...gitEnv, ...homeEnv(s.home), XDG_STATE_HOME: join(s.home, '.local', 'state'), SHELL: '/bin/sh' },
+      env: { ...gitEnv, ...homeEnv(s.home), XDG_STATE_HOME: join(s.home, '.local', 'state'), SHELL: '/bin/sh', TREK_SERVER_TEST_LABELS: s.labels },
       stdio: ['ignore', 'pipe', 'pipe']
     })
     s.proc = d
@@ -289,6 +295,22 @@ try {
   const { snapshot: workerServer } = await worker.sdk.request('sub.subscribe', { topic: 'server' })
   await worker.sdk.request('sub.unsubscribe', { topic: 'server' })
   check("the worker's server topic lists no project; project.list is []", [workerServer.projects, await worker.sdk.request('project.list', {})], [[], []])
+
+  // ---- 5b. Server labels (L) ----------------------------------------------------
+  check("home's server.labels: detected is TREK_SERVER_TEST_LABELS", await until(async () => (await home.sdk.request('server.labels', {})).detected, ['linux', 'x64'], 5000), ['linux', 'x64'])
+  check("home's topic: the worker's workerStatus labels include xcode:27.2", await until(() => statusOf()?.labels?.detected?.includes('xcode:27.2') ?? false, true, 5000), true)
+  const tagged = await home.sdk.request('project.setWorkerTags', { projectId, workerId, tags: ['gpu'] })
+  check("project.setWorkerTags answers custom ['gpu'] and home's topic shows it within 5 s", [tagged.custom, await until(() => statusOf()?.labels?.custom, ['gpu'], 5000)], [['gpu'], ['gpu']])
+  const needsXcode = await home.sdk.request('worktree.create', { projectId, repoId, branch: 'smoke-labels', createBranch: true, requires: ['xcode>=27'] })
+  check('worktree.create requires xcode>=27: placed on the worker', needsXcode.server, workerId)
+  const noMatch = await home.sdk.request('worktree.create', { projectId, repoId, branch: 'smoke-labels-2', createBranch: true, requires: ['gpu', 'linux'] }).then(
+    () => ({ code: 'ok', message: '' }),
+    (err) => ({ code: err.code ?? String(err), message: String(err.message) })
+  )
+  check('worktree.create requires gpu, linux: NO_MATCHING_SERVER naming both servers', [noMatch.code, noMatch.message.includes(H.label), noMatch.message.includes(W.label)], ['NO_MATCHING_SERVER', true, true])
+  await home.sdk.request('project.setWorkerTags', { projectId, workerId, tags: [] })
+  await home.sdk.request('worktree.remove', { projectId, worktreeId: needsXcode.worktreeId, force: true })
+  check("tags cleared and the labels worktree removed: home's topic has neither", await until(() => [statusOf()?.labels?.custom, homeTopic.get()?.repositories[0].worktrees.some((w) => w.branch === 'smoke-labels')], [[], false], 5000), [[], false])
 
   // ---- 6. Auto placement -----------------------------------------------------
   const homeMain = homeTopic.get().repositories[0].worktrees.find((w) => w.isMain)
