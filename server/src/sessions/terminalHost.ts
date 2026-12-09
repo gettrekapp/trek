@@ -475,6 +475,11 @@ export class TerminalHost {
     return this.require(ptyId).screen.modes.bracketedPasteMode
   }
 
+  /** The text on the visible screen now (as of the output parsed so far): visibleText's, the buffer's type then its rows. */
+  visible(ptyId: string): string {
+    return visibleText(this.require(ptyId).screen)
+  }
+
   /** The last `lines` lines of the screen and scrollback; wrapped lines joined, trailing blanks dropped. */
   screen(ptyId: string, lines: number): string[] {
     if (!Number.isInteger(lines) || lines < 1 || lines > MAX_SCREEN_LINES) {

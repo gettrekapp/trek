@@ -1,7 +1,8 @@
 // The worktree list's Tag filter (the project screen and the tablet sidebar), as the desktop
 // sidebar's "Tag: All ▾" menu: a chip with the picked tags' colours and, while filtering, a × that
 // clears it. The chip opens a sheet: All, the project's workflow tags, its custom tags and
-// Untagged; a tap on a tag row cycles it none → include (✓) → exclude (✕) → none (the sheet stays
+// Untagged; a tap on a tag row cycles it none → include (✓) → exclude (✕) → none, a custom tag
+// only none ↔ exclude (the sheet stays
 // open, several can be picked), All clears and closes, Done or the backdrop closes. Rules in logic/worktreeFilter.ts; the caller passes the
 // cleaned filter.
 import { useState } from 'react'
@@ -40,7 +41,7 @@ export function TagFilter({ settings, filter, onChange }: { settings: ProjectSet
   const { workflow, custom } = tagFilterOptions(settings)
   const filtering = filter.length > 0
   const close = (): void => setOpen(false)
-  const cycle = (id: string): void => onChange(cycledTagFilter(filter, id))
+  const cycle = (id: string, excludeOnly = false): void => onChange(cycledTagFilter(filter, id, excludeOnly))
   return (
     <View style={{ flexDirection: 'row', paddingHorizontal: 16, paddingTop: 10, gap: 8, alignItems: 'center' }}>
       <Pressable
@@ -73,7 +74,7 @@ export function TagFilter({ settings, filter, onChange }: { settings: ProjectSet
                   <Text style={{ color: colors.accent, fontSize: 15, fontWeight: '600' }}>Done</Text>
                 </Pressable>
               </View>
-              <Text style={[ui.muted, { paddingHorizontal: 16, paddingBottom: 8 }]}>Tap a tag to show only it, again to hide it, and once more to clear it.</Text>
+              <Text style={[ui.muted, { paddingHorizontal: 16, paddingBottom: 8 }]}>Tap a tag to show only it, again to hide it, and once more to clear it. A custom tag only hides.</Text>
               <ScrollView>
                 <Choice
                   name="All"
@@ -92,7 +93,7 @@ export function TagFilter({ settings, filter, onChange }: { settings: ProjectSet
                   </View>
                 ) : null}
                 {custom.map((t) => (
-                  <Choice key={t.id} name={t.name} color={t.color} mode={tagFilterMode(filter, t.id)} onPress={() => cycle(t.id)} />
+                  <Choice key={t.id} name={t.name} color={t.color} mode={tagFilterMode(filter, t.id)} onPress={() => cycle(t.id, true)} />
                 ))}
                 <View style={{ height: 18 }} />
                 <Choice name="Untagged" mode={tagFilterMode(filter, UNTAGGED)} onPress={() => cycle(UNTAGGED)} />

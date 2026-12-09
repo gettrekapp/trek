@@ -46,6 +46,14 @@ test('quiet: done after real work, idle after a repaint; only while working', ()
   assert.equal(onQuiet('attention', { processingSeen: true, scanTail: '' }).activity.processingSeen, true)
 })
 
+test('quiet with background work on screen: stays working and keeps the marker it saw, until a quiet without it', () => {
+  const held = onQuiet('working', { processingSeen: true, scanTail: 'x' }, true)
+  assert.deepEqual(held, { status: 'working', activity: { processingSeen: true, scanTail: 'x' } })
+  assert.equal(onQuiet('working', held.activity, false).status, 'done')
+  // Only a repaint since the last settle: idle as before, background work or not
+  assert.equal(onQuiet('working', { processingSeen: false, scanTail: '' }, true).status, 'idle')
+})
+
 test('bell means attention unless complete; input clears attention and complete', () => {
   for (const s of ['idle', 'working', 'done', 'attention']) assert.equal(onBell(s), 'attention')
   assert.equal(onBell('complete'), 'complete')

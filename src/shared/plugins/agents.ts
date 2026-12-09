@@ -294,6 +294,12 @@ export interface AgentProvider {
   defaultApprovalMode?: string
   /** Lower-case text the CLI prints only while it is working */
   statusMarkers: string[]
+  /**
+   * Whether the visible screen shows work the agent left running in the background (Claude Code's
+   * background shells): its turn ended there, but it isn't done, so the session stays working.
+   * Absent: an ended turn is always done.
+   */
+  backgroundWork?(screen: string): boolean
   /** The command line's head the server runs (server.agents' installed check reads its program) */
   command(config: AgentConfig): string
   buildLaunch(opts: AgentLaunchOptions, config: AgentConfig): LaunchSpec
@@ -361,7 +367,7 @@ export function agentProblem(value: unknown): string | null {
   if (file !== undefined && (typeof file?.suffix !== 'string' || !MCP_FILE_RE.test(file.suffix) || typeof file.content !== 'function')) {
     return 'has an MCP file whose suffix is not like .json or .name.json'
   }
-  for (const hook of ['globalPrompt', 'discoverSessionId', 'listModels', 'usage'] as const) {
+  for (const hook of ['globalPrompt', 'discoverSessionId', 'listModels', 'usage', 'backgroundWork'] as const) {
     if (a[hook] !== undefined && typeof a[hook] !== 'function') return `has a ${hook} that is not a function`
   }
   if (a.decide !== undefined) {
