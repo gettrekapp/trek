@@ -36,6 +36,7 @@ export function checks(backend: WindowBackend): void {
   assertType<Returns<typeof sessions.markComplete, Promise<void>>>()
   assertType<Returns<typeof sessions.seen, Promise<void>>>()
   assertType<Returns<typeof worktrees.setOrder, Promise<void>>>()
+  assertType<Returns<typeof worktrees.writeOrder, Promise<void>>>()
   assertType<Returns<typeof branch.setTag, Promise<void>>>()
   assertType<Returns<typeof branch.setCustomTag, Promise<void>>>()
   assertType<Returns<typeof branch.setNote, Promise<void>>>()

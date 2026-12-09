@@ -413,7 +413,7 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
       ? repo.branchPullRequests?.[info.branch]
       : undefined
     // A watched PR's report (5c-1) flags the row until it is dismissed.
-    const prNotice = repo.worktreePrNotices?.[info.path]
+    const prNotice = repo.worktreePrNotices?.[info.worktreeId]
     // A project page is open over the detail: its row is the one highlighted.
     const isSelected =
       !projectPage &&

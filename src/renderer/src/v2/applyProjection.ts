@@ -2,6 +2,7 @@
 // projector, and keeps this window's terminal entries in step. The server
 // window (3c-2) calls it on every mirror update. Renderer-only: the logic it
 // runs is in projector.ts and terminalSync.ts, which the tests cover.
+import { getBackend } from '../backend'
 import { GLOBAL_WORKTREE_ID, useAppStore } from '../store'
 import { syncV2Terminals } from '../terminals'
 import { projectV2, reconcileView, shareSlice, V2_GLOBAL_WORKTREE_ID, type ProjectionOptions, type V2IdMap } from './projector.ts'
@@ -13,6 +14,8 @@ const _sameGlobalId: typeof GLOBAL_WORKTREE_ID = V2_GLOBAL_WORKTREE_ID
 void _sameGlobalId
 
 let currentIds: V2IdMap | null = null
+/** The project whose legacy order this window already wrote back in the id form (once per project per window) */
+let orderWrittenFor: string | null = null
 /** The window's pending settings edits (settingsWriter.ts), applied before the projector; null outside a server window. */
 let overlay: ((project: Project) => Project) | null = null
 
@@ -33,7 +36,7 @@ export function v2Ids(): V2IdMap | null {
 }
 
 export function applyV2Project(project: Project, ptys: PtyStream): void {
-  const { slice: fresh, ids } = projectV2(overlay ? overlay(project) : project, projectionOptions?.() ?? {})
+  const { slice: fresh, ids, orderWriteBack } = projectV2(overlay ? overlay(project) : project, projectionOptions?.() ?? {})
   // Entries first: the store update renders TerminalPanes, which attach to them.
   syncV2Terminals(project, ptys)
   const state = useAppStore.getState()
@@ -45,9 +48,20 @@ export function applyV2Project(project: Project, ptys: PtyStream): void {
   )
   currentIds = ids
   useAppStore.setState({ ...slice, ...view })
+  // Same-path follow-up: a saved order with path entries that name rows is written back once in the id form. The
+  // entries no row matches now (a worker that hasn't connected yet) are kept as they are, in their places.
+  // Not yet a v2 backend (the window is still switching): the next projection tries again.
+  const backend = getBackend()
+  if (orderWriteBack && orderWrittenFor !== project.id && backend.kind === 'v2') {
+    orderWrittenFor = project.id
+    void backend.worktrees.writeOrder(orderWriteBack).catch(() => {
+      orderWrittenFor = null
+    })
+  }
 }
 
 /** The server window went away: forget the ids (the caller disposes the terminals). */
 export function clearV2Projection(): void {
   currentIds = null
+  orderWrittenFor = null
 }

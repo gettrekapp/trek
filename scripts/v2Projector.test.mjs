@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import {
   LEGACY_STATUS,
   V2_GLOBAL_WORKTREE_ID,
-  legacyOrderKey,
+  legacyOrderKeys,
   legacyStatus,
   projectV2,
   reconcileView,
@@ -255,7 +255,7 @@ test("on a server before plugins E2 (envLegacy) the env plugin's values are the 
   assert.deepEqual(e2.branchPluginSettings.main, { env: { env: 'STALE=1' } })
 })
 
-test("a watched PR (5c-1): the branch's watch, and its worktree's notice by the worktree's path", () => {
+test("a watched PR (5c-1): the branch's watch, and its worktree's notice by the worktree's id", () => {
   const p = fixture()
   const repo = p.repositories[0]
   repo.branchData.feat.prWatch = { seen: { checks: 'a none', conflict: false } }
@@ -263,7 +263,7 @@ test("a watched PR (5c-1): the branch's watch, and its worktree's notice by the 
   feat.prNotice = { title: 'PR #7', text: 'Merged — no agent session to send it to', url: 'https://github.com/o/r/pull/7', at: 1 }
   const [one] = projectV2(p).slice.project.repositories
   assert.deepEqual(one.branchPrWatches, { feat: true })
-  assert.deepEqual(one.worktreePrNotices, { '/r/one-feat': 'Merged — no agent session to send it to' })
+  assert.deepEqual(one.worktreePrNotices, { 'w-feat': 'Merged — no agent session to send it to' })
 })
 
 test('a missing worktree on the same branch keeps its own PR notice; the live one is not overridden (5c-1)', () => {
@@ -279,19 +279,19 @@ test('a missing worktree on the same branch keeps its own PR notice; the live on
   feat.prNotice = { title: 'PR #7', text: 'live', url: 'https://github.com/o/r/pull/7', at: 2 }
   const { slice, ids } = projectV2(p)
   const [one] = slice.project.repositories
-  assert.deepEqual(one.worktreePrNotices, { '/r/one-feat': 'live', '/r/one-gone': 'old' })
-  // Each row's × resolves its own path to its own worktree id.
-  assert.equal(ids.worktrees[ids.worktreeByPath['/r/one-feat']].worktreeId, 'w-feat')
-  assert.equal(ids.worktrees[ids.worktreeByPath['/r/one-gone']].worktreeId, 'w-gone')
+  assert.deepEqual(one.worktreePrNotices, { 'w-feat': 'live', 'w-gone': 'old' })
+  // Each row's × names its own worktree.
+  assert.equal(ids.legacyByWorktree['w-feat'], 'w-feat')
+  assert.equal(ids.legacyByWorktree['w-gone'], 'w-gone')
 })
 
-test("a worktree's review draft (5c-2) is projected by the worktree's path, as the server has it", () => {
+test("a worktree's review draft (5c-2) is projected by the worktree's id", () => {
   const p = fixture()
   const feat = p.repositories[0].worktrees.find((w) => w.id === 'w-feat')
   const review = { revision: 3, comments: [{ id: 'c1', source: { kind: 'branch' }, path: 'a.txt', side: 'new', line: 1, lineText: 'x', body: 'y', at: 1 }] }
   feat.review = review
   const [one, two] = projectV2(p).slice.project.repositories
-  assert.deepEqual(one.worktreeReviews, { '/r/one-feat': review })
+  assert.deepEqual(one.worktreeReviews, { 'w-feat': review })
   assert.deepEqual(two.worktreeReviews, {})
 })
 
@@ -316,15 +316,70 @@ test('settings spread into the project file; no servers', () => {
   assert.equal('worktreeOrder' in plain, false)
 })
 
-test('ordering: v2 keys become legacy keys and back', () => {
-  const { slice, ids } = projectV2(fixture())
-  assert.deepEqual(slice.project.worktreeOrder, ['local /r/one-feat', 'local /r/one', 'local /r/two'])
-  assert.equal(legacyOrderKey('r1 /a b/c'), 'local /a b/c')
-  assert.equal(legacyOrderKey('nospace'), null)
-  assert.deepEqual(
-    v2WorktreeOrder(['local /r/two', 'local /r/one-feat', 'local /nowhere', 'srv /r/one'], ids),
-    ['r2 /r/two', 'r1 /r/one-feat']
-  )
+test("the saved order: path entries become the rows' id keys, home's row when several share the path; id entries stay", () => {
+  const p = fixture()
+  p.repositories[0].worktrees.push({ id: 'k-main', name: 'one', path: '/r/one', branch: 'main', isMain: true, loaded: false, server: { id: 'w1', name: 'Server B' }, sessions: [] })
+  p.settings.worktreeOrder = ['r1 /r/one-feat', 'r1 /r/one', 'r2 id:w2-main', 'r1 /nowhere', 'nospace']
+  const { slice, orderMigrated } = projectV2(p)
+  assert.deepEqual(slice.project.worktreeOrder, ['id:w-feat', 'id:w-main', 'id:w2-main'], "/r/one is home's main row, not the worker's")
+  assert.equal(orderMigrated, true)
+})
+
+test("the write-back: a shared path's legacy entry goes to home's row, even with the worker's row listed first", () => {
+  const p = fixture()
+  p.repositories[0].worktrees.unshift({ id: 'k-main', name: 'one', path: '/r/one', branch: 'main', isMain: true, loaded: false, server: { id: 'w1', name: 'Server B' }, sessions: [] })
+  p.settings.worktreeOrder = ['r1 /r/one']
+  const { slice, orderWriteBack } = projectV2(p)
+  assert.deepEqual(slice.project.worktreeOrder, ['id:w-main'])
+  assert.deepEqual(orderWriteBack, ['r1 id:w-main'])
+})
+
+test('the write-back keeps, unchanged, every entry it cannot match (a worker not connected yet), in its place', () => {
+  const p = fixture()
+  p.settings.worktreeOrder = ['r1 /worker/only', 'r1 /r/one-feat', 'r1 id:k-later', 'nospace', 'r9 /r/one', 'r1 /r/one']
+  const { slice, orderMigrated, orderWriteBack } = projectV2(p)
+  assert.equal(orderMigrated, true)
+  assert.deepEqual(orderWriteBack, ['r1 /worker/only', 'r1 id:w-feat', 'r1 id:k-later', 'nospace', 'r9 /r/one', 'r1 id:w-main'])
+  // The Sidebar ranks only what maps; an id entry for a row not listed now ranks nothing.
+  assert.deepEqual(slice.project.worktreeOrder, ['id:w-feat', 'id:k-later', 'id:w-main'])
+  // A path entry that maps to a row already placed by an id entry is not written twice.
+  const dup = fixture()
+  dup.settings.worktreeOrder = ['r1 id:w-feat', 'r1 /r/one-feat', 'r1 /gone']
+  assert.deepEqual(projectV2(dup).orderWriteBack, ['r1 id:w-feat', 'r1 /gone'])
+})
+
+test('an order of id entries only is not migrated; no order, no key', () => {
+  const p = fixture()
+  p.settings.worktreeOrder = ['r1 id:w-feat', 'r1 id:w-main']
+  const { slice, orderMigrated, orderWriteBack } = projectV2(p)
+  assert.deepEqual(slice.project.worktreeOrder, ['id:w-feat', 'id:w-main'])
+  assert.equal(orderMigrated, false)
+  assert.equal(orderWriteBack, null)
+  const bare = fixture()
+  delete bare.settings.worktreeOrder
+  const plain = projectV2(bare)
+  assert.equal('worktreeOrder' in plain.slice.project, false)
+  assert.equal(plain.orderMigrated, false)
+  // A path entry that matches no row is no reason to write
+  const stale = fixture()
+  stale.settings.worktreeOrder = ['r1 /nowhere', 'r1 id:w-feat']
+  assert.equal(projectV2(stale).orderMigrated, false)
+  assert.equal(projectV2(stale).orderWriteBack, null)
+})
+
+test('legacyOrderKeys: each entry once, in order', () => {
+  const p = fixture()
+  assert.deepEqual(legacyOrderKeys(['r1 id:w-feat', 'r1 /r/one-feat', 'r1 /r/one'], p.repositories), {
+    keys: ['id:w-feat', 'id:w-main'],
+    migrated: true,
+    written: ['r1 id:w-feat', 'r1 id:w-main']
+  })
+  assert.deepEqual(legacyOrderKeys(undefined, p.repositories), { keys: [], migrated: false, written: [] })
+})
+
+test("v2WorktreeOrder: the Sidebar's id keys back to the id form; unknown and old keys are dropped", () => {
+  const { ids } = projectV2(fixture())
+  assert.deepEqual(v2WorktreeOrder(['id:w2-main', 'id:w-feat', 'id:nope', 'local /r/one', 'id:w-main'], ids), ['r2 id:w2-main', 'r1 id:w-feat', 'r1 id:w-main'])
 })
 
 test('paths lead to legacy worktree ids, the repository path included', () => {
@@ -359,7 +414,9 @@ test('an imported legacy file projects back to its own branch data and order', (
   const [repo] = slice.project.repositories
   assert.deepEqual(repo.branchNotes, { x: 'note' })
   assert.deepEqual(repo.branchTags, { x: 'In Review' })
-  assert.deepEqual(slice.project.worktreeOrder, ['local /r/api-x', 'local /r/api'])
+  const idAt = (path) => project.repositories[0].worktrees.find((w) => w.path === path).id
+  assert.deepEqual(slice.project.worktreeOrder, [`id:${idAt('/r/api-x')}`, `id:${idAt('/r/api')}`])
+  assert.equal(projectV2(project).orderMigrated, true, 'a legacy import is written back in the id form on first open')
   assert.deepEqual(repo.worktrees[0].terminals, [{ title: 'A', sessionId: 'old', llm: claude }])
 })
 
@@ -401,10 +458,18 @@ test('reconcileView: a gone worktree falls back to its own repository main check
   assert.deepEqual(gone.selected, { path: '/r/one', repoId: 'r1' })
 })
 
-test('ordering round-trips: legacy keys back to the v2 settings order', () => {
+test('ordering round-trips: the legacy path order comes back in the id form', () => {
   const p = fixture()
   const { slice, ids } = projectV2(p)
-  assert.deepEqual(v2WorktreeOrder(slice.project.worktreeOrder, ids), p.settings.worktreeOrder)
+  assert.deepEqual(v2WorktreeOrder(slice.project.worktreeOrder, ids), ['r1 id:w-feat', 'r1 id:w-main', 'r2 id:w2-main'])
+})
+
+test('PR notices and review drafts are keyed by worktree id, so two rows at one path keep their own', () => {
+  const p = fixture()
+  p.repositories[0].worktrees.find((w) => w.id === 'w-feat').prNotice = { title: 'PR #1', text: 'merged', url: 'https://x/1', at: 1 }
+  p.repositories[0].worktrees.push({ id: 'k-feat', name: 'feat', path: '/r/one-feat', branch: 'feat-b', isMain: false, loaded: false, server: { id: 'w1', name: 'Server B' }, sessions: [], prNotice: { title: 'PR #2', text: 'checks failed', url: 'https://x/2', at: 2 } })
+  const repo = projectV2(p).slice.project.repositories[0]
+  assert.deepEqual(repo.worktreePrNotices, { 'w-feat': 'merged', 'k-feat': 'checks failed' })
 })
 
 test('every terminal in the slice is a terminal target, and the other way round', () => {

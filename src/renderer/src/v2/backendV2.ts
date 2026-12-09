@@ -856,11 +856,15 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
         const ref = legacyId === undefined ? undefined : ids().worktrees[legacyId]
         return ref ? { projectId, worktreeId: ref.worktreeId } : null
       },
-      // The one settings write a server window makes (settings are read-only in v2).
+      // The settings writes a server window makes (settings are read-only in v2): this and writeOrder.
       // No keys clears the order; keys none of which map (a stale drag) send nothing.
       setOrder: async (keys) => {
         const order = keys.length === 0 ? null : v2WorktreeOrder(keys, ids())
         if (order !== null && order.length === 0) return
+        await request('project.updateSettings', { projectId, settings: { worktreeOrder: order } })
+      },
+      // A migrated order as it is (applyProjection.ts): its unmatched entries are kept, not dropped.
+      writeOrder: async (order) => {
         await request('project.updateSettings', { projectId, settings: { worktreeOrder: order } })
       }
     },

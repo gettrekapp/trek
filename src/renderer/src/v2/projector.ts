@@ -5,7 +5,7 @@
 import { primaryWorktreeId } from '../../../shared/repositories.ts'
 import { isMainOn } from '../../../shared/workerRows.ts'
 import { DEFAULT_WORKTREE_TAGS, hostKey, worktreeKey } from '../../../shared/types.ts'
-import { worktreeOrderKey } from '../../../shared/model/keys.ts'
+import { parseOrderKey, worktreeIdOrderKey } from '../../../shared/model/keys.ts'
 import type {
   Project,
   Repository as V2Repository,
@@ -89,6 +89,10 @@ export interface LegacySlice {
 export interface V2Projection {
   slice: LegacySlice
   ids: V2IdMap
+  /** The server's order had legacy path entries that named rows: write it back once in the id form */
+  orderMigrated: boolean
+  /** That write: the order in the id form, entries it couldn't match kept as they are (`legacyOrderKeys`'s `written`); null when not migrated */
+  orderWriteBack: string[] | null
 }
 
 /** The legacy instance id of a v2 worktree: home's main checkout is its repository's primary tab (2c-2b: a worker's is its own). */
@@ -96,22 +100,58 @@ function legacyWorktreeId(repoId: string, worktree: Worktree): string {
   return isMainOn(worktree) ? primaryWorktreeId(repoId) : worktree.id
 }
 
-/** v2 `<repoId> <path>` → legacy `local <path>`. A v2 project lives on one host, so every row is "local". */
-export function legacyOrderKey(key: string): string | null {
-  const space = key.indexOf(' ')
-  return space > 0 ? worktreeKey({ path: key.slice(space + 1) }) : null
+/**
+ * The server's order (`<repoId> id:<wid>`, or a legacy `<repoId> <path>`) as the Sidebar's keys (`id:<wid>`), each
+ * once. A path entry names the row at that path in its repository: home's when several share it (a worker's clone at
+ * home's path), as the order did before. `migrated`: some path entry named a row, so the list should be written back
+ * in the id form. `written`: that list, in the server's form: each path entry that named a row as its id entry, and
+ * every other entry kept as it is, in its place (one no row matches now may be a worker's that hasn't connected yet).
+ */
+export function legacyOrderKeys(
+  order: readonly string[] | undefined,
+  repositories: readonly V2Repository[]
+): { keys: string[]; migrated: boolean; written: string[] } {
+  const keys: string[] = []
+  const written: string[] = []
+  let migrated = false
+  const seenKeys = new Set<string>()
+  const seenWritten = new Set<string>()
+  const write = (entry: string): void => {
+    if (seenWritten.has(entry)) return
+    seenWritten.add(entry)
+    written.push(entry)
+  }
+  for (const entry of order ?? []) {
+    const parsed = parseOrderKey(entry)
+    let id: string | undefined
+    if (parsed && 'worktreeId' in parsed) id = parsed.worktreeId
+    else if (parsed) {
+      const rows = repositories.find((r) => r.id === parsed.repoId)?.worktrees.filter((w) => w.path === parsed.path) ?? []
+      id = (rows.find((w) => !w.server) ?? rows[0])?.id
+      if (id !== undefined) migrated = true
+    }
+    if (id === undefined || !parsed) {
+      write(entry)
+      continue
+    }
+    write(worktreeIdOrderKey(parsed.repoId, id))
+    const key = worktreeKey({ worktreeId: id, path: '' })
+    if (seenKeys.has(key)) continue
+    seenKeys.add(key)
+    keys.push(key)
+  }
+  return { keys, migrated, written }
 }
 
-/** The other way, for a reorder in a server window: legacy keys → v2 keys, dropping unknown paths. */
+/** The other way, for a reorder in a server window: the Sidebar's `id:<wid>` keys → `<repoId> id:<wid>`, dropping unknown ones. */
 export function v2WorktreeOrder(keys: string[], ids: V2IdMap): string[] {
-  const prefix = `${hostKey()} `
   const out: string[] = []
   for (const key of keys) {
-    if (!key.startsWith(prefix)) continue
-    const path = key.slice(prefix.length)
-    const legacyId = ids.worktreeByPath[path]
+    if (!key.startsWith('id:')) continue
+    const worktreeId = key.slice(3)
+    const legacyId = ids.legacyByWorktree[worktreeId]
     const ref = legacyId === undefined ? undefined : ids.worktrees[legacyId]
-    if (ref) out.push(worktreeOrderKey(ref.repoId, path))
+    if (ref) out.push(worktreeIdOrderKey(ref.repoId, worktreeId))
   }
   return out
 }
@@ -201,11 +241,11 @@ function branchMaps(repo: V2Repository): BranchMaps {
     if (data.pr) maps.branchPullRequests[branch] = data.pr
     if (data.prWatch) maps.branchPrWatches[branch] = true
   }
-  // By the worktree's path, not its branch: a missing worktree on the same branch keeps its own notice,
-  // and a row's × dismisses the worktree that holds it.
+  // By the worktree's id, not its branch or path: a missing worktree on the same branch keeps its own notice, a worker's
+  // row at home's path keeps its own, and a row's × dismisses the worktree that holds it.
   for (const w of repo.worktrees) {
-    if (w.prNotice) maps.worktreePrNotices[w.path] = w.prNotice.text
-    if (w.review) maps.worktreeReviews[w.path] = w.review
+    if (w.prNotice) maps.worktreePrNotices[w.id] = w.prNotice.text
+    if (w.review) maps.worktreeReviews[w.id] = w.review
   }
   return maps
 }
@@ -348,7 +388,7 @@ export function projectV2(project: Project, options: ProjectionOptions = {}): V2
   } = project.settings as Project['settings'] & { servers?: unknown; serverPaths?: unknown }
   void _servers
   void _serverPaths
-  const order = worktreeOrder?.flatMap((key) => legacyOrderKey(key) ?? [])
+  const order = worktreeOrder ? legacyOrderKeys(worktreeOrder, project.repositories) : undefined
   const file: ProjectFile = {
     ...settings,
     version: 3,
@@ -356,7 +396,7 @@ export function projectV2(project: Project, options: ProjectionOptions = {}): V2
     repositories,
     worktreeTags: settings.worktreeTags ?? DEFAULT_WORKTREE_TAGS,
     globalSessions,
-    ...(order ? { worktreeOrder: order } : {}),
+    ...(order ? { worktreeOrder: order.keys } : {}),
     ...(project.automations?.length ? { automations: project.automations } : {}),
     ...(project.tasks?.length ? { tasks: project.tasks } : {}),
     ...(project.workflows?.length ? { workflows: project.workflows } : {}),
@@ -374,7 +414,9 @@ export function projectV2(project: Project, options: ProjectionOptions = {}): V2
 
   return {
     slice: { project: file, hostWorktrees, terminals, terminalOrder, loadedWorktrees, terminalQueues, decisions },
-    ids
+    ids,
+    orderMigrated: order?.migrated === true,
+    orderWriteBack: order?.migrated === true ? order.written : null
   }
 }
 
@@ -443,7 +485,7 @@ export interface ViewState {
  * the active-tab map keep their objects when nothing about them changed, so
  * selectors do not re-render on every patch.
  */
-export function reconcileView(prev: ViewState, projection: V2Projection): ViewState {
+export function reconcileView(prev: ViewState, projection: Pick<V2Projection, 'slice' | 'ids'>): ViewState {
   const { slice, ids } = projection
   let activeTerminal: Record<string, string> = {}
   for (const [worktreeId, order] of Object.entries(slice.terminalOrder)) {

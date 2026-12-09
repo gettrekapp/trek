@@ -324,7 +324,7 @@ export function WorktreeDetail({
   const pullRequest = info.branch ? repo.branchPullRequests?.[info.branch] : undefined
   // The server watches it (5c-1); its last report stays on the chip until dismissed.
   const watchingPr = !!pullRequest && !!info.branch && !!repo.branchPrWatches?.[info.branch]
-  const prNotice = repo.worktreePrNotices?.[info.path]
+  const prNotice = repo.worktreePrNotices?.[info.worktreeId]
   // Where the Changes tab's review can go (5c-2): the worktree's open agent sessions (not one that
   // exited, nor one on a worker that is offline), newest first, each with its agent and status to
   // tell same-titled ones apart.
@@ -1176,7 +1176,7 @@ export function WorktreeDetail({
             review={{
               enabled: features.review,
               needsUpdate: !features.review && !offline,
-              draft: repo.worktreeReviews?.[info.path],
+              draft: repo.worktreeReviews?.[info.worktreeId],
               targets: reviewTargets,
               noTargets: loaded ? 'Start a session in this worktree to send the review to' : 'Load the worktree to send the review to one of its sessions',
               offline

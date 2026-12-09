@@ -150,6 +150,11 @@ export interface WindowBackend {
     remove(info: GitWorktreeInfo, instance: WorktreeInstance | undefined): Promise<void>
     /** The sidebar's worktree order, as the store's `worktreeKey`s */
     setOrder(keys: string[]): Promise<void>
+    /**
+     * The order in the server's form (`<repoId> id:<wid>`, `<repoId> <path>`), sent as it is: the one-time write-back of
+     * a migrated order, which keeps the entries no row matches now (a worker that hasn't connected yet)
+     */
+    writeOrder(order: string[]): Promise<void>
     /** The v2 worktree at this path, for a move to another server (feature `moveWorktree`); null if it isn't one */
     moveRef(path: string): { projectId: string; worktreeId: string } | null
     /**
@@ -451,6 +456,7 @@ export const idleBackend: WindowBackend = {
     create: noProject,
     remove: noProject,
     setOrder: noProject,
+    writeOrder: noProject,
     moveRef: () => null,
     promote: noProject,
     demote: noProject,

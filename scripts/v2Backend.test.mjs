@@ -832,15 +832,22 @@ test('remove and repos show the NOT_CONNECTED hint and resolve', async () => {
   assert.deepEqual(errors, ['Not connected to the server', 'Not connected to the server', 'Not connected to the server'])
 })
 
-test('setOrder converts legacy keys and sends the one settings write', async () => {
+test('setOrder converts the Sidebar\'s id keys and sends the one settings write', async () => {
   const { backend, calls } = setup()
-  await backend.worktrees.setOrder(['local /r-feat', 'local /r', 'srv /x'])
-  assert.deepEqual(calls, [['project.updateSettings', { projectId: 'p1', settings: { worktreeOrder: ['r1 /r-feat', 'r1 /r'] } }]])
+  await backend.worktrees.setOrder(['id:w2', 'id:wm', 'id:nope', 'local /r'])
+  assert.deepEqual(calls, [['project.updateSettings', { projectId: 'p1', settings: { worktreeOrder: ['r1 id:w2', 'r1 id:wm'] } }]])
   await backend.worktrees.setOrder([])
   assert.deepEqual(calls[1][1].settings, { worktreeOrder: null })
   // Keys none of which map send nothing (rather than clearing the order).
-  await backend.worktrees.setOrder(['srv /x'])
+  await backend.worktrees.setOrder(['id:nope'])
   assert.equal(calls.length, 2)
+})
+
+test('writeOrder sends the server-form order as it is, entries no row matches included', async () => {
+  const { backend, calls } = setup()
+  await backend.worktrees.writeOrder(['r1 id:w2', 'r1 /worker/only', 'r9 id:k1'])
+  assert.deepEqual(calls, [['project.updateSettings', { projectId: 'p1', settings: { worktreeOrder: ['r1 id:w2', 'r1 /worker/only', 'r9 id:k1'] } }]])
+  await assert.rejects(idleBackend.worktrees.writeOrder(['r1 id:w2']))
 })
 
 test('git: rows come from the mirror; the rest address the worktree by path', async () => {

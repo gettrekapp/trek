@@ -312,19 +312,24 @@ export interface AppServerPairing {
   link: string
 }
 
-/** Identifies a worktree across machines — path alone is ambiguous. */
+/** Identifies a worktree row: by its v2 id when it has one; else host and path (path alone is ambiguous across servers). */
 export interface WorktreeLocator {
+  worktreeId?: string
   serverId?: string
   path: string
 }
 
 export const hostKey = (serverId?: string): string => serverId ?? 'local'
 
+/** The Sidebar's key for a row (its React key, drag key and saved-order key): `id:<worktreeId>`, else `<host> <path>` */
 export const worktreeKey = (loc: WorktreeLocator): string =>
-  `${hostKey(loc.serverId)} ${loc.path}`
+  loc.worktreeId !== undefined ? `id:${loc.worktreeId}` : `${hostKey(loc.serverId)} ${loc.path}`
 
+/** Two locators name one worktree: by id when both have one, else by server and path */
 export const sameWorktree = (a: WorktreeLocator, b: WorktreeLocator): boolean =>
-  a.path === b.path && (a.serverId ?? undefined) === (b.serverId ?? undefined)
+  a.worktreeId !== undefined && b.worktreeId !== undefined
+    ? a.worktreeId === b.worktreeId
+    : a.path === b.path && (a.serverId ?? undefined) === (b.serverId ?? undefined)
 
 /** One git repository in a project, with the data that belongs to it. */
 export interface Repository {
@@ -356,9 +361,9 @@ export interface Repository {
   branchPullRequests?: Record<string, string>
   /** Branches whose linked PR the server watches (5c-1) */
   branchPrWatches?: Record<string, true>
-  /** The watched PR's last report, by the path of the worktree that holds it (5c-1) */
+  /** The watched PR's last report, by the id of the worktree that holds it (the row's `worktreeId`) (5c-1) */
   worktreePrNotices?: Record<string, string>
-  /** The Changes tab's draft reviews, by the path of the worktree that holds each (5c-2) */
+  /** The Changes tab's draft reviews, by the id of the worktree that holds each (the row's `worktreeId`) (5c-2) */
   worktreeReviews?: Record<string, ReviewDraft>
   /**
    * Environment variables for the branch's Docker environment, keyed by branch
@@ -437,7 +442,7 @@ export interface ProjectFile {
   llmDefault?: LlmSelection
   /** Provider for new Global panel tabs (must support MCP); falls back to the session default */
   globalLlm?: LlmSelection
-  /** Sidebar order, as worktreeKey()s — worktrees not listed sort after these */
+  /** Sidebar order, as worktreeKey()s (`id:<worktreeId>` in a server window) — worktrees not listed sort after these */
   worktreeOrder?: string[]
   /** Tabs of the global (project-wide) Claude panel, in tab order */
   globalSessions?: GlobalSession[]

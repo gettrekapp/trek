@@ -265,7 +265,8 @@ export interface Repository {
 
 /**
  * Today's project-file settings, minus what the model holds elsewhere.
- * `worktreeOrder` entries are worktreeOrderKey()s (`<repoId> <path>`).
+ * `worktreeOrder` entries are worktreeIdOrderKey()s (`<repoId> id:<worktreeId>`), or legacy worktreeOrderKey()s
+ * (`<repoId> <path>`) that clients migrate to the id form.
  */
 export type ProjectSettings = Omit<
   ProjectFile,
