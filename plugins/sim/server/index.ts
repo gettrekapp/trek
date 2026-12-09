@@ -1,5 +1,6 @@
 // The iOS Simulator plugin's server side (iOS Simulator S1a): trek-sim, the sim.* methods, /sim/stream; S4: the MCP
 // tools agents drive the worktree's simulator with.
+import { existsSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { defineServerPlugin, type PluginInstance, type ServerPluginHost } from '../../../src/shared/plugins/server.ts'
 import { SIM_MANIFEST } from '../manifest.ts'
@@ -8,6 +9,7 @@ import { createDevices } from './devices.ts'
 import { simHandlers } from './handlers.ts'
 import { createHelper, unavailableHelper } from './helper.ts'
 import { createOwned } from './owned.ts'
+import { simLabels } from './labels.ts'
 import { simLifecycle } from './lifecycle.ts'
 import { sweepOrphans } from './sweep.ts'
 import { createStreams } from './streams.ts'
@@ -46,8 +48,9 @@ export function machineProblem(machine: { platform: string; arch: string }): str
 export function setupSim(host: ServerPluginHost, options: SimOptions = {}): PluginInstance {
   const cwd = dirname(host.dataFile('devices.json'))
   const problem = machineProblem(options.machine ?? { platform: process.platform, arch: process.arch })
+  const helperCommand = options.helperCommand ?? (problem ? '' : resolveHelperCommand(host))
   const helper = problem ? unavailableHelper(problem) : createHelper({
-    command: options.helperCommand ?? resolveHelperCommand(host),
+    command: helperCommand,
     ...(options.helperArgs ? { args: options.helperArgs } : {}),
     cwd,
     spawn: (command, args, spawnOptions) =>
@@ -78,6 +81,13 @@ export function setupSim(host: ServerPluginHost, options: SimOptions = {}): Plug
     // Not on a machine where trek-sim can't run: tools that could only fail aren't offered
     ...(problem ? {} : { mcpTools: simTools({ host, helper, devices, agent }), mcpInstructions: SIM_MCP_INSTRUCTIONS }),
     worktreeLifecycle: lifecycle,
+    labels: () =>
+      simLabels({
+        problem: problem ?? (process.platform === 'darwin' ? undefined : 'not macOS'),
+        // 'trek-sim' (no path) is the PATH fallback: count it only if the login shell finds it, which run() below would show anyway
+        helperExists: () => helperCommand !== '' && (helperCommand === 'trek-sim' || existsSync(helperCommand)),
+        run: () => host.run('xcrun', ['simctl', 'list', 'runtimes', '--json'], { timeoutMs: 10_000 })
+      }),
     // TREK_SIM_UDID (S3): the worktree's device at session start, from the registry and settings only (no helper
     // call, no check that it still exists; sim_device in S4 is the live answer).
     sessionEnv: (projectId, wt) => {

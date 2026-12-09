@@ -1667,3 +1667,11 @@ test("the host reads a project's name (campsite part 3b)", (t) => {
   assert.equal(host.projectName('p1'), 'Trek')
   assert.throws(() => host.projectName('gone'), (e) => e.code === 'NOT_FOUND')
 })
+
+test('labelProviders (server labels L): only the plugins with a labels hook, in registration order', async (t) => {
+  const { registry } = setup(t, [
+    { manifest: manifest('lab', {}), setup: () => ({ handlers: {}, labels: () => ['x'] }) },
+    { manifest: manifest('nolab', {}), setup: () => ({ handlers: {} }) }
+  ])
+  assert.deepEqual(await Promise.all(registry.labelProviders().map((p) => p())), [['x']])
+})

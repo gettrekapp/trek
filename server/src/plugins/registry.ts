@@ -188,6 +188,8 @@ export interface PluginRegistry {
   allPrProviders(): PrServerProvider[]
   /** Every set-up plugin's agents (plugins A1), in registration order; the agent registry sorts them */
   agentProviders(): PluginAgent[]
+  /** Every set-up plugin's `labels` hook (server labels L), in registration order, on in a project or not */
+  labelProviders(): (() => string[] | Promise<string[]>)[]
   /**
    * Every set-up plugin's worktree lifecycle, in registration order (plugins E1), on in the project
    * or not (plugins E3): a plugin switched off for a project still tears down what it made there,
@@ -750,6 +752,7 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
       [...entries.values()].flatMap((e) =>
         (e.instance.agentProviders ?? []).map((agent) => ({ pluginId: e.manifest.id, projectKeys: Object.keys(e.manifest.projectSettings ?? {}), agent }))
       ),
+    labelProviders: () => [...entries.values()].flatMap((e) => (e.instance.labels ? [() => e.instance.labels!()] : [])),
     settingRules,
     settingFields: (pluginId, scope) => entries.get(pluginId)?.manifest[scope === 'repo' ? 'repoSettings' : 'branchSettings'],
     onChanged: (listener) => {
