@@ -137,7 +137,7 @@ function workerProject() {
         path: '/w/repo',
         branchData: {},
         worktrees: [
-          { id: '', name: 'repo', path: '/w/repo', isMain: true, loaded: false, sessions: [] },
+          { id: 'kmain', name: 'repo', path: '/w/repo', isMain: true, loaded: false, sessions: [] },
           { id: 'kw', name: 'feat', path: '/w/feat', branch: 'feat', isMain: false, loaded: true, sessions: [{ id: 'ks', name: 'claude', ptyId: 'p9' }] }
         ]
       }
@@ -222,7 +222,7 @@ test('detachWorker closes the link, removes the entry and the token; the overlay
   link.project = workerProject()
   link.repoMap = { [s.homeRepoId]: 'wr' }
   link.hooks.onChange()
-  assert.equal(s.snapshot().repositories[0].worktrees.length, 2)
+  assert.equal(s.snapshot().repositories[0].worktrees.length, 3, "home's main, the worker's main checkout and its worktree")
   assert.equal(s.workers.index(s.projectId).worktrees.get('kw').workerId, result.workerId)
 
   assert.equal((await s.call('project.detachWorker', { projectId: s.projectId, workerId: 'nope' })).error?.code, 'NOT_FOUND')
@@ -353,9 +353,10 @@ test('the hub republishes the home project and refreshes attention when a link c
   assert.equal(s.hub.rev(topic), rev + 1)
   assert.equal(s.attention(), count + 1)
   const rows = s.snapshot().repositories[0].worktrees
-  assert.equal(rows.length, 2)
-  assert.deepEqual(rows[1].server, { id: result.workerId, name: 'h:1' })
-  assert.equal(rows[1].sessions[0].ptyId, `w${link.index}:p9`)
+  assert.equal(rows.length, 3)
+  const kw = rows.find((w) => w.id === 'kw')
+  assert.deepEqual(kw.server, { id: result.workerId, name: 'h:1' })
+  assert.equal(kw.sessions[0].ptyId, `w${link.index}:p9`)
   assert.equal(s.workers.index(s.projectId).sessions.get('ks'), result.workerId)
   // A change that changes nothing publishes nothing.
   link.hooks.onChange()
@@ -363,9 +364,9 @@ test('the hub republishes the home project and refreshes attention when a link c
   // Offline keeps the rows, marked.
   link.status = { state: 'offline', message: 'gone' }
   link.hooks.onChange()
-  assert.equal(s.snapshot().repositories[0].worktrees[1].serverOffline, true)
+  assert.equal(s.snapshot().repositories[0].worktrees.find((w) => w.id === 'kw').serverOffline, true)
   // decoratedAll gives attention the overlay.
-  assert.equal(s.workers.decoratedAll()[0].repositories[0].worktrees.length, 2)
+  assert.equal(s.workers.decoratedAll()[0].repositories[0].worktrees.length, 3)
 })
 
 test('a link reporting a new name saves it to the worker entry', async () => {
@@ -695,7 +696,7 @@ test('decoratedAll reuses the last decorated project until it or its links chang
   showWorkerSession(s, 'attention')
   const second = s.workers.decoratedAll()[0]
   assert.notEqual(second, first)
-  assert.equal(second.repositories[0].worktrees.length, 2)
+  assert.equal(second.repositories[0].worktrees.length, 3)
   s.projects.apply(s.projectId, (d) => {
     d.name = 'Q'
   })

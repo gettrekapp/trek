@@ -84,7 +84,7 @@ function workerProject(extra = []) {
         path: '/w/repo',
         branchData: {},
         worktrees: [
-          { id: '', name: 'repo', path: '/w/repo', branch: 'main', isMain: true, loaded: false, sessions: [] },
+          { id: 'kmain', name: 'repo', path: '/w/repo', branch: 'main', isMain: true, loaded: false, sessions: [] },
           { id: 'kw', name: 'feat', path: '/w/feat', branch: 'feat', isMain: false, loaded: true, sessions: [{ id: 'ks', name: 'claude', ptyId: 'p9' }] },
           ...extra
         ]

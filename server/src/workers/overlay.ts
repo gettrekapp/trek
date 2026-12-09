@@ -160,7 +160,8 @@ export function composeWithIndex(project: Project, views: readonly WorkerView[],
         if (!workerRepoId || !workerRepo || used.has(`${v.workerId}:${workerRepoId}`)) continue
         used.add(`${v.workerId}:${workerRepoId}`)
         for (const w of workerRepo.worktrees) {
-          if (w.isMain || !keep(w, v)) continue
+          // 2c-2b: the worker's main checkout is a row too ("main checkout · <name>"), for its stack and Promote
+          if (!keep(w, v)) continue
           own(w, v, workerRepoId, repo.id)
           extra.push(overlayRow(w, v, workerRepo.path))
         }
