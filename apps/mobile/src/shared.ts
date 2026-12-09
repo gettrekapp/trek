@@ -25,6 +25,7 @@ export { hasErrors, validateWorkflow } from '../../../src/shared/workflows/valid
 export { NODE_DEFS, anyTicketLabel, isNodeKind, ticketScopeOf, ticketSearchFilter, triggerNeedsWorktree } from '../../../src/shared/workflows/registry.ts'
 export { agentSessionsOf, agentsLabel, answeredByText, initialRunForm, ordinal, primaryLines, readsText, runInputsFrom, shownRunStatus, shownStepStatus, stackLines, startedByText, ticketSearchProblem } from '../../../src/shared/workflows/runs.ts'
 export { stepServerText } from '../../../src/shared/workflows/workerSteps.ts'
+export { isMainOn, mainCheckoutOf, mainTagText, serverIdOf, workerCan } from '../../../src/shared/workerRows.ts'
 export type { RunForm } from '../../../src/shared/workflows/runs.ts'
 // W7b: a run's findings, as the desktop and the server read them
 export { findingGroups, findingLocation, findingsAt, findingsCountText, fixedLabel, FINDING_STEPS } from '../../../src/shared/workflows/findings.ts'
