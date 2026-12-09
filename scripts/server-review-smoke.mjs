@@ -386,22 +386,22 @@ try {
   check('a click outside closes it', await panel.locator('.review-send-menu').count(), 0)
 
   // A send on a draft that changed unseen: the window is made to show the draft as it was
-  // before another client's comment (the store's copy put back), and the server refuses it.
+  // before another client's comment (the store's copy, keyed by worktree id, put back), and the server refuses it.
   const shown = await draft()
   const extra = await sdk.request('review.add', { ...ref, source: { kind: 'uncommitted' }, path: 'c.txt', side: 'new', line: 1, lineText: 'c', body: 'Unseen' })
   await until(() => panel.locator('.review-count').textContent(), 'Review · 3 comments')
   await win.evaluate(([wt, stale]) => {
     const s = window.__store.getState()
     window.__store.setState({ project: { ...s.project, repositories: s.project.repositories.map((r) => (r.worktreeReviews?.[wt] ? { ...r, worktreeReviews: { ...r.worktreeReviews, [wt]: stale } } : r)) } })
-  }, [worktree, shown])
-  await until(() => panel.locator('.review-count').textContent(), 'Review · 2 comments')
+  }, [featureId, shown])
+  check('the window shows the draft as it was', await until(() => panel.locator('.review-count').textContent(), 'Review · 2 comments'), 'Review · 2 comments')
   await sendButton.click()
   await panel.locator('.review-send-target', { hasText: 'Older' }).click()
   check('a send on a draft that changed unseen is refused (CONFLICT)', await until(() => panel.locator('.review-error').textContent().catch(() => null), 'Could not send the review to Older: the review changed since you read it'), 'Could not send the review to Older: the review changed since you read it')
   check('nothing queued, the draft kept', [(await feature()).sessions.map((s) => s.queue.length), (await draft()).comments.length], [[0, 0], 3])
   await sdk.request('review.remove', { ...ref, commentId: extra.commentId })
   await until(() => panel.locator('.review-count').textContent(), 'Review · 2 comments')
-  check('the window has the draft as the server does again', await until(() => win.evaluate((wt) => window.__store.getState().project.repositories.find((r) => r.worktreeReviews?.[wt])?.worktreeReviews[wt].revision ?? null, worktree), (await draft()).revision), (await draft()).revision)
+  check('the window has the draft as the server does again', await until(() => win.evaluate((wt) => window.__store.getState().project.repositories.find((r) => r.worktreeReviews?.[wt])?.worktreeReviews[wt].revision ?? null, featureId), (await draft()).revision), (await draft()).revision)
 
   await sendButton.click()
   const before = await draft()
