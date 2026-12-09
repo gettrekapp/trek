@@ -384,6 +384,8 @@ try {
   await sdk.request('project.updateSettings', { projectId, settings: { tasksEnabled: null } })
   check('on again: the row is back', await until(() => tasksRow.count(), 1), 1)
   await win.locator('.server-window .sidebar button.sidebar-nav-row:has(.sidebar-nav-label:text-is("Settings"))').click()
+  // Settings opens on Usage where the server reports usage: the switch is on General.
+  await win.locator('.settings-tabs [role="tab"]', { hasText: /^General$/ }).click()
   const tasksSwitch = win.locator('input[type="checkbox"][aria-label="Tasks"]')
   check('Settings → General has the Tasks switch, on', await until(() => tasksSwitch.isChecked().catch(() => null), true), true)
   await tasksSwitch.click()
