@@ -502,6 +502,12 @@ export interface RunParent {
   workflowName: string
 }
 
+/** Worker servers 2c-1: the worker a step's session or worktree is on */
+export interface StepServer {
+  id: string
+  name: string
+}
+
 export interface StepRecord {
   nodeId: string
   kind: NodeKind
@@ -540,6 +546,10 @@ export interface StepRecord {
    * A restart keeps it (the step fails there, PROTOCOL.md "Findings")
    */
   progress?: { index: number; total: number; ids?: string[] }
+  /** 2c-1: the worker this step's session or new worktree is on (absent: home) */
+  server?: StepServer
+  /** 2c-1: the step waits on a session whose worker is offline now (cleared when it is back) */
+  offline?: true
   startedAt: number
   endedAt?: number
 }
@@ -575,6 +585,11 @@ export interface WorkflowRun {
   notes?: string[]
   /** W7b: what the run's agents reported with report_finding, in report order: at most MAX_RUN_FINDINGS */
   findings?: Finding[]
+  /**
+   * 2c-1: the sessions this run started on worker servers, by session id. Home reads them where it reads a home
+   * session's `context` (kind workflow): the worker never gets a context. Saved with the run; looked up on active runs only
+   */
+  workerSessions?: Record<string, { nodeId: string; workerId: string; name: string }>
   /** Approve each step: fixed at start (the workflow's setting or the hand run's choice); cleared by a Run the rest answer */
   stepApproval?: true
   startedAt: number
