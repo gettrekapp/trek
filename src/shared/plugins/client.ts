@@ -77,6 +77,16 @@ export interface PluginSession {
   automation: boolean
 }
 
+/** Core's terminal (shell terminals): an xterm attached to a pty the plugin's server half owns */
+export interface PluginTerminalProps {
+  /** Unique among this plugin's terminals in the window; core namespaces it */
+  id: string
+  /** The pty to show; null shows the last output and takes no keys */
+  ptyId: string | null
+  /** Shown now: fitted, sized and focused */
+  visible: boolean
+}
+
 /** The host API (the members without React are PluginHostCore's, clientCore.ts) */
 export interface ClientPluginHost extends PluginHostCore {
   readonly id: string
@@ -131,8 +141,8 @@ export interface ClientPluginHost extends PluginHostCore {
   confirm(prompt: PluginConfirmPrompt): Promise<boolean>
   /** Core's error dialog (plugins E3) */
   showError(title: string, message: string): Promise<void>
-  /** Core's Settings fields (plugins E3) */
-  readonly components: { SettingText: FC<PluginSettingTextProps>; SettingNumber: FC<PluginSettingNumberProps> }
+  /** Core's Settings fields (plugins E3), and its terminal for a pty the plugin owns (shell terminals) */
+  readonly components: { SettingText: FC<PluginSettingTextProps>; SettingNumber: FC<PluginSettingNumberProps>; Terminal: FC<PluginTerminalProps> }
   /**
    * The window's project's values of this plugin's `projectSettings` keys (plugins A2: the claude
    * plugin's claudePermissionMode), a pending edit of this window included; a key without a string

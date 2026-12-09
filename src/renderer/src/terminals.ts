@@ -342,6 +342,65 @@ const CONGESTED_RETRY_MS = 500
 /** The last project and stream synced, for the re-tries. */
 let lastV2: { project: Project; ptys: PtyStream } | null = null
 
+/**
+ * Plugin terminals (shell terminals, host.components.Terminal) by entry id (`plugin:<pluginId>:<id>`):
+ * the pty each shows (null for none) and the element its pane holds. They live in `entries` beside the
+ * sessions' but no project snapshot names them: syncV2Terminals leaves them to ensurePluginTerminal.
+ */
+const pluginTerms = new Map<string, { ptyId: string | null; element: HTMLElement | null }>()
+
+/** A plugin terminal's entry, on `ptys`, attached to the pty it wants (or to nothing) */
+function ensurePluginTerminal(id: string, ptys: PtyStream): void {
+  const wanted = pluginTerms.get(id)
+  if (!wanted) return
+  let entry = entries.get(id)
+  if (entry && entry.v2.ptys !== ptys) {
+    // A new stream (the url changed): the old one is closed, as syncV2Terminals treats the sessions'.
+    const link = entry.v2
+    link.ptys = ptys
+    applyServerPlatform(entry.term, ptys)
+    link.ptyId = null
+    link.spent = null
+    link.ptySize = null
+    link.failed = null
+  }
+  if (!entry) {
+    entry = createV2Entry(id, ptys)
+    // Its pane mounted before there was a stream to make it on.
+    if (wanted.element) attachTerminal(id, wanted.element)
+  }
+  const link = entry.v2
+  if (link.failed && link.failed.ptyId !== wanted.ptyId) link.failed = null
+  if (wanted.ptyId === null) {
+    if (link.ptyId) void link.ptys.detach(link.ptyId)
+    link.ptyId = null
+    return
+  }
+  if (link.ptyId === wanted.ptyId || link.spent === wanted.ptyId) return
+  if (link.failed?.ptyId === wanted.ptyId && link.failed.retryAt > Date.now()) return
+  if (link.ptyId) void link.ptys.detach(link.ptyId)
+  attachV2(id, wanted.ptyId)
+}
+
+/**
+ * Shows `ptyId` in the plugin terminal `id` (made on first use, opened into `element`); null detaches it.
+ * Before the window has a stream the entry waits for the first sync.
+ */
+export function showPluginTerminal(id: string, ptyId: string | null, element: HTMLElement | null): void {
+  pluginTerms.set(id, { ptyId, element })
+  if (lastV2) ensurePluginTerminal(id, lastV2.ptys)
+  if (element) attachTerminal(id, element)
+}
+
+/** The plugin terminal is gone (its tab closed or its pane unmounted): detach and drop its xterm */
+export function dropPluginTerminal(id: string): void {
+  pluginTerms.delete(id)
+  const entry = entries.get(id)
+  if (!entry) return
+  detachV2(entry)
+  disposeEntry(id)
+}
+
 /** The one pending re-sync (CONGESTED or a failed attach's back-off), at its earliest time. */
 let v2SyncTimer: { handle: ReturnType<typeof setTimeout>; at: number } | null = null
 
@@ -635,6 +694,8 @@ export function syncV2Terminals(project: Project, ptys: PtyStream): void {
   const wanted = new Map(targets.map((t) => [t.id, t.ptyId]))
   const current: { id: string; ptyId: string | null; failed: AttachFailure | null }[] = []
   for (const [id, entry] of entries) {
+    // A plugin's terminal: no snapshot names it, so the plan would dispose it (ensurePluginTerminal, below).
+    if (pluginTerms.has(id)) continue
     const link = entry.v2
     if (!link) continue
     // A new RegisteredServer (the url changed) has a new stream; the old one is closed.
@@ -675,6 +736,8 @@ export function syncV2Terminals(project: Project, ptys: PtyStream): void {
       link.conversation = conversations.get(id)
     }
   }
+  // The plugins' terminals, on this stream (a new one after a url change).
+  for (const id of pluginTerms.keys()) ensurePluginTerminal(id, ptys)
   // Failed attaches still in their back-off: come back when the first is due.
   for (const entry of entries.values()) {
     const link = entry.v2

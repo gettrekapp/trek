@@ -8,6 +8,7 @@ import { getBackend, subscribeBackend, type WindowBackend } from '../backend'
 import { allBranchTickets, allWorktrees, GLOBAL_WORKTREE_ID, useAppStore } from '../store'
 import { revealTerminal, terminalLabel } from '../terminals'
 import { SettingNumber, SettingText } from '../components/SettingText'
+import { PluginTerminal } from '../components/PluginTerminal'
 import type { ProjectFile, WorktreeInstance } from '../../../shared/types'
 import { closeInactiveStreams, createClientHost, type HostDeps } from './host'
 import { unavailableStream } from './pluginStream.ts'
@@ -117,7 +118,7 @@ const hostDeps = (): HostDeps => ({
   setBranchSettings: (pluginId, repoId, branch, values, label) => useAppStore.getState().setPluginBranchSettings(pluginId, repoId, branch, values, label),
   confirm: (prompt) => window.api.confirm(prompt),
   showError: (title, message) => window.api.showError(title, message),
-  components: { SettingText, SettingNumber },
+  components: { SettingText, SettingNumber, Terminal: PluginTerminal },
   projectSettings: windowProjectSettings,
   onProjectSettingsChanged: (listener) =>
     useAppStore.subscribe((state, previous) => {
