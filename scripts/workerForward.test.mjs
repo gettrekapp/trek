@@ -588,3 +588,12 @@ test('workerState (2c-1): online, offline while the link is down, gone for no su
   assert.equal(s.workers.workerState(s.projectId, s.workerId), 'offline')
   assert.equal(s.workers.workerState(s.projectId, 'nope'), 'gone')
 })
+
+test('the hub feeds its session watch on every change, and forgets a project silently', () => {
+  const s = setup()
+  const fed = []
+  s.workers.setSessionWatch({ seen: (projectId, views) => fed.push([projectId, views.map((v) => v.workerId)]), forget: (projectId) => fed.push(['forget', projectId]) })
+  s.workers.changed(s.projectId)
+  s.workers.forgetProject(s.projectId)
+  assert.deepEqual(fed, [[s.projectId, [s.workerId]], ['forget', s.projectId]])
+})

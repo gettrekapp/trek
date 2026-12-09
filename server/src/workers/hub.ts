@@ -22,6 +22,7 @@ import type { WorkerLink } from './link.ts'
 import { composeWithIndex, type OwnershipIndex } from './overlay.ts'
 import { pickServer, placeWithLabels, type LabelCandidate, type PlacementCandidate } from './placement.ts'
 import { workerSettingsKey } from './settings.ts'
+import type { WorkerSessionWatch } from './sessionWatch.ts'
 import { publishedLoad } from './load.ts'
 import { encodePtyId } from './ptyIds.ts'
 import { bridgedCallProblem, isMachineLocalTool } from './bridgeGuard.ts'
@@ -183,6 +184,8 @@ export class WorkerHub {
   /** Home's load as last read; publishes use it, so a republish alone never changes it */
   private homeLoad: ServerLoad | undefined
   private loadTimer: unknown = null
+  /** 2c-1: diffs each link's mirrored sessions for workflow waits; unset until server.ts builds it */
+  private sessionWatch: Pick<WorkerSessionWatch, 'seen' | 'forget'> | undefined
 
   constructor(deps: HubDeps) {
     this.deps = deps
@@ -372,10 +375,16 @@ export class WorkerHub {
     return [...(this.links.get(projectId)?.values() ?? [])]
   }
 
+  /** 2c-1: the watch that diffs worker sessions for workflow waits (server.ts) */
+  setSessionWatch(watch: Pick<WorkerSessionWatch, 'seen' | 'forget'> | undefined): void {
+    this.sessionWatch = watch
+  }
+
   /** A link's view changed: the project is published again (a no-op publish sends nothing). */
   changed(projectId: string): void {
     this.deps.projects.republish(projectId)
     this.deps.refreshAttention()
+    this.sessionWatch?.seen(projectId, this.linksOf(projectId).map((l) => l.view()))
   }
 
   attach(projectId: string, url: string, token: string): string {
@@ -474,6 +483,7 @@ export class WorkerHub {
     this.indexes.delete(projectId)
     this.decorated.delete(projectId)
     this.settingsKeys.delete(projectId)
+    this.sessionWatch?.forget(projectId)
   }
 
   /** Server shutdown */
