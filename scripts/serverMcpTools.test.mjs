@@ -1812,6 +1812,59 @@ test('report_finding refuses: a session no workflow started, an ended run, bad a
   await refused({ terminalId: 'wf-2', severity: 'minor', title: 'T' }, /^this session's step has no record in its run/)
 })
 
+/** 2c-1: the merged view with a worker row whose session `kw-agent` a run started (it has no context: the worker never gets one) */
+const withWorkerSession = (pid, project) => ({
+  ...project,
+  workers: [{ id: 'wk1', url: 'ws://mac:1/', name: 'mac-mini', accepting: true }],
+  repositories: project.repositories.map((r, i) => (i > 0 ? r : { ...r, worktrees: [...r.worktrees, { id: 'kw', name: 'k', path: '/mac/k', branch: 'feat/mac', isMain: false, loaded: true, sessions: [{ id: 'kw-agent', title: 'Mac agent', llm: { provider: 'claude' }, queue: [], status: 'working', ptyId: 'w1:p1' }], server: { id: 'wk1', name: 'mac-mini' } }] }))
+})
+/** 2c-1: a waiting run whose Start agent step started `kw-agent` on the worker */
+const workerRun = (s) => s.workflowRuns.save(storedRun(s.projectId, 'live', [
+  { nodeId: 't', kind: 'trigger.manual', status: 'succeeded', port: 'next', startedAt: 1000, endedAt: 1000 },
+  { nodeId: 'a', kind: 'action.startAgent', status: 'waiting', sessionId: 'kw-agent', server: { id: 'wk1', name: 'mac-mini' }, startedAt: 1000 }
+], { status: 'waiting', endedAt: undefined, workerSessions: { 'kw-agent': { nodeId: 'a', workerId: 'wk1', name: 'mac-mini' } } }))
+
+test('report_finding (2c-1): a worker session a run started records on its run, through run.workerSessions', async (t) => {
+  const s = await workflowSetup(t, { mergedFrom: withWorkerSession })
+  workerRun(s)
+  assert.deepEqual(await s.call('report_finding', { terminalId: 'kw-agent', severity: 'important', title: 'Flaky test' }), { recorded: true, id: 'f1' })
+  assert.equal(s.workflowRuns.get(s.projectId, 'live').findings[0].sessionId, 'kw-agent')
+})
+
+test('report_finding (2c-1): a worker session no run started is refused as on home', async (t) => {
+  const s = await workflowSetup(t, { mergedFrom: withWorkerSession })
+  await assert.rejects(s.call('report_finding', { terminalId: 'kw-agent', severity: 'minor', title: 'T' }), (e) => e.code === 'BAD_REQUEST' && /wasn't started by a workflow/.test(e.message))
+})
+
+test('request_decision (2c-1): a worker session\'s decision is set on the worker, through the hub', async (t) => {
+  const routed = []
+  const route = (method, params) => { routed.push([method, params]); return method === 'session.requestDecision' ? Promise.resolve({ ok: true, result: null }) : undefined }
+  const s = await toolSetup(t, { mergedFrom: withWorkerSession, route })
+  assert.deepEqual(await s.call('request_decision', { terminalId: 'kw-agent', question: 'Ship it?' }), { notified: true })
+  assert.deepEqual(routed, [['session.requestDecision', { projectId: s.projectId, sessionId: 'kw-agent', question: 'Ship it?' }]])
+})
+
+test('request_decision (2c-1): an older worker\'s refusal is the tool\'s error', async (t) => {
+  const route = () => ({ ok: false, error: { code: 'BAD_REQUEST', message: 'mac-mini needs an update to ask for decisions' } })
+  const s = await toolSetup(t, { mergedFrom: withWorkerSession, route })
+  await assert.rejects(s.call('request_decision', { terminalId: 'kw-agent', question: 'Ship it?' }), (e) => e.code === 'BAD_REQUEST' && e.message === 'mac-mini needs an update to ask for decisions')
+})
+
+test('the own-run guards (2c-1): a run\'s worker session can\'t cancel or answer its own run', async (t) => {
+  const s = await workflowSetup(t, { mergedFrom: withWorkerSession })
+  workerRun(s)
+  await assert.rejects(s.call('cancel_workflow_run', { runId: 'live', terminalId: 'kw-agent' }), (e) => e.code === 'CONFLICT' && e.message === "this session belongs to that run: it can't cancel it")
+  await assert.rejects(s.call('answer_workflow_decision', { runId: 'live', option: 'ship', terminalId: 'kw-agent' }), (e) => e.code === 'CONFLICT' && e.message === "this session belongs to that run: it can't answer it")
+})
+
+test('mcpCaller (2c-1): a worker session\'s run is its startedBy.runId, from run.workerSessions', async (t) => {
+  const s = await workflowSetup(t, { mergedFrom: withWorkerSession })
+  workerRun(s)
+  const tidy = await s.save(HAND)
+  const ran = await s.call('run_workflow', { workflow: tidy, terminalId: 'kw-agent' })
+  assert.equal(s.workflowRuns.get(s.projectId, ran.runId).startedBy.runId, 'live')
+})
+
 test('run_workflow: the worktree by id or branch, or none; inputs as given; startedBy and the history name the session and reason', async (t) => {
   const s = await workflowSetup(t)
   const tidy = await s.save({ ...HAND, inputs: [{ key: 'version', label: 'Version', type: 'string', required: true }] })

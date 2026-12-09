@@ -60,15 +60,19 @@ function expectedVersion(value: unknown): number | undefined {
 
 const now = (ctx: V2Context): number => ctx.workflows?.now() ?? Date.now()
 
-/** The run a session belongs to (a session a Start agent step opened); undefined for any other, or one that is gone */
+/**
+ * The run a session belongs to (a session a Start agent step opened); undefined for any other, or one that is gone.
+ * 2c-1: a session a run started on a worker is in its run's workerSessions, not home's project
+ */
 function sessionRun(ctx: V2Context, projectId: string, terminalId: string | undefined): string | undefined {
   if (!terminalId) return undefined
   try {
     const { context } = findSession(ctx.projects.require(projectId), terminalId).session
     return context?.kind === 'workflow' ? context.runId : undefined
   } catch {
-    return undefined
+    // not one of home's own sessions: a worker session's run, below
   }
+  return ctx.workflows?.workerSessionContext(projectId, terminalId)?.runId
 }
 
 /**

@@ -1083,6 +1083,29 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
       return findSession(project, terminalId)
     }
 
+    /** 2c-1: the combined view (worker rows too); the saved project without workers */
+    const viewOf = (): Project => deps.merged?.(projectId) ?? deps.projects.require(projectId)
+
+    /** 2c-1: a call answered by the hub when it names a worker's session or worktree, else by home's dispatch (v2) */
+    const routed = async (method: string, params: Record<string, unknown>, attribution?: Attribution): Promise<unknown> => {
+      const out = deps.route?.(method, { ...params, projectId })
+      if (out === undefined) return v2(method, params, attribution)
+      const o = await out
+      if (!o.ok) throw codedError(o.error.code, o.error.message, o.error.details)
+      return o.result
+    }
+
+    /**
+     * 2c-1: a session's workflow context: its own (home's sessions), or, for a worker's session (which never gets one),
+     * the active run's record of the worker session it started
+     */
+    const contextOf = (found: FoundSession): SessionContext | undefined => {
+      if (found.session.context) return found.session.context
+      if (!found.worktree?.server) return undefined
+      const c = deps.workflows?.workerSessionContext(projectId, found.session.id)
+      return c ? { kind: 'workflow', ...c } : undefined
+    }
+
     /** As sessionIn, for a worktree session: as on the desktop, tools leave the Global session alone. */
     const targetIn = (terminalId: unknown, project?: Project): FoundSession => {
       const found = sessionIn(terminalId, project)
@@ -1111,7 +1134,8 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
     const sessionContext = (project: Project, terminalId: string | undefined): SessionContext | undefined => {
       if (!terminalId) return undefined
       try {
-        return findSession(project, terminalId).session.context
+        // 2c-1: in the combined view, so a worker's session (its run's record) counts too
+        return contextOf(findSession(deps.merged?.(projectId) ?? project, terminalId))
       } catch {
         return undefined
       }
@@ -2030,18 +2054,25 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
         })
       },
 
-      request_decision: (args) => {
-        // Global sessions may ask too, so this does not go through targetIn.
-        const { session } = sessionIn(args.terminalId)
-        deps.sessions.requestDecision({ projectId, sessionId: session.id, question: args.question })
+      request_decision: async (args) => {
+        // Global sessions may ask too, so this does not go through targetIn. 2c-1: a worker's session asks its own
+        // server (session.requestDecision, through the hub; an older worker's refusal is this tool's error)
+        const found = sessionIn(args.terminalId, viewOf())
+        if (found.worktree?.server) {
+          await routed('session.requestDecision', { sessionId: found.session.id, question: args.question })
+          return { notified: true }
+        }
+        deps.sessions.requestDecision({ projectId, sessionId: found.session.id, question: args.question })
         return { notified: true }
       },
 
       // W7b: a session a workflow started (any place, Global tabs too, so not through targetIn) reports to its run. The
       // context check comes first, so a plain session hears why even on a server that runs no workflows
       report_finding: (args) => {
-        const { session } = sessionIn(args.terminalId)
-        const context = session.context
+        // 2c-1: a worker's session too, its context from the run that started it (run.workerSessions)
+        const found = sessionIn(args.terminalId, viewOf())
+        const { session } = found
+        const context = contextOf(found)
         if (context?.kind !== 'workflow') throw bad("this session wasn't started by a workflow, so there's no run to report to")
         const { engine } = workflowStore()
         const input = checkFindingInput(args)
