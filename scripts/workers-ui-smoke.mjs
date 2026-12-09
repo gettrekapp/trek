@@ -511,7 +511,7 @@ try {
   await proxy.cut()
   await offlineChecks('link cut')
   await wRow.click({ button: 'right' })
-  check('an offline worker row offers no Run workflow', await until(async () => (await win.locator('.wt-context-menu [role=menuitem]').allTextContents()).filter((t) => /Run workflow/.test(t) && true).length, 0, 3000), 0)
+  check('an offline worker row offers no Run workflow', await until(async () => (await win.locator('.wt-context-menu [role=menuitem]').allTextContents()).filter((t) => /Run workflow/.test(t)).length, 0, 3000), 0)
   if (await win.locator('.detail-menu-backdrop').count()) await win.locator('.detail-menu-backdrop').first().click()
   check('the worker shows Offline in Servers', await (async () => {
     await openServers()
