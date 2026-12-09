@@ -12,6 +12,7 @@ import { viaServerAll } from './projectSetters.ts'
 import { nextProjectPage, type ProjectPage } from './projectPage.ts'
 import { withPluginTab } from './plugins/pluginTabIds.ts'
 import { isPrimaryWorktreeId, primaryWorktreeId } from '../../shared/repositories'
+import { isMainOn } from '../../shared/workerRows.ts'
 import type {
   GitWorktreeInfo,
   PersistedTerminal,
@@ -88,15 +89,16 @@ function repoOfLocator(
   return repoById(project, info?.repoId)
 }
 
-/** A live row's instance. The main checkout matches by isMain, not path: git
- * reports the resolved path, which can differ from the stored Repository.path. */
+/** A live row's instance. Home's main checkout matches by isMain, not path: git
+ * reports the resolved path, which can differ from the stored Repository.path.
+ * A worker's main checkout (2c-2b) is matched by path, as its other rows are. */
 export function instanceForInfo(
   project: ProjectFile,
   info: GitWorktreeInfo
 ): WorktreeInstance | undefined {
   const repo = repoById(project, info.repoId)
   if (!repo) return undefined
-  return info.isMain
+  return isMainOn(info)
     ? primaryWorktree(repo)
     : repo.worktrees.find((w) => sameWorktree(w, info))
 }
@@ -518,7 +520,7 @@ export function selectedWorktreeInfo(
   const exact = selected ? worktrees.find((w) => sameWorktree(w, selected)) : undefined
   if (exact) return exact
   const repo = selectedRepository(project, selected, activeWorktreeId)
-  return repo && worktrees.find((w) => w.repoId === repo.id && w.isMain)
+  return repo && worktrees.find((w) => w.repoId === repo.id && isMainOn(w))
 }
 
 /**

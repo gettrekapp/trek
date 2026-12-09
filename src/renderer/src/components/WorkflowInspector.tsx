@@ -6,6 +6,7 @@ import type { DecideMode, NodeKind, OnError, QuickButtonWhere, TicketScope, Work
 import { DECIDE_LIMITS, FINDING_SEVERITIES, REQUEST_LIMITS, START_AGENTS_LIMITS } from '../../../shared/model/workflows'
 import type { LlmSelection } from '../../../shared/providers/types'
 import { globalStart } from '../../../shared/agents/catalog.ts'
+import { isMainOn } from '../../../shared/workerRows.ts'
 import { describeCron } from '../../../shared/cron.ts'
 import { DEFAULT_AGENT_ID } from '../../../shared/plugins/agents'
 import { DEFAULT_WORKTREE_TAGS } from '../../../shared/types'
@@ -1098,7 +1099,7 @@ function ScheduleFields({ node, disabled, set }: { node: WorkflowNode; disabled:
             if (repoId === '') return set({ worktree: undefined })
             // Never an empty branch (instantly invalid, so the autosave would turn the workflow off): the branch typed
             // so far, else the repository's primary worktree's, else its first, else main
-            const primary = worktrees.find((w) => w.repoId === repoId && w.isMain && !w.prunable)?.branch
+            const primary = worktrees.find((w) => w.repoId === repoId && isMainOn(w) && !w.prunable)?.branch
             set({ worktree: { repoId, branch: pin?.branch.trim() ? pin.branch : (primary ?? branchChoices(worktrees, repoId)[0] ?? 'main') } })
           }}
         >

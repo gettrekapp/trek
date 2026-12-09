@@ -3,6 +3,7 @@
 // that slice back to v2. Pure: no store, React or Electron at runtime, so
 // `node --test` imports it. The `import type` from '../store' is erased.
 import { primaryWorktreeId } from '../../../shared/repositories.ts'
+import { isMainOn } from '../../../shared/workerRows.ts'
 import { DEFAULT_WORKTREE_TAGS, hostKey, worktreeKey } from '../../../shared/types.ts'
 import { worktreeOrderKey } from '../../../shared/model/keys.ts'
 import type {
@@ -90,9 +91,9 @@ export interface V2Projection {
   ids: V2IdMap
 }
 
-/** The legacy instance id of a v2 worktree: the main checkout is its repository's primary tab. */
+/** The legacy instance id of a v2 worktree: home's main checkout is its repository's primary tab (2c-2b: a worker's is its own). */
 function legacyWorktreeId(repoId: string, worktree: Worktree): string {
-  return worktree.isMain ? primaryWorktreeId(repoId) : worktree.id
+  return isMainOn(worktree) ? primaryWorktreeId(repoId) : worktree.id
 }
 
 /** v2 `<repoId> <path>` → legacy `local <path>`. A v2 project lives on one host, so every row is "local". */
@@ -303,7 +304,8 @@ export function projectV2(project: Project, options: ProjectionOptions = {}): V2
         loadedWorktrees[legacyId] = true
         addLive(worktree.sessions, legacyId, repo.id, worktree.id, worktree.serverOffline ? worktree.server?.name : undefined)
       }
-      if (worktree.isMain) {
+      // Home's main checkout is the primary tab; a worker's main checkout (2c-2b) is an instance like its other rows
+      if (isMainOn(worktree)) {
         if (saved.length > 0) primaryTerminals = saved
         continue
       }

@@ -14,6 +14,7 @@ import {
 import { terminalTargets } from '../src/renderer/src/v2/terminalSync.ts'
 import { importProjectFile } from '../src/shared/model/importProject.ts'
 import { DEFAULT_WORKTREE_TAGS } from '../src/shared/types.ts'
+import { primaryWorktreeId } from '../src/shared/repositories.ts'
 
 const claude = { provider: 'claude' }
 
@@ -696,4 +697,29 @@ test("worker servers: the id map marks a worker row's worktree (worker: true); h
   const { ids } = projectV2(workerFixture(false))
   assert.deepEqual(ids.worktrees['w-remote'], { repoId: 'r1', worktreeId: 'w-remote', worker: true })
   for (const [id, ref] of Object.entries(ids.worktrees)) if (id !== 'w-remote') assert.equal(Object.hasOwn(ref, 'worker'), false, id)
+})
+
+// 2c-2b: a worker's main checkout row is the worker's, not the repository's primary tab
+function workerMainFixture() {
+  const p = workerFixture(false)
+  p.repositories[0].worktrees.push({
+    id: 'w-bmain', name: 'one', path: '/b/one', branch: 'main', isMain: true, loaded: false,
+    server: { id: 'w1', name: 'Server B' }, sessions: [session('s8', { status: 'idle' })]
+  })
+  return p
+}
+
+test("2c-2b: a worker's main row keeps its own id, is an instance, and leaves home's primary tab alone", () => {
+  const { slice, ids } = projectV2(workerMainFixture())
+  const primary = primaryWorktreeId('r1')
+  assert.equal(ids.worktrees[primary].worktreeId, 'w-main', "home's main is still the primary tab")
+  assert.equal(ids.worktreeByPath['/r/one'], primary)
+  assert.deepEqual(ids.worktrees['w-bmain'], { repoId: 'r1', worktreeId: 'w-bmain', worker: true })
+  assert.equal(ids.legacyByWorktree['w-bmain'], 'w-bmain')
+  assert.equal(ids.worktreeByPath['/b/one'], 'w-bmain')
+  const repo = slice.project.repositories.find((r) => r.id === 'r1')
+  assert.equal(repo.worktrees.some((w) => w.id === 'w-bmain' && w.path === '/b/one'), true, 'an instance of its own')
+  assert.equal((repo.primaryTerminals ?? []).some((t) => t.sessionId === 's8'), false, "its saved sessions are not the primary tab's")
+  const row = slice.hostWorktrees['r1 local'].find((r) => r.path === '/b/one')
+  assert.deepEqual(row, { path: '/b/one', repoId: 'r1', isMain: true, branch: 'main', worker: { id: 'w1', name: 'Server B' } })
 })

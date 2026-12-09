@@ -338,7 +338,8 @@ export function WorktreeDetail({
 
   const showStack = features.stacks && !onWorker && !!stack?.available
   const server = rowServer(info)
-  const showDocker = features.docker && info.isMain
+  // The Docker panel acts on the window's server's docker: not on a worker's main checkout (2c-2b)
+  const showDocker = features.docker && info.isMain && !onWorker
   const stackStateNow = stack ? stackState(stack) : 'stopped'
   const stackAppUrl = stack ? stackUrls(stack)[0]?.url : undefined
 

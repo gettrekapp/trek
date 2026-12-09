@@ -13,6 +13,7 @@ import {
 import { useTicketViews } from '../plugins/useTickets'
 import { usePrProviders } from '../plugins/usePrProviders'
 import { prLabel } from '../../../shared/plugins/pullRequests.ts'
+import { isMainOn, mainTagText } from '../../../shared/workerRows.ts'
 import { NotificationsMenu } from './NotificationsMenu'
 import { toggleSidebar } from '../sidebarToggle'
 import { PluginSlot } from '../plugins/PluginHost'
@@ -417,7 +418,7 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
     const isSelected =
       !projectPage &&
       ((selected && sameWorktree(info, selected)) ||
-        (info.isMain && selected?.path === repo.path))
+        (isMainOn(info) && selected?.path === repo.path))
     // A worktree git no longer lists on the server: it can only be deleted (Notes for 3c-2 #9).
     const missing = !!info.prunable
     // Worker servers: the server badge on a worker's row (null on home's own rows)
@@ -507,7 +508,7 @@ export function Sidebar({ worktrees, onAdd }: Props): React.JSX.Element {
             <span className="wt-branch-label">
               <span className="wt-name">{name}</span>
             </span>
-            {info.isMain && <span className="primary-tag">primary</span>}
+            {mainTagText(info) && <span className="primary-tag">{mainTagText(info)}</span>}
             {server && (
               <span className={`wt-server${server.offline ? ' offline' : ''}`} title={server.title}>
                 ⛰ {server.name}

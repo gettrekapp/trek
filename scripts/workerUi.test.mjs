@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { loadLabel, workerStateText, serverChoices, pickedServer, createTarget, rowServer, isWorkerRefusal, sessionReachable, workerCandidates, WORKER_REFUSAL_TEXT } from '../src/renderer/src/v2/workers.ts'
 import { sameServerUrl } from '../src/shared/appServerRules.ts'
 import { errorText } from '../src/renderer/src/v2/errors.ts'
+import { mainTagText } from '../src/shared/workerRows.ts'
 
 const load = (runningAgents, loadavg1, cpus = 8) => ({ runningAgents, loadavg1, cpus })
 
@@ -207,4 +208,10 @@ test('2c-2a: createTarget: what both Add Worktree paths send (a new branch and a
   assert.deepEqual(createTarget(choices, 'wk1', []), { server: 'wk1' })
   assert.deepEqual(createTarget(choices, 'auto', ['macos']), { server: 'auto', requires: ['macos'] })
   assert.deepEqual(createTarget([], 'auto', ['macos']), { requires: ['macos'] })
+})
+
+test("2c-2b: the sidebar's tag: primary on home's main, 'main checkout · <name>' on a worker's", () => {
+  assert.equal(mainTagText({ path: '/r', isMain: true }), 'primary')
+  assert.equal(mainTagText({ path: '/b', isMain: true, worker: { id: 'w1', name: 'Server B' } }), 'main checkout · Server B')
+  assert.equal(mainTagText({ path: '/b-x', isMain: false, worker: { id: 'w1', name: 'Server B' } }), null)
 })
