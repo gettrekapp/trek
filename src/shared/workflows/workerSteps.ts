@@ -9,7 +9,7 @@ export function stepServerText(step: { server?: StepServer; offline?: true }): s
   return step.offline ? `${step.server.name} offline` : `on ${step.server.name}`
 }
 
-/** The refusal of a step that can't run on a worker yet (2c-2): Run command, Decide (agent), Start/Stop stack, Promote, Return */
+/** The refusal of a step that can't run on a worker yet (2c-2b): Start/Stop stack, Promote, Return */
 export function workerRefusal(kind: NodeKind, workerName: string): string {
   return `${NODE_DEFS[kind].label} isn't available on worker servers yet (${workerName})`
 }

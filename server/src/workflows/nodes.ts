@@ -1217,12 +1217,14 @@ async function decide(ctx: NodeRunContext): Promise<NodeResult> {
   }
 
   const askAgent = async (agentId: string, fellBack?: DecisionRecord['fellBack']): Promise<NodeResult> => {
-    refuseOnWorker(ctx)
     const record = (lowConfidence: boolean): DecisionRecord => ({ provider: 'agent', agent: agentId, ...(fellBack ? { fellBack } : {}), lowConfidence, state })
     // After Auto fell back, the step's error also says why Jev was not used
     const why = (message: string): string => (fellBack ? afterJevFailed(message, fellBack.error) : message)
     if (!status.agents.includes(agentId)) throw new StepError(why(`${agentId} can't answer decisions`), undefined, record(false))
-    const cwd = subjectWorktree(ctx.project, ctx.run.subject)?.worktree.path ?? null
+    // 2c-2a: a worker's worktree is on another machine: the agent runs on home (its agents and login) in a temp folder,
+    // as with no worktree. Its tools are off (`--tools ''`), so the folder only matters as the process's cwd
+    const at = subjectWorktree(ctx.project, ctx.run.subject)?.worktree
+    const cwd = at && !at.server ? at.path : null
     const prompt = agentPrompt(c, question, state)
     let reply: ReturnType<typeof parseAgentReply>
     try {

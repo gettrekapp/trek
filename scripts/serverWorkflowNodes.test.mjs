@@ -800,14 +800,15 @@ test('2c-2a: Run command on a worker that is offline sends nothing; one that dro
   assert.equal(none.calls.some((c) => c[0] === 'shell'), false, 'never on home with the worker\'s path')
 })
 
-test('2c-1: Decide in agent mode fails on a worker worktree; with Jev it still works', async () => {
-  const agent = decideFake({ status: { jev: false, agents: ['claude'], defaultAgent: 'claude' } })
-  const ctx = { ...decideCtx(choice(), agent.env), project: onWorker, run: { ...decideCtx(choice(), agent.env).run, subject: workerSubject } }
-  await assert.rejects(NODE_HANDLERS['decide.ask'].run(ctx), (err) => err instanceof StepError && err.message === "Decide isn't available on worker servers yet (mac-mini)")
-  assert.deepEqual(agent.calls, [])
+test('2c-2a: Decide in agent mode on a worker worktree asks the agent on home in a temp folder (cwd null); Jev as before', async () => {
+  const agent = decideFake({ agent: ['{"answer":"feature","confidence":0.7,"reason":"r"}'], status: { jev: false, agents: ['claude'], defaultAgent: 'claude' } })
+  const base = decideCtx(choice(), agent.env)
+  const r = await NODE_HANDLERS['decide.ask'].run({ ...base, project: onWorker, run: { ...base.run, subject: workerSubject } })
+  assert.equal(r.port, 'feature')
+  assert.deepEqual([agent.calls[0][0], agent.calls[0][1], agent.calls[0][3]], ['agent', 'claude', null], "never the worker's path on home")
   const jev = decideFake({ jev: [JEV_BUG] })
-  const ok = await NODE_HANDLERS['decide.ask'].run({ ...decideCtx(choice(), jev.env), project: onWorker, run: { ...decideCtx(choice(), jev.env).run, subject: workerSubject } })
-  assert.equal(ok.port, 'bug')
+  const j = decideCtx(choice(), jev.env)
+  assert.equal((await NODE_HANDLERS['decide.ask'].run({ ...j, project: onWorker, run: { ...j.run, subject: workerSubject } })).port, 'bug')
 })
 
 test('2c-1: Create worktree on a worker: no home git, the existing branch first, then a new one; outputs say where', async () => {

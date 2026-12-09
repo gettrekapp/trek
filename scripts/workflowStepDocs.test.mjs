@@ -118,5 +118,5 @@ test('2c-1: the Create worktree docs name server and requires, and the scope nam
   const doc = STEP_DOCS['action.createWorktree']
   assert.deepEqual(doc.fields.map((f) => f.name).slice(-2), ['server', 'requires'])
   assert.match(STEP_RULES.scope, /worktree\.\* \(id, name, branch, path, server,/)
-  assert.match(STEP_RULES.workers, /Run command, Decide \(agent\), Start stack, Stop stack, Promote and Return from primary fail/)
+  assert.match(STEP_RULES.workers, /Decide \(agent\) asks the agent on home\. Quick button text.*Start stack, Stop stack, Promote and Return from primary fail/)
 })

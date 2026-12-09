@@ -10,6 +10,6 @@ test('stepServerText: nothing on home, the worker name, or the offline note', ()
 })
 
 test('a 2c-2 step\'s refusal names it by its registry label', () => {
-  assert.equal(workerRefusal('action.shell', 'mac-mini'), "Run command isn't available on worker servers yet (mac-mini)")
-  assert.equal(workerRefusal('decide.ask', 'mac-mini'), "Decide isn't available on worker servers yet (mac-mini)")
+  assert.equal(workerRefusal('action.startStack', 'mac-mini'), "Start stack isn't available on worker servers yet (mac-mini)")
+  assert.equal(workerRefusal('action.promote', 'mac-mini'), "Promote isn't available on worker servers yet (mac-mini)")
 })
