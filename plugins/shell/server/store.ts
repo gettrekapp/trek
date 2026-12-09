@@ -7,8 +7,9 @@ export interface ShellStore {
   /** The project's terminals, in creation order */
   list(projectId: string): ShellTerminal[]
   get(id: string): ShellTerminal | undefined
-  /** Adds or replaces it, then saves */
+  /** Adds or replaces it, then saves; a failed save throws and changes nothing */
   put(terminal: ShellTerminal): void
+  /** Drops it, then saves; a failed save throws and changes nothing */
   remove(id: string): void
 }
 
@@ -43,15 +44,24 @@ export function openShellStore(file: string, warn: (message: string) => void): S
     const data: FileShape = { version: 1, terminals: [...terminals.values()].map(forDisk) }
     writeFileAtomic(file, JSON.stringify(data, null, 2), 0o600)
   }
+  /** `change`, then a save; when the save throws, the terminals as they were (order included) */
+  const saved = (change: () => void): void => {
+    const before = [...terminals]
+    change()
+    try {
+      save()
+    } catch (err) {
+      terminals.clear()
+      for (const [id, t] of before) terminals.set(id, t)
+      throw err
+    }
+  }
   return {
     list: (projectId) => [...terminals.values()].filter((t) => t.projectId === projectId),
     get: (id) => terminals.get(id),
-    put: (t) => {
-      terminals.set(t.id, t)
-      save()
-    },
+    put: (t) => saved(() => terminals.set(t.id, t)),
     remove: (id) => {
-      if (terminals.delete(id)) save()
+      if (terminals.has(id)) saved(() => terminals.delete(id))
     }
   }
 }

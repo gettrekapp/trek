@@ -2,7 +2,7 @@
 // runs, terminals.json, and its handlers over a fake host.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { nextTitle } from '../plugins/shell/shared/terminals.ts'
@@ -16,6 +16,21 @@ const tempDir = (t) => {
   t.after(() => removeDir(dir))
   return dir
 }
+
+test('the store: skips saved entries without string ids', (t) => {
+  const file = join(tempDir(t), 'terminals.json')
+  const good = { id: 't1', projectId: 'p', worktreeId: null, title: 'Terminal', status: 'stopped', createdAt: 1 }
+  writeFileSync(file, JSON.stringify({ version: 1, terminals: [null, 7, 'x', { id: 2, projectId: 'p' }, { id: 't0' }, good] }))
+  assert.deepEqual(openShellStore(file, () => {}).list('p').map((x) => x.id), ['t1'])
+  writeFileSync(file, JSON.stringify({ version: 1, terminals: { t1: good } }))
+  assert.deepEqual(openShellStore(file, () => {}).list('p'), [])
+})
+
+test('the store: terminals.json is the owner\'s only (0600)', { skip: process.platform === 'win32' && 'POSIX modes' }, (t) => {
+  const file = join(tempDir(t), 'terminals.json')
+  openShellStore(file, () => {}).put({ id: 't1', projectId: 'p', worktreeId: null, title: 'Terminal', status: 'stopped', createdAt: 1 })
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+})
 
 test('nextTitle', () => {
   assert.equal(nextTitle([]), 'Terminal')
@@ -58,7 +73,7 @@ test('the store: saves atomically, loads running as stopped without a ptyId, sur
 })
 
 /** A fake ServerPluginHost: one project 'p' with worktree 'w'; ptys recorded; activity driven by the test */
-function fakeHost(t, { enabled = true, settings = {}, endAtSpawn } = {}) {
+function fakeHost(t, { enabled = true, settings = {}, endAtSpawn, onSpawn } = {}) {
   const dir = tempDir(t)
   const emitted = []
   const ptys = new Map()
@@ -79,6 +94,7 @@ function fakeHost(t, { enabled = true, settings = {}, endAtSpawn } = {}) {
         const id = `pty${++n}`
         ptys.set(id, { start, onEnd, killed: false })
         if (endAtSpawn) onEnd(endAtSpawn)
+        onSpawn?.()
         return id
       },
       kill: (id) => { const p = ptys.get(id); if (!p || p.killed) return; p.killed = true; p.onEnd({ killed: true }) },
@@ -86,7 +102,7 @@ function fakeHost(t, { enabled = true, settings = {}, endAtSpawn } = {}) {
     }
   }
   const server = createShellServer(host, { platform: 'linux', env: { SHELL: '/bin/zsh' }, isFile: () => false, now: () => 1000, newId: () => `t${++n}` })
-  return { host, server, emitted, ptys, dir, fireActivity: (e) => activity(e), call: (name, params) => server.handlers[name]({ projectId: 'p', ...params }, { projectId: 'p', caller: 'c1' }) }
+  return { host, server, emitted, ptys, dir, fireActivity: (e) => activity(e), call: (name, params, projectId = 'p') => server.handlers[name]({ projectId, ...params }, { projectId, caller: 'c1' }) }
 }
 
 test('open: a worktree terminal runs $SHELL -il, is listed running with its ptyId, and says changed', (t) => {
@@ -149,13 +165,16 @@ test('an exit marks it exited with the code; a kill marks it stopped; start brin
   assert.equal(s.call('start', { id: a.id }).ptyId, running.ptyId)
 })
 
-test('a removed worktree takes its terminals (pty killed) with it; other projects untouched', (t) => {
+test('a removed worktree takes its terminals (pty killed) with it; another project\'s same worktree id untouched', (t) => {
   const s = fakeHost(t)
   const w = s.call('open', { worktreeId: 'w' })
   const g = s.call('open', { worktreeId: null })
+  const other = s.call('open', { worktreeId: 'w' }, 'q')
   s.fireActivity({ kind: 'worktree.removed', projectId: 'p', worktreeId: 'w', repoId: 'r', branch: 'x', at: 1, merged: false })
   assert.equal(s.ptys.get(w.ptyId).killed, true)
   assert.deepEqual(s.call('list', {}).terminals.map((x) => x.id), [g.id])
+  assert.equal(s.ptys.get(other.ptyId).killed, false)
+  assert.deepEqual(s.call('list', {}, 'q').terminals.map((x) => [x.id, x.status]), [[other.id, 'running']])
 })
 
 test('at most MAX_TERMINALS per project', (t) => {
@@ -169,6 +188,33 @@ test('a shell that ends before spawn returns is recorded on its own pty, not los
   const opened = s.call('open', { worktreeId: 'w' })
   assert.deepEqual(pick(opened), { status: 'exited', exitCode: 127, ptyId: undefined })
   assert.deepEqual(pick(s.call('list', {}).terminals[0]), { status: 'exited', exitCode: 127, ptyId: undefined })
+  assert.equal(s.emitted.filter(([, event]) => event === 'changed').length, 1, 'one changed for the call')
+})
+
+test('open checks cols and rows before it records anything', (t) => {
+  const s = fakeHost(t)
+  assert.throws(() => s.call('open', { worktreeId: null, cols: 0 }), (e) => e.code === 'BAD_REQUEST')
+  assert.throws(() => s.call('open', { worktreeId: null, rows: 1.5 }), (e) => e.code === 'BAD_REQUEST')
+  assert.deepEqual(s.call('list', {}).terminals, [])
+  assert.equal(s.ptys.size, 0)
+})
+
+test('a save that fails after the spawn kills the pty and keeps no record', { skip: process.platform === 'win32' && 'renaming over a directory retries for seconds there' }, (t) => {
+  const at = {}
+  // terminals.json turned into a non-empty directory once the pty is up: the save that names the pty fails
+  const s = fakeHost(t, {
+    onSpawn: () => {
+      const file = join(at.dir, 'terminals.json')
+      rmSync(file, { force: true })
+      mkdirSync(file)
+      writeFileSync(join(file, 'x'), '')
+    }
+  })
+  at.dir = s.dir
+  assert.throws(() => s.call('open', { worktreeId: 'w' }))
+  assert.equal(s.ptys.size, 1)
+  assert.equal([...s.ptys.values()][0].killed, true)
+  assert.equal(s.call('list', {}).terminals.find((x) => x.status === 'running'), undefined, 'no running record names a dead pty')
 })
 
 test("an old pty's late end leaves the terminal's new pty alone", (t) => {

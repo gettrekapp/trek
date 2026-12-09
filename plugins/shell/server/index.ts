@@ -51,34 +51,51 @@ export function createShellServer(host: HostPart, deps: ShellServerDeps) {
     return t
   }
 
-  /** Its pty `ptyId` ended: by itself (exited, with its code) or killed (stopped). An end of a pty it no longer has is ignored. */
-  const ended = (id: string, ptyId: string, end: PluginPtyEnd): void => {
+  /** Records how its pty `ptyId` ended: by itself (exited, with its code) or killed (stopped). False, changing nothing, for a pty the record no longer names. */
+  const settle = (id: string, ptyId: string, end: PluginPtyEnd): ShellTerminal | undefined => {
     const t = store.get(id)
-    if (!t || t.ptyId !== ptyId) return
+    if (!t || t.ptyId !== ptyId) return undefined
     const { ptyId: _gone, exitCode: _old, ...rest } = t
-    store.put('exitCode' in end ? { ...rest, status: 'exited', exitCode: end.exitCode } : { ...rest, status: 'stopped' })
-    changed(t.projectId)
+    const after: ShellTerminal = 'exitCode' in end ? { ...rest, status: 'exited', exitCode: end.exitCode } : { ...rest, status: 'stopped' }
+    store.put(after)
+    return after
+  }
+  /** A pty ended after its launch: recorded, and the project's windows told */
+  const ended = (id: string, ptyId: string, end: PluginPtyEnd): void => {
+    const after = settle(id, ptyId, end)
+    if (after) changed(after.projectId)
   }
 
-  /** A fresh shell for the terminal; the record says running with the new ptyId (or how it ended, if it ended at once) */
+  /**
+   * A fresh shell for the terminal; the record says running with the new ptyId, or how it ended if it ended at once.
+   * The caller says `changed` (once, whichever it is).
+   */
   const launch = (t: ShellTerminal, cols: number, rows: number): ShellTerminal => {
     const { shellPath } = host.projectSettings(t.projectId)
     const command = shellCommand(deps.platform, deps.env, typeof shellPath === 'string' ? shellPath : undefined, deps.isFile)
-    // An end that comes before spawn returns (and the record names the pty) waits here, so it is neither lost
-    // nor put on another pty; later ends go straight to `ended`, which checks the pty is still the record's.
+    // An end that comes before the record names the pty waits here, so it is neither lost nor put on another pty;
+    // later ends go to `ended`, which checks the pty is still the record's. After a failed save, ends are ignored.
     let ptyId: string | undefined
     let early: PluginPtyEnd | undefined
+    let abandoned = false
     const spawned = terminals().spawn(t.projectId, { worktreeId: t.worktreeId, file: command.file, args: command.args, cols, rows }, (end) => {
+      if (abandoned) return
       if (ptyId === undefined) early = end
       else ended(t.id, ptyId, end)
     })
-    ptyId = spawned
     const { exitCode: _old, ...rest } = t
     const running: ShellTerminal = { ...rest, status: 'running', ptyId: spawned }
-    store.put(running)
+    try {
+      store.put(running)
+    } catch (err) {
+      // No record names it: don't leave it running
+      abandoned = true
+      terminals().kill(spawned)
+      throw err
+    }
+    ptyId = spawned
     if (!early) return running
-    ended(t.id, spawned, early)
-    return store.get(t.id) ?? running
+    return settle(t.id, spawned, early) ?? running
   }
 
   const handlers = {
@@ -97,13 +114,19 @@ export function createShellServer(host: HostPart, deps: ShellServerDeps) {
       if (all.length >= MAX_TERMINALS) throw bad(`A project has at most ${MAX_TERMINALS} terminals; close some first`)
       const taken = all.filter((t) => t.worktreeId === worktreeId).map((t) => t.title)
       const created: ShellTerminal = { id: deps.newId(), projectId, worktreeId, title: nextTitle(taken), status: 'stopped', createdAt: deps.now() }
+      const cols = size(params.cols, DEFAULT_COLS, 'cols')
+      const rows = size(params.rows, DEFAULT_ROWS, 'rows')
       store.put(created)
       try {
-        const running = launch(created, size(params.cols, DEFAULT_COLS, 'cols'), size(params.rows, DEFAULT_ROWS, 'rows'))
+        const running = launch(created, cols, rows)
         changed(projectId)
         return running
       } catch (err) {
-        store.remove(created.id)
+        try {
+          store.remove(created.id)
+        } catch (removeErr) {
+          host.log.warn(`[shell] could not drop terminal ${created.id} after a failed open: ${(removeErr as Error).message}`)
+        }
         throw err
       }
     },
@@ -112,7 +135,9 @@ export function createShellServer(host: HostPart, deps: ShellServerDeps) {
       requireOn(projectId)
       const t = requireTerminal(projectId, params.id)
       if (t.status === 'running' && t.ptyId && terminals().has(t.ptyId)) return t
-      const running = launch(t, size(params.cols, DEFAULT_COLS, 'cols'), size(params.rows, DEFAULT_ROWS, 'rows'))
+      const cols = size(params.cols, DEFAULT_COLS, 'cols')
+      const rows = size(params.rows, DEFAULT_ROWS, 'rows')
+      const running = launch(t, cols, rows)
       changed(projectId)
       return running
     },
