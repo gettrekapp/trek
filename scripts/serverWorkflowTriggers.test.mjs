@@ -11,6 +11,7 @@ import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
 import { WorkflowEngine } from '../server/src/workflows/engine.ts'
 import { LOOP_GUARD_MS, LOOP_GUARD_STARTS, clockTime, createTriggerRouter, listeningWorkflowIds, prTriggerEventOf, searchTriggers, ticketListeners, ticketTriggerEventOf, ticketTriggerMatches, viewLookups, workflowsListening, worktreeOnBranch } from '../server/src/workflows/triggers.ts'
 import { dispatchV2 } from '../server/src/v2.ts'
+import { HeldEvents } from '../server/src/workflows/heldEvents.ts'
 
 const dirs = []
 test.after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }) })
@@ -50,20 +51,25 @@ function setup(workflows, { now, worker = false } = {}) {
     return { ...p, repositories: p.repositories.map((r) => ({ ...r, worktrees: [...r.worktrees, kw] })) }
   }
   const lookups = viewLookups(view, worker ? () => state.worker : undefined)
+  const runs = new WorkflowRunStore(dir)
   const engine = new WorkflowEngine({
-    projects, runs: new WorkflowRunStore(dir), newId: () => `run${++ids}`, log: (m) => logged.push(m),
+    projects, runs, newId: () => `run${++ids}`, log: (m) => logged.push(m),
     ...(worker ? { view } : {}),
     env: { now: () => 5_000, call: async () => null, startSession: () => 's1', sessionStatus: () => undefined, shell: async () => ({ exitCode: 0, stdout: '', stderr: '', timedOut: false }), ...(worker ? { workerState: () => state.worker } : {}) }
   })
+  /** 2c-2a: with a worker, held events and their history lines */
+  const lines = []
+  const held = worker ? new HeldEvents({ line: (mark, text) => lines.push(text) }) : undefined
   const router = createTriggerRouter({
     engine,
     workflows: (projectId) => projects.require(projectId).workflows ?? [],
     worktreeFor: lookups.worktreeFor,
+    ...(worker ? { rowOf: lookups.rowOf, held } : {}),
     log: (m) => logged.push(m),
     ...(now ? { now } : {})
   })
   const wf = (id) => projects.require('p1').workflows.find((w) => w.id === id)
-  return { engine, router, projects, wf, logged, hub, state, view, lookups }
+  return { engine, router, projects, wf, logged, hub, state, view, lookups, held, lines, runs }
 }
 
 test('a schedule event starts the named workflow: on no worktree, or on its pinned one', async () => {
@@ -441,4 +447,77 @@ test("2c-2a: viewLookups.ticketEvent and projects: a ticket linked on a worker's
   assert.deepEqual(seen.map((p) => p.repositories[0].worktrees.map((w) => w.id)), [['wt1', 'wt2', 'kw']], "the ticket watch reads the worker's rows too")
   const a = await s.router.fire(event)
   assert.deepEqual((await s.engine.settled('p1', a.started[0])).subject, { repositoryId: 'r1', worktreeId: 'kw' })
+})
+
+const MAC_PR = { kind: 'pr', projectId: 'p1', repoId: 'r1', branch: 'feat/mac', url: 'https://code.example/pr/2', event: 'checksFailed', checks: ['build'], comments: 0 }
+
+test('2c-2a: a PR event for an offline worker\'s row is held (newest wins) and started when the worker is back', async () => {
+  const s = setup([flow('onPr', node('t', 'trigger.pr', { events: ['checksFailed', 'merged'] }))], { worker: true })
+  s.state.worker = 'offline'
+  assert.deepEqual(await s.router.fire(MAC_PR), { started: [], refused: [], held: [{ workflowId: 'onPr', worktreeId: 'kw' }] })
+  await s.router.fire({ ...MAC_PR, event: 'merged', checks: [] })
+  assert.equal(s.held.size(), 1)
+  assert.equal('lastTriggerProblem' in s.wf('onPr'), false, 'held is not a problem')
+  s.router.onWorkerState('p1', 'wk1', true)
+  assert.equal(s.held.size(), 1, 'offline again: still held')
+  s.state.worker = 'online'
+  s.router.onWorkerState('p1', 'wk1', false)
+  assert.equal(s.held.size(), 0)
+  const [run] = s.runs.list('p1')
+  assert.deepEqual([run.subject, run.trigger.event, run.trigger.by], [{ repositoryId: 'r1', worktreeId: 'kw' }, 'merged', 'pr'])
+  assert.deepEqual(s.lines, ['PR event for feat/mac waiting for mac-mini', 'PR event for feat/mac started'])
+  await s.engine.settled('p1', run.id)
+})
+
+test('2c-2a: a held event is dropped when its workflow is turned off or deleted, or its row leaves the view', async () => {
+  const s = setup([flow('a', node('t', 'trigger.pr', { events: ['checksFailed'] })), flow('b', node('t', 'trigger.pr', { events: ['checksFailed'] })), flow('c', node('t', 'trigger.pr', { events: ['checksFailed'] }))], { worker: true })
+  s.state.worker = 'offline'
+  await s.router.fire(MAC_PR)
+  assert.equal(s.held.size(), 3)
+  s.projects.apply('p1', (d) => {
+    d.workflows.find((w) => w.id === 'a').enabled = false
+    d.workflows = d.workflows.filter((w) => w.id !== 'b')
+  })
+  s.router.pruneHeld('p1')
+  assert.deepEqual(s.held.list('p1').map((e) => e.workflowId), ['c'])
+  s.state.rows = false
+  s.router.onWorkerState('p1', 'wk1', false)
+  assert.equal(s.held.size(), 0)
+  assert.deepEqual(s.lines.slice(3), ['Held PR event for feat/mac dropped: the workflow is off', 'Held PR event for feat/mac dropped: the workflow was deleted', 'Held PR event for feat/mac dropped: its worktree is gone'])
+  assert.deepEqual(s.runs.list('p1'), [])
+})
+
+test("2c-2a: a ticket event for an offline worker's row is held per worktree; home's rows start at once", async () => {
+  const s = setup([flow('review', TICKET(['In Review']))], { worker: true })
+  s.state.worker = 'offline'
+  const out = await s.router.fire(ticketEvent({ worktrees: [{ repoId: 'r1', worktreeId: 'wt1' }, { repoId: 'r1', worktreeId: 'kw' }] }))
+  assert.deepEqual([out.started.length, out.held], [1, [{ workflowId: 'review', worktreeId: 'kw' }]])
+  assert.equal(s.held.list('p1')[0].ticketId, 'ENG-7')
+  s.state.worker = 'online'
+  s.router.onWorkerState('p1', 'wk1', false)
+  const runs = s.runs.list('p1')
+  assert.deepEqual(runs.map((r) => r.subject.worktreeId).sort(), ['kw', 'wt1'])
+  for (const r of runs) await s.engine.settled('p1', r.id)
+})
+
+test('2c-2a: a release the engine refuses is the workflow\'s trigger problem, and the held event is dropped with why', async () => {
+  const s = setup([flow('onPr', node('t', 'trigger.pr', { events: ['checksFailed'] }), { inputs: [] })], { worker: true })
+  s.state.worker = 'offline'
+  await s.router.fire(MAC_PR)
+  // The session watch says back, but the view still says offline: the event waits for the next word
+  s.router.onWorkerState('p1', 'wk1', false)
+  assert.equal(s.held.size(), 1, 'the view still says offline: kept')
+  s.state.worker = 'online'
+  s.engine.start = () => { throw Object.assign(new Error('a run of this workflow is already running on that worktree'), { code: 'CONFLICT' }) }
+  s.router.onWorkerState('p1', 'wk1', false)
+  assert.equal(s.held.size(), 0)
+  assert.equal(s.wf('onPr').lastTriggerProblem.text, 'a run of this workflow is already running on that worktree')
+  assert.equal(s.lines.at(-1), 'Held PR event for feat/mac dropped: a run of this workflow is already running on that worktree')
+})
+
+test('2c-2a: without held/rowOf (an older wiring) an offline worker row is the engine\'s refusal, as in 2c-1', async () => {
+  const s = setup([flow('onPr', node('t', 'trigger.pr', { events: ['checksFailed'] }))], { worker: true })
+  s.state.worker = 'offline'
+  const bare = createTriggerRouter({ engine: s.engine, workflows: (id) => s.projects.require(id).workflows ?? [], worktreeFor: s.lookups.worktreeFor, log() {} })
+  assert.deepEqual(await bare.fire(MAC_PR), { started: [], refused: [{ workflowId: 'onPr', text: 'mac-mini is offline' }] })
 })

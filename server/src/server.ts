@@ -60,6 +60,8 @@ import { migrateAutomationRuns } from './history/migrate.ts'
 import { WorkflowEngine } from './workflows/engine.ts'
 import { createWorkflowEnv } from './workflows/env.ts'
 import { WorkflowRunStore } from './workflows/runStore.ts'
+import { HeldEvents, heldMarkFile } from './workflows/heldEvents.ts'
+import { recordHeldLine } from './workflows/history.ts'
 import { createTriggerRouter, listeningWorkflowIds, prTriggerEventOf, ticketListeners, ticketTriggerEventOf, viewLookups, workflowsListening, type TriggerRouter } from './workflows/triggers.ts'
 import { createTicketWatch, type TicketWatch } from './workflows/ticketWatch.ts'
 import { createTicketSearch, type TicketSearchWatch } from './workflows/ticketSearch.ts'
@@ -479,15 +481,30 @@ export function startServer(
     // 2c-1: a worker's sessions, from its mirrored snapshots (WorkerSessionWatch): the engine alone hears them, never
     // the activity feed (plugins, the campsite and the decision recorder know home's own sessions only)
     // A session event counts only from the worker the run started that session on (routeWorkerEvent)
-    workers?.setSessionWatch(new WorkerSessionWatch((e) => routeWorkerEvent(workflows, e)))
+    // 2c-2a: held trigger events start when their worker is back, and are dropped when their row goes (a detached
+    // worker's sessions are closed for home first). workflowTriggers is set below; the watch's events come later
+    workers?.setSessionWatch(new WorkerSessionWatch((e) => {
+      routeWorkerEvent(workflows, e)
+      if (e.type === 'worker.state') workflowTriggers?.onWorkerState(e.projectId, e.workerId, e.offline)
+      else if (e.type === 'session.closed') workflowTriggers?.pruneHeld(e.projectId)
+    }))
   }
   // Workflows' event triggers (W3a): the schedule, the PR watch and task.start start runs through it
   if (workflows) {
     const engine = workflows
+    // 2c-2a: PR and ticket events for an offline worker's row wait here; the marks sit next to the runs directory
+    // (never inside it: the run store reads every *.json there)
+    const held = new HeldEvents({
+      line: (mark, text) => recordHeldLine(history, mark, text, engine.now()),
+      ...(options.workflowRunsDir ? { marks: heldMarkFile(`${options.workflowRunsDir}-held.json`) } : {})
+    })
+    held.recover()
     workflowTriggers = createTriggerRouter({
       engine,
       workflows: (projectId) => projects.require(projectId).workflows ?? [],
       worktreeFor: lookups.worktreeFor,
+      rowOf: lookups.rowOf,
+      held,
       now: () => engine.now(),
       log: (message) => console.error(message)
     })

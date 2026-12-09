@@ -7,12 +7,13 @@
 // optional ones), and keeps a refused start as the workflow's lastTriggerProblem; the next start clears
 // it. Nothing here retries.
 import type { Project } from '../../../src/shared/model/types'
-import type { PrTriggerEvent, RunSubject, RunTask, RunTicket, RunTriggerFields, Workflow, WorkflowNode } from '../../../src/shared/model/workflows.ts'
+import type { PrTriggerEvent, RunBy, RunSubject, RunTask, RunTicket, RunTriggerFields, Workflow, WorkflowNode } from '../../../src/shared/model/workflows.ts'
 import { MAX_RUN_TICKET_ID, MAX_RUN_TICKET_TITLE, MAX_RUN_TICKET_URL, MAX_TICKET_STATUS } from '../../../src/shared/model/workflows.ts'
 import { MAX_CHECK_NAME, MAX_FAILED_NAMES, type PrEvent } from '../../../src/shared/prWatch.ts'
 import { NODE_DEFS, isObject, prTriggerEvents, ticketScopeOf, ticketSearchFilter, ticketTriggerStatuses } from '../../../src/shared/workflows/registry.ts'
 import { validateWorkflow } from '../../../src/shared/workflows/validate.ts'
 import type { WorkflowEngine } from './engine.ts'
+import type { HeldEvent, HeldEvents } from './heldEvents.ts'
 import { messageOf } from './nodes.ts'
 import { linkedTickets, type TicketEventFact } from './ticketWatch.ts'
 
@@ -29,6 +30,8 @@ export interface TriggerOutcome {
   started: string[]
   /** The workflows that matched but did not start, and why (a ticket event: once per worktree refused) */
   refused: { workflowId: string; text: string }[]
+  /** 2c-2a: the starts held for an offline worker's row (absent when none) */
+  held?: { workflowId: string; worktreeId: string }[]
 }
 
 export interface TriggerRouter {
@@ -37,6 +40,13 @@ export interface TriggerRouter {
   forgetProject(projectId: string): void
   /** Tests: how many (project, workflow, ticket) counts the loop guard keeps */
   loopGuardSize(): number
+  /**
+   * 2c-2a: a worker went offline or came back (the session watch's worker.state). Back: its held events start, each
+   * re-checked (workflow on, row still there and up); either way the project's held events are pruned first
+   */
+  onWorkerState(projectId: string, workerId: string, offline: boolean): void
+  /** 2c-2a: drops held events whose workflow is off or gone, or whose row left the combined view, each with its line */
+  pruneHeld(projectId: string): void
 }
 
 export interface TriggerRouterDeps {
@@ -45,6 +55,10 @@ export interface TriggerRouterDeps {
   workflows(projectId: string): readonly Workflow[]
   /** The worktree that has `branch` checked out in the repository, still on disk */
   worktreeFor(projectId: string, repoId: string, branch: string): { worktreeId: string; repoId: string; branch: string } | null
+  /** 2c-2a: a row of the combined view (viewLookups.rowOf); with `held`, a PR or ticket start on an offline worker's row is held */
+  rowOf?(projectId: string, worktreeId: string): RowOf | undefined
+  /** 2c-2a: where held events wait; absent: no holding (engine.start refuses an offline worker's row) */
+  held?: HeldEvents
   /** The loop guard's clock (W3c); default Date.now */
   now?: () => number
   log?(message: string): void
@@ -271,11 +285,71 @@ export function createTriggerRouter(deps: TriggerRouterDeps): TriggerRouter {
     }
   }
 
+  /** One start (fire's, or a held event's release): returns the run's id; throws the refusal */
+  function startOne(projectId: string, workflowId: string, start: Start, by: RunBy, guard: { key: string; ticketId: string } | undefined): string {
+    if (guard) guardTicket(guard.key, guard.ticketId)
+    const run = deps.engine.start(projectId, workflowId, { subject: start.subject, inputs: {}, by, trigger: start.fields })
+    if (guard) ticketStarts.set(guard.key, [...(ticketStarts.get(guard.key) ?? []), now()])
+    deps.engine.clearTriggerProblem(projectId, workflowId)
+    return run.id
+  }
+
+  /** 2c-2a: why a held event can't start any more; undefined while it still can */
+  function heldGone(e: HeldEvent, list: readonly Workflow[]): string | undefined {
+    const w = list.find((x) => x.id === e.workflowId)
+    if (!w) return 'the workflow was deleted'
+    if (!w.enabled) return 'the workflow is off'
+    if (triggerOf(w)?.kind !== (e.by === 'pr' ? 'trigger.pr' : 'trigger.ticket')) return 'the workflow has another trigger now'
+    const row = deps.rowOf?.(e.projectId, e.worktreeId)
+    if (!row || row.server?.id !== e.workerId) return 'its worktree is gone'
+    return undefined
+  }
+
+  function pruneHeld(projectId: string): void {
+    const held = deps.held
+    if (!held) return
+    const pending = held.list(projectId)
+    if (pending.length === 0) return
+    let list: readonly Workflow[]
+    try {
+      list = deps.workflows(projectId)
+    } catch {
+      held.forgetProject(projectId) // the project is gone, and its history with it
+      return
+    }
+    for (const e of pending) {
+      const why = heldGone(e, list)
+      if (why) held.drop(e, why)
+    }
+  }
+
   return {
     forgetProject(projectId) {
       for (const key of [...ticketStarts.keys()]) if ((JSON.parse(key) as string[])[0] === projectId) ticketStarts.delete(key)
+      deps.held?.forgetProject(projectId)
     },
     loopGuardSize: () => ticketStarts.size,
+    pruneHeld,
+    onWorkerState(projectId, workerId, offline) {
+      const held = deps.held
+      if (!held) return
+      pruneHeld(projectId)
+      if (offline) return
+      for (const e of held.list(projectId)) {
+        if (e.workerId !== workerId) continue
+        // The session watch's word and the view can disagree for a moment: a row still offline waits for the next one
+        if (deps.rowOf?.(projectId, e.worktreeId)?.server?.offline) continue
+        const guard = e.ticketId !== undefined ? { key: JSON.stringify([projectId, e.workflowId, e.ticketId]), ticketId: e.ticketId } : undefined
+        try {
+          startOne(projectId, e.workflowId, { subject: e.subject, fields: e.fields }, e.by, guard)
+          held.release(e)
+        } catch (err) {
+          const text = messageOf(err)
+          deps.engine.noteTriggerProblem(projectId, e.workflowId, text)
+          held.drop(e, text)
+        }
+      }
+    },
     async fire(raw) {
       // W7c: an entered ticket is cut once, so the run, the loop guard's key and its refusal all name the same id
       const event: TriggerEvent = raw.kind === 'ticketEntered' ? { ...raw, ticket: cutRunTicket(raw.ticket) } : raw
@@ -288,6 +362,8 @@ export function createTriggerRouter(deps: TriggerRouterDeps): TriggerRouter {
         log(`[workflows] a ${event.kind} event for project ${event.projectId}: project gone (${messageOf(err)})`)
         return outcome
       }
+      // 2c-2a: held events whose workflow or row has gone are dropped before this event can replace them
+      pruneHeld(event.projectId)
       const matched: { id: string; workflow: Workflow | undefined }[] =
         event.kind === 'pr' || event.kind === 'ticket'
           ? list.filter((w) => w.enabled && listensTo(event, triggerOf(w))).map((w) => ({ id: w.id, workflow: w }))
@@ -321,12 +397,22 @@ export function createTriggerRouter(deps: TriggerRouterDeps): TriggerRouter {
         const ticketId = event.kind === 'ticket' ? event.ticketId : event.kind === 'ticketEntered' ? event.ticket.id : undefined
         const guard = ticketId !== undefined ? { key: JSON.stringify([event.projectId, id, ticketId]), ticketId } : undefined
         for (const start of starts) {
+          // 2c-2a: a PR or ticket start on a worker's row that is offline waits for it (newest wins), checked before the
+          // loop guard: a held start is not counted until it starts
+          if ((event.kind === 'pr' || event.kind === 'ticket') && deps.held && start.subject) {
+            const row = deps.rowOf?.(event.projectId, start.subject.worktreeId)
+            if (row?.server?.offline) {
+              deps.held.hold({
+                projectId: event.projectId, workflowId: id, workflowName: workflow.name, worktreeId: start.subject.worktreeId, repoId: row.repoId, branch: row.branch,
+                workerId: row.server.id, workerName: row.server.name, what: event.kind === 'pr' ? 'PR event' : 'ticket event',
+                subject: start.subject, fields: start.fields, by: event.kind, ...(event.kind === 'ticket' ? { ticketId: event.ticketId } : {})
+              })
+              ;(outcome.held ??= []).push({ workflowId: id, worktreeId: start.subject.worktreeId })
+              continue
+            }
+          }
           try {
-            if (guard) guardTicket(guard.key, guard.ticketId)
-            const run = deps.engine.start(event.projectId, id, { subject: start.subject, inputs: {}, by: event.kind === 'ticketEntered' ? 'ticket' : event.kind, trigger: start.fields })
-            if (guard) ticketStarts.set(guard.key, [...(ticketStarts.get(guard.key) ?? []), now()])
-            deps.engine.clearTriggerProblem(event.projectId, id)
-            outcome.started.push(run.id)
+            outcome.started.push(startOne(event.projectId, id, start, event.kind === 'ticketEntered' ? 'ticket' : event.kind, guard))
           } catch (err) {
             refuse(id, err)
           }
