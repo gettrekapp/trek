@@ -746,15 +746,20 @@ const onWorker = { ...project, repositories: [{ ...project.repositories[0], work
 const workerSubject = { repositoryId: 'r1', worktreeId: 'kw' }
 const workerCtx = (node, env) => ({ ...ctxOf(node, env), project: onWorker, run: { ...ctxOf(node, env).run, subject: workerSubject } })
 
-test('2c-1: Promote, Return fail on a worker worktree, naming it, and do nothing (2c-2b: stacks run there, serverWorkflowWorkerStacks)', async () => {
-  const cases = [
-    ['action.promote', 'Promote', {}],
-    ['action.returnFromPrimary', 'Return from primary', {}]
-  ]
-  for (const [kind, label, config] of cases) {
-    const { env, calls } = fakeEnv()
-    await assert.rejects(NODE_HANDLERS[kind].run(workerCtx({ id: 'x', kind, config }, env)), (err) => err instanceof StepError && err.message === `${label} isn't available on worker servers yet (mac-mini)`, kind)
-    assert.deepEqual(calls, [], `${kind}: nothing ran`)
+test('2c-2b: Promote and Return on an offline or detached worker fail at the step\'s start, naming it, and do nothing', async () => {
+  const held = { repositoryId: 'r1', branch: 'feat/mac', mainWorktreeId: 'kmain', at: 0, server: { id: 'wk1', name: 'mac-mini' } }
+  for (const [state, message] of [['offline', 'mac-mini is offline'], ['gone', 'mac-mini is no longer attached to this project']]) {
+    for (const kind of ['action.promote', 'action.returnFromPrimary']) {
+      const { env, calls } = fakeEnv()
+      env.workerState = () => state
+      env.primaryFree = async () => { calls.push(['primaryFree']); return true }
+      env.promote = async () => { calls.push(['promote']) }
+      env.demote = async () => { calls.push(['demote']) }
+      const ctx = { ...workerCtx({ id: 'x', kind, config: {} }, env), primary: { claim: () => { calls.push(['claim']); return true }, promoting: () => calls.push(['promoting']) } }
+      if (kind === 'action.returnFromPrimary') ctx.run = { ...ctx.run, primary: held }
+      await assert.rejects(NODE_HANDLERS[kind].run(ctx), (err) => err instanceof StepError && err.message === message, `${kind} ${state}`)
+      assert.deepEqual(calls, [], `${kind} ${state}: nothing ran`)
+    }
   }
 })
 

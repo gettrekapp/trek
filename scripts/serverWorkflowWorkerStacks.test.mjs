@@ -41,7 +41,7 @@ const until = async (fn, what) => {
  * Home's saved project: main1 (home's main checkout), wt1, wt2. The view adds the worker's rows: kmain (its main
  * checkout), kw, kw2. Stacks and main checkouts are faked per server: `m.state` by worktree, `m.mainOn` by server
  */
-function setup(workflows, { max = 1 } = {}) {
+function setup(workflows, { max = 1, workerMain = true } = {}) {
   const hub = new TopicHub()
   const project = {
     id: 'p1', name: 'Demo', globalSessions: [], workflows, settings: { maxRunningStacks: max },
@@ -50,7 +50,7 @@ function setup(workflows, { max = 1 } = {}) {
   const projects = new ProjectState({ hub, store: { save() {}, remove() {} }, onSummariesChange() {} }, [project])
   const worker = { offline: false, gone: false }
   const m = { state: {}, calls: [], mainOn: { home: 'main', wk1: 'main' }, demotes: [], usageServers: [] }
-  const workerRows = () => [row('kmain', m.mainOn.wk1, { path: '/mac/app', isMain: true }), row('kw', 'feat/mac'), row('kw2', 'feat/mac2')]
+  const workerRows = () => [...(workerMain ? [row('kmain', m.mainOn.wk1, { path: '/mac/app', isMain: true })] : []), row('kw', 'feat/mac'), row('kw2', 'feat/mac2')]
     .map((w) => ({ ...w, server: MAC, ...(worker.offline ? { serverOffline: true } : {}) }))
   const view = (id) => {
     const p = structuredClone(projects.require(id))
@@ -187,4 +187,97 @@ test('a run already in line for a worker\'s slot keeps waiting while the worker 
   await s.tick(60_000)
   await until(() => s.onAsk(b), 'run2 starts its stack')
   assert.equal(s.m.state.kw2, 'starting')
+})
+
+test("Promote on a worker row goes into that worker's main checkout; home's queue is apart; the run-end return is the worker's", async () => {
+  const s = setup([HOLD_MAIN()])
+  const a = s.start('kw')
+  await until(() => s.onAsk(a), 'run1 promoted, on its ask')
+  assert.equal(s.m.mainOn.wk1, 'feat/mac')
+  const held = s.run(a).primary
+  assert.deepEqual([held.mainWorktreeId, held.branch, held.server], ['kmain', 'feat/mac', MAC])
+  assert.deepEqual(s.run(a).subject, { repositoryId: 'r1', worktreeId: 'kmain' })
+  assert.deepEqual(s.run(a).steps.find((x) => x.nodeId === 'promote').server, MAC)
+  const home = s.start('wt1')
+  await until(() => s.onAsk(home), "home's run promotes at once: home's main checkout is free")
+  assert.equal(s.m.mainOn.home, 'x')
+  assert.equal(s.run(home).primary.server, undefined)
+  const b = s.start('kw2')
+  await until(() => s.inLine(b, 'primary'), "run3 waits for the worker's main checkout")
+  assert.equal(s.run(b).wait.server, 'wk1')
+  s.answer(a)
+  const ended = await s.engine.settled('p1', a)
+  assert.deepEqual(s.m.demotes[0], { branch: 'feat/mac', server: 'wk1', started: [] })
+  assert.deepEqual(ended.notes, ['Returned feat/mac from the main checkout to /feat/mac-back'])
+  await until(() => s.onAsk(b), "run3 woken: the worker's main checkout is free again")
+  assert.equal(s.m.mainOn.wk1, 'feat/mac2')
+})
+
+test('Return from primary on a worker demotes there, carrying the sessions the run started on the worker', async () => {
+  const w = workflow([node('t', 'trigger.manual'), node('promote', 'action.promote'), node('back', 'action.returnFromPrimary'), node('end', 'logic.end')])
+  const s = setup([w])
+  const id = s.start('kw')
+  const run = await s.engine.settled('p1', id)
+  assert.equal(run.status, 'succeeded', run.error)
+  assert.deepEqual(s.m.demotes, [{ branch: 'feat/mac', server: 'wk1', started: [] }])
+  assert.deepEqual(run.steps.find((x) => x.nodeId === 'back').server, MAC)
+  assert.deepEqual(run.subject, { repositoryId: 'r1', worktreeId: 'feat/mac-back' })
+  assert.equal(run.primary, undefined)
+})
+
+test("a worker run's Return passes the sessions the run started there (workerSessions keys)", async () => {
+  const w = workflow([node('t', 'trigger.manual'), node('promote', 'action.promote'), ask(), node('back', 'action.returnFromPrimary'), node('end', 'logic.end')])
+  const s = setup([w])
+  const id = s.start('kw')
+  await until(() => s.onAsk(id), 'promoted, on its ask')
+  const run = s.run(id)
+  run.workerSessions = { s1: { workerId: 'wk1' }, s2: { workerId: 'wk1' } }
+  s.runs.save(run)
+  s.answer(id)
+  const ended = await s.engine.settled('p1', id)
+  assert.equal(ended.status, 'succeeded', ended.error)
+  assert.deepEqual(s.m.demotes, [{ branch: 'feat/mac', server: 'wk1', started: ['s1', 's2'] }])
+})
+
+test('Promote and Return fail at once on a worker that is offline when the step starts', async () => {
+  // A run starts only while its worker is online: the worker goes offline while the run waits on its ask
+  const s = setup([workflow([node('t', 'trigger.manual'), ask(), node('promote', 'action.promote'), node('end', 'logic.end')])])
+  const id = s.start('kw')
+  await until(() => s.onAsk(id), 'on its ask')
+  s.worker.offline = true
+  s.answer(id)
+  const off = await s.engine.settled('p1', id)
+  assert.deepEqual([off.status, off.error], ['failed', 'promote: mac-mini is offline'])
+  assert.equal(s.m.mainOn.wk1, 'main')
+
+  const r = setup([workflow([node('t', 'trigger.manual'), node('promote', 'action.promote'), ask(), node('back', 'action.returnFromPrimary'), node('end', 'logic.end')])])
+  const id2 = r.start('kw')
+  await until(() => r.onAsk(id2), 'promoted, on its ask')
+  r.worker.offline = true
+  r.answer(id2)
+  const off2 = await r.engine.settled('p1', id2)
+  assert.deepEqual([off2.status, off2.error], ['failed', 'back: mac-mini is offline'])
+})
+
+test("a Promote already in line for a worker's main checkout keeps waiting while the worker is offline", async () => {
+  const s = setup([HOLD_MAIN()])
+  const a = s.start('kw')
+  await until(() => s.onAsk(a), 'run1 promoted')
+  const b = s.start('kw2')
+  await until(() => s.inLine(b, 'primary'), 'run2 in line')
+  s.worker.offline = true
+  await s.tick(60_000)
+  assert.ok(s.inLine(b, 'primary'), 'still in line')
+  s.worker.offline = false
+  s.m.mainOn.wk1 = 'main' // run1's branch was returned by hand
+  await s.tick(60_000)
+  await until(() => s.onAsk(b), 'run2 promotes')
+  assert.equal(s.m.mainOn.wk1, 'feat/mac2')
+})
+
+test("Promote on a worker row looks for that worker's main checkout, never home's", async () => {
+  const s = setup([HOLD_MAIN()], { workerMain: false })
+  const run = await s.engine.settled('p1', s.start('kw'))
+  assert.deepEqual([run.status, run.error], ['failed', "promote: mac-mini's main checkout is missing"])
+  assert.equal(s.m.mainOn.home, 'main', "home's main checkout untouched")
 })

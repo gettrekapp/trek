@@ -118,7 +118,7 @@ export class WorkflowEngine {
   /** runId → its last ticket and PR reads (W5): reused for READ_CACHE_MS, dropped when the run ends */
   private readonly readCache = new Map<string, ReadCache>()
   /**
-   * W6b: a queue's key (`projectId\nrepositoryId`, a main checkout's; stack slots: `projectId\n#stacks\n<server>`, a
+   * W6b: a queue's key (`projectId\nrepositoryId\n<server>`, a server's main checkout, 2c-2b; stack slots: `projectId\n#stacks\n<server>`, a
    * server's dev stack slots in the project, 2c-2b) → the run taking a turn at it now (claimed it in this step; released when the step ends, or, a
    * Start stack's, once its stack.up returns)
    */
@@ -773,7 +773,7 @@ export class WorkflowEngine {
       ...(signal
         ? {
             signal,
-            primary: { claim: (repositoryId: string, queuedAt: number) => this.claim(run, primaryKey(run.projectId, repositoryId), queuedAt), promoting: (provisional: RunPrimary) => this.promoting(run, provisional) },
+            primary: { claim: (repositoryId: string, queuedAt: number, server?: string) => this.claim(run, primaryKey(run.projectId, repositoryId, server), queuedAt), promoting: (provisional: RunPrimary) => this.promoting(run, provisional) },
             stacks: this.stackSlotsFor(run),
             subruns: { start: (workflowId: string, inputs: Record<string, unknown>) => this.startChild(run, node, workflowId, inputs) }
           }
@@ -885,7 +885,7 @@ export class WorkflowEngine {
       return this.end(run, failed ? 'failed' : 'succeeded', failed ? `${node.id}: ended as failed` : undefined)
     }
     this.save(run)
-    if (held && !run.primary) void this.checkKey(primaryKey(run.projectId, held.repositoryId))
+    if (held && !run.primary) void this.checkKey(primaryKey(run.projectId, held.repositoryId, held.server?.id))
   }
 
   private failStep(run: WorkflowRun, node: WorkflowNode, step: StepRecord, err: unknown): void {
@@ -913,7 +913,8 @@ export class WorkflowEngine {
     delete run.primary
     let at: { id: string; path: string } | undefined
     try {
-      const repo = this.deps.projects.require(run.projectId).repositories.find((r) => r.id === held.repositoryId)
+      // 2c-2b: the combined view: the branch may be on a worker's row
+      const repo = this.view(run.projectId).repositories.find((r) => r.id === held.repositoryId)
       at = repo?.worktrees.find((w) => !w.isMain && !w.missing && w.branch === held.branch)
     } catch {
       // The project is gone: no worktree to follow
@@ -1126,7 +1127,9 @@ export class WorkflowEngine {
       // time limit fires at once
       if (node?.kind === 'action.promote' && step.promotingAt === undefined && run.subject) {
         const queuedAt = step.startedAt
-        run.wait = { kind: 'primary', repositoryId: run.subject.repositoryId, queuedAt, timeoutAt: queuedAt + minutes(node.config.timeoutMinutes, 60) * 60_000 }
+        // 2c-2b: a worker's row waits in that worker's own line
+        const server = subjectWorktree(this.view(run.projectId), run.subject)?.worktree.server?.id
+        run.wait = { kind: 'primary', repositoryId: run.subject.repositoryId, queuedAt, timeoutAt: queuedAt + minutes(node.config.timeoutMinutes, 60) * 60_000, ...(server ? { server } : {}) }
         step.status = 'waiting'
         run.status = 'waiting'
         this.save(run)
@@ -1302,7 +1305,7 @@ export class WorkflowEngine {
     this.stopStacks(run)
     if (run.primary) this.autoReturn(run)
     else {
-      if (held) void this.checkKey(primaryKey(run.projectId, held.repositoryId))
+      if (held) void this.checkKey(primaryKey(run.projectId, held.repositoryId, held.server?.id))
       // end() left the next queued run of the workflow to this (the step could still have changed the hold or the
       // stacks); not while its stacks stop (stopStacks starts it then), and its waiting parents
       this.startQueuedAfter(run)
@@ -1319,7 +1322,8 @@ export class WorkflowEngine {
     const held = ended.primary
     if (!held || this.stopped || this.returning.has(ended.id)) return
     const work = (async () => {
-      const outcome = await giveBack(this.deps.env, { id: ended.id, projectId: ended.projectId }, held, runReason(ended))
+      const mine = { id: ended.id, projectId: ended.projectId, ...(ended.workerSessions ? { workerSessions: ended.workerSessions } : {}) }
+      const outcome = await giveBack(this.deps.env, mine, held, runReason(ended))
       const run = this.deps.runs.get(ended.projectId, ended.id)
       if (!run) return
       if (outcome.kind === 'returned') {
@@ -1348,7 +1352,7 @@ export class WorkflowEngine {
         .catch((err) => this.log(`[workflows] run ${ended.id}: could not give its main checkout back: ${messageOf(err)}`))
         .finally(() => {
           this.returning.delete(ended.id)
-          void this.checkKey(primaryKey(ended.projectId, held.repositoryId))
+          void this.checkKey(primaryKey(ended.projectId, held.repositoryId, held.server?.id))
           this.notify(ended)
           // The next queued run of its workflow (end() left it to this), once its stacks are stopped too
           this.startQueuedAfter(ended)
@@ -1442,7 +1446,7 @@ export class WorkflowEngine {
     let free = false
     if (wait.kind === 'stackSlot' || env.primaryFree) {
       try {
-        if (wait.kind === 'primary') free = env.primaryFree ? await env.primaryFree(first.projectId, wait.repositoryId) : false
+        if (wait.kind === 'primary') free = env.primaryFree ? await env.primaryFree(first.projectId, wait.repositoryId, wait.server) : false
         else {
           // 2c-2b: the worker's own stacks, against home's limit
           const usage = (await env.call(first.projectId, 'stack.usage', wait.server ? { server: wait.server } : {}, 'workflow dev stack slots')) as StackUsage
@@ -1455,7 +1459,7 @@ export class WorkflowEngine {
         if (!this.freeFailed.has(key)) {
           this.log(
             wait.kind === 'primary'
-              ? `[workflows] couldn't tell whether the main checkout ${key.replace('\n', '/')} is free: ${messageOf(err)}`
+              ? `[workflows] couldn't tell whether the main checkout ${key.split('\n').slice(0, 2).join('/')}${wait.server ? ` on ${wait.server}` : ''} is free: ${messageOf(err)}`
               : `[workflows] couldn't count project ${first.projectId}'s dev stacks: ${messageOf(err)}`
           )
         }
@@ -1745,9 +1749,9 @@ function keyOf(r: WorkflowRun): string | null {
   return r.concurrencyKey === undefined ? (r.subject?.worktreeId ?? null) : r.concurrencyKey
 }
 
-/** W6b: a main checkout's queue key */
-function primaryKey(projectId: string, repositoryId: string): string {
-  return `${projectId}\n${repositoryId}`
+/** W6b: a main checkout's queue key; 2c-2b: per server (a worker's own main checkout has its own line) */
+function primaryKey(projectId: string, repositoryId: string, server?: string): string {
+  return `${projectId}\n${repositoryId}\n${server ?? 'home'}`
 }
 
 /** Stack slots: a server's stack slot queue key in the project (`#` keeps it apart from any repository id); 2c-2b: per server */
@@ -1762,7 +1766,7 @@ type QueueWait = Extract<WaitCondition, { kind: 'primary' | 'stackSlot' }>
 const isQueueWait = (w: WaitCondition | undefined): w is QueueWait => w?.kind === 'primary' || w?.kind === 'stackSlot'
 
 /** The key of the queue a wait is in */
-const waitKey = (projectId: string, w: QueueWait): string => (w.kind === 'primary' ? primaryKey(projectId, w.repositoryId) : stackKey(projectId, w.server))
+const waitKey = (projectId: string, w: QueueWait): string => (w.kind === 'primary' ? primaryKey(projectId, w.repositoryId, w.server) : stackKey(projectId, w.server))
 
 /** The key of the queue a run waits in, if it waits in one */
 const queueKeyOf = (r: WorkflowRun): string | undefined => (r.status === 'waiting' && isQueueWait(r.wait) ? waitKey(r.projectId, r.wait) : undefined)

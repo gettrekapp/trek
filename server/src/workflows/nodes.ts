@@ -9,7 +9,7 @@ import type { TicketAssigneeTarget } from '../../../src/shared/plugins/server.ts
 import { evalExpr } from '../../../src/shared/workflows/expr.ts'
 import { renderShellCommand, renderTemplate } from '../../../src/shared/workflows/template.ts'
 import { subjectWorktree } from './values.ts'
-import { workerRefusal } from '../../../src/shared/workflows/workerSteps.ts'
+import { mainCheckoutOf } from '../../../src/shared/workerRows.ts'
 import { resolveDecideProvider, type DecideAvailability } from '../../../src/shared/workflows/validate.ts'
 import { createWorktreeSource, decideKeys, idList, isObject, requestOptions, startAgentsRows, workFindingsSeverities } from '../../../src/shared/workflows/registry.ts'
 import { FINDING_STEPS, findingValues, findingsNote, findingsToWork } from '../../../src/shared/workflows/findings.ts'
@@ -247,9 +247,9 @@ export interface PrimaryQueue {
    * Takes this run's turn at the repository's main checkout. True when no other run is taking it now and no run
    * waiting for it is ahead (an older `queuedAt`, then a lower run id); `queuedAt` is this run's place (now, on a
    * first try). A turn lasts until the step ends (the engine releases it then), so the run must promote, or wait,
-   * within this step.
+   * within this step. 2c-2b: `server`, the worker whose main checkout it is (absent: home's); each server has its own line
    */
-  claim(repositoryId: string, queuedAt: number): boolean
+  claim(repositoryId: string, queuedAt: number, server?: string): boolean
   /**
    * The promote begins now: called after the step's last abort check and right before env.promote. The step records
    * `promotingAt` (stored), so a restart from here interrupts it, and a cancel from here keeps the turn until it returns.
@@ -941,17 +941,11 @@ const requestDecision: NodeHandler = {
  * Promote (W6b, PROTOCOL.md "Promote and Return from primary"): when this run's turn comes (its claim) and the main
  * checkout is free (on its default branch, clean), the run's branch is promoted there in-process; otherwise the step
  * waits (`primary`), and the engine runs it again, with `ctx.woken`, when it is first in line and the checkout is free.
- * Afterwards the run's subject is the main checkout and the run holds it (`primary`).
+ * Afterwards the run's subject is the main checkout and the run holds it (`primary`). 2c-2b: a worker's row promotes
+ * into that worker's own main checkout, in that checkout's own line (`server` on the wait, the hold and the step)
  */
-/** 2c-1: a step that can't run on a worker yet (2c-2) fails before it does anything, naming the worker */
-function refuseOnWorker(ctx: NodeRunContext): void {
-  const server = subjectWorktree(ctx.project, ctx.run.subject)?.worktree.server
-  if (server) throw new StepError(workerRefusal(ctx.node.kind, server.name))
-}
-
 const promoteStep: NodeHandler = {
   run: async (ctx) => {
-    refuseOnWorker(ctx)
     const found = subjectWorktree(ctx.project, ctx.run.subject)
     if (!found) throw new StepError("this run's worktree is gone")
     if (found.worktree.isMain) throw new StepError("this run's worktree is already the main checkout")
@@ -960,21 +954,26 @@ const promoteStep: NodeHandler = {
     if (!ctx.env.primaryFree || !ctx.env.promote || !ctx.primary) throw new StepError("this server can't promote from a workflow")
     // A run holds one main checkout at a time (a second hold would lose the first: never given back)
     if (ctx.run.primary) throw new StepError('this run already has a main checkout; return it first')
-    const main = found.repo.worktrees.find((w) => w.isMain)
-    if (!main) throw new StepError("the repository's main checkout is missing")
+    const server = found.worktree.server ? { id: found.worktree.server.id, name: found.worktree.server.name } : undefined
+    // 2c-2b: a worker known to be down fails at the step's start; a step woken from its queue was in line and keeps its place
+    const problem = ctx.woken ? undefined : workerProblem(ctx.env, ctx.project.id, server)
+    if (problem) throw new StepError(problem)
+    const main = mainCheckoutOf(found.repo.worktrees, server?.id)
+    if (!main) throw new StepError(server ? `${server.name}'s main checkout is missing` : "the repository's main checkout is missing")
     const repositoryId = found.repo.id
+    const at = server ? { server } : {}
     // Its place in line is the step's own start, so recovery can rebuild the wait from the step record
     const step = ctx.run.steps?.at(-1)
     const queuedAt = ctx.woken?.queuedAt ?? (step?.nodeId === ctx.node.id ? step.startedAt : undefined) ?? ctx.env.now()
     const timeoutAt = ctx.woken?.timeoutAt ?? queuedAt + minutes(ctx.node.config.timeoutMinutes, 60) * 60_000
-    const wait: NodeResult = { wait: { kind: 'primary', repositoryId, queuedAt, timeoutAt }, inputs: { branch } }
-    if (!ctx.primary.claim(repositoryId, queuedAt)) return wait
+    const wait: NodeResult = { wait: { kind: 'primary', repositoryId, queuedAt, timeoutAt, ...(server ? { server: server.id } : {}) }, inputs: { branch }, ...at }
+    if (!ctx.primary.claim(repositoryId, queuedAt, server?.id)) return wait
     // A look that fails is "not free": the step waits (the queue's own looks log the failure)
-    const free = await ctx.env.primaryFree(ctx.project.id, repositoryId).catch(() => false)
+    const free = await ctx.env.primaryFree(ctx.project.id, repositoryId, server?.id).catch(() => false)
     if (!free) return wait
     // Cancelled while it looked: nothing was promoted. Nothing may come between this check and the promote's start
     ctx.signal?.throwIfAborted()
-    ctx.primary.promoting({ repositoryId, branch, mainWorktreeId: main.id, at: ctx.env.now(), promoting: true })
+    ctx.primary.promoting({ repositoryId, branch, mainWorktreeId: main.id, at: ctx.env.now(), promoting: true, ...at })
     const r = await ctx.env.promote(ctx.project.id, found.worktree.id, reasonOf(ctx), ctx.signal)
     const ignored = r.ignoredCount === 1 ? 'deleted 1 ignored file or folder with the worktree' : `deleted ${r.ignoredCount} ignored files and folders with the worktree`
     return {
@@ -982,7 +981,8 @@ const promoteStep: NodeHandler = {
       inputs: { branch },
       outputs: { branch: r.branch, notes: r.ignoredCount > 0 ? [...r.notes, ignored] : r.notes },
       subject: { repositoryId, worktreeId: r.mainWorktreeId },
-      primary: { repositoryId, branch: r.branch, mainWorktreeId: r.mainWorktreeId, at: ctx.env.now(), moved: r.moved }
+      primary: { repositoryId, branch: r.branch, mainWorktreeId: r.mainWorktreeId, at: ctx.env.now(), moved: r.moved, ...at },
+      ...at
     }
   },
   // The engine wakes a waiting Promote by running it again (above); only its time limit resumes it
@@ -1006,12 +1006,15 @@ export type GiveBack =
 
 /**
  * W6b: demotes the run's branch out of the main checkout it holds (Return, and the engine's automatic return); only the
- * run's own sessions follow it (those its Promote moved, and those it started). Never rejects.
+ * run's own sessions follow it (those its Promote moved, and those it started). Never rejects. 2c-2b: a worker's main
+ * checkout (held.server) is demoted on that worker; the sessions the run started there (run.workerSessions) follow too
  */
-export async function giveBack(env: WorkflowEnv, run: { id: string; projectId: string }, held: RunPrimary, reason: string, signal?: AbortSignal): Promise<GiveBack> {
+export async function giveBack(env: WorkflowEnv, run: { id: string; projectId: string; workerSessions?: Record<string, unknown> }, held: RunPrimary, reason: string, signal?: AbortSignal): Promise<GiveBack> {
   if (!env.demote) return { kind: 'failed', message: "this server can't return from a workflow" }
   try {
-    return { kind: 'returned', ...(await env.demote(run.projectId, held.repositoryId, held.branch, reason, signal, { runId: run.id, moved: held.moved ?? [] })) }
+    const started = held.server ? Object.keys(run.workerSessions ?? {}) : undefined
+    const mine = { runId: run.id, moved: held.moved ?? [], ...(started ? { started } : {}) }
+    return { kind: 'returned', ...(await env.demote(run.projectId, held.repositoryId, held.branch, reason, signal, mine, held.server)) }
   } catch (err) {
     if ((err as { details?: { reason?: unknown } } | null)?.details?.reason === 'primaryMoved') return { kind: 'moved' }
     // Anything else, an AbortError included (the env checks the signal only before the demote starts, so an abort
@@ -1035,21 +1038,26 @@ export function nothingToReturn(branch: string, at: { path: string } | undefined
  */
 const returnFromPrimary: NodeHandler = {
   run: async (ctx) => {
-    refuseOnWorker(ctx)
     const held = ctx.run.primary
     if (!held) throw new StepError("this run doesn't have the main checkout")
+    // 2c-2b: the main checkout it holds is a worker's: that worker must be there to give it back
+    const problem = workerProblem(ctx.env, ctx.project.id, held.server)
+    if (problem) throw new StepError(problem)
+    const at = held.server ? { server: held.server } : {}
     ctx.signal?.throwIfAborted()
-    const r = await giveBack(ctx.env, { id: ctx.run.id, projectId: ctx.project.id }, held, reasonOf(ctx), ctx.signal)
+    const run = { id: ctx.run.id, projectId: ctx.project.id, ...(ctx.run.workerSessions ? { workerSessions: ctx.run.workerSessions } : {}) }
+    const r = await giveBack(ctx.env, run, held, reasonOf(ctx), ctx.signal)
     // The main checkout already left the branch (the user returned it from a window, say): what Return is for is done,
     // so the step succeeds; the engine drops the hold and the run follows its branch
-    if (r.kind === 'moved') return { port: 'next', inputs: { branch: held.branch }, holdGone: true }
+    if (r.kind === 'moved') return { port: 'next', inputs: { branch: held.branch }, holdGone: true, ...at }
     if (r.kind === 'failed') throw new StepError(r.message)
     return {
       port: 'next',
       inputs: { branch: held.branch },
       outputs: { worktreeId: r.worktreeId, notes: r.notes },
       subject: { repositoryId: held.repositoryId, worktreeId: r.worktreeId },
-      primary: null
+      primary: null,
+      ...at
     }
   }
 }
