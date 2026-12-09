@@ -90,6 +90,23 @@ test("demoteFromPrimary's carry: only the sessions it picks follow the branch; t
   assert.deepEqual(rows.find((w) => w.id === d.result.worktreeId).sessions.map((x) => x.id).sort(), [CLAUDE_ID, 'wf-mine'].sort())
 })
 
+test("demoteFromPrimary's carry only narrows: a carried session started on the default branch stays in the main checkout", async (t) => {
+  const s = await setup(t)
+  const p = await promoteToPrimary(s.ctx, { projectId: s.projectId, worktreeId: s.worktreeId }, { teardown: 'default', strict: true })
+  assert.deepEqual(p.result.moved, [CLAUDE_ID])
+  s.projects.apply(s.projectId, (d) => {
+    d.repositories[0].worktrees.find((w) => w.isMain).sessions.push(
+      { id: 'on-main', title: 'On main', llm: { provider: 'claude' }, queue: [], status: 'idle', branch: 'main', context: { kind: 'workflow', workflowId: 'w1', runId: 'run1', nodeId: 'n1' } }
+    )
+  })
+  // A carry that picks every session, the default branch's too
+  const d = await demoteFromPrimary(s.ctx, { projectId: s.projectId, repoId: s.repoId }, { expectBranch: 'feat', carry: () => true })
+  assert.deepEqual(d.result.moved, [CLAUDE_ID])
+  const rows = s.repo().worktrees
+  assert.deepEqual(rows.find((w) => w.isMain).sessions.map((x) => x.id), [MAIN_ID, 'on-main'])
+  assert.deepEqual(rows.find((w) => w.id === d.result.worktreeId).sessions.map((x) => x.id), [CLAUDE_ID])
+})
+
 test('demoteFromPrimary without carry: every session of the branch that can follow does (as worktree.demote); the main checkout\'s own stays', async (t) => {
   const s = await setup(t)
   await promoteToPrimary(s.ctx, { projectId: s.projectId, worktreeId: s.worktreeId }, { teardown: 'default', strict: true })

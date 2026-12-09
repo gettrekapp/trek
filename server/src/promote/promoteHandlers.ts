@@ -757,10 +757,13 @@ async function demote(ctx: V2Context, c: DemoteChecked, unblock: () => void, car
   const { project, repo, main, branch, defaultBranch, target } = c
   // Read after the paths were blocked: no session can start in the main checkout now.
   const before = locate(ctx.projects.require(project.id), main.id).worktree
-  // `carry` (a workflow's return): only the sessions it picks follow; the others stay, as those that can't follow do
-  // Without it: the sessions that belong to the branch (started on it, or brought in with it); those started on the
-  // default branch stay.
-  const { moving } = splitSessions(before.sessions.filter(carry ?? ((s) => belongsTo(s, branch))), 'it stays in the main checkout', ctx.sessions.agentRegistry)
+  // The sessions that belong to the branch (started on it, or brought in with it) follow; those started on the
+  // default branch stay. `carry` (a workflow's return) only narrows that: of those, only the ones it picks follow.
+  const { moving } = splitSessions(
+    before.sessions.filter((s) => belongsTo(s, branch) && (carry ? carry(s) : true)),
+    'it stays in the main checkout',
+    ctx.sessions.agentRegistry
+  )
   const movingIds = moving.map((s) => s.id)
   const wasLoaded = before.loaded
   const undo: (() => Promise<unknown>)[] = []
