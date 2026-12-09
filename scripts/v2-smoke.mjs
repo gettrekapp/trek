@@ -1098,7 +1098,7 @@ try {
     // (the iOS Simulator before Colima environments). TypeSafe (Workflows) is available everywhere, before Campsite.
     [['Plugins'], [
       'Claude Code', 'Codex', 'Gemini', 'Grok', 'Voice summaries', 'Linear', 'Azure DevOps', 'GitHub',
-      ...(SERVER_HAS_SIM ? ['iOS Simulator'] : []), ...(SERVER_HAS_ENVS ? ['Colima environments'] : []), 'TypeSafe', 'Campsite',
+      ...(SERVER_HAS_SIM ? ['iOS Simulator'] : []), ...(SERVER_HAS_ENVS ? ['Colima environments'] : []), 'TypeSafe', 'Campsite', 'Learn',
       ...(SERVER_HAS_SIM ? [] : ['iOS Simulator']), ...(SERVER_HAS_ENVS ? [] : ['Colima environments'])
     ], ['Claude Code']],
     // "Saved tokens" is there only when tokens are stored unencrypted (a Linux runner without a keyring).

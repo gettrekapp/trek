@@ -17,6 +17,14 @@
 //     a write echoes back on the prefixed id; a second client attaching gets its own replay, the
 //     first none;
 //   - worktree.changes and review.add through home; stack.status is refused with reason worker;
+//   - 2a, the worker's agents use home's MCP: on the worker's loopback MCP (endpoint and token from
+//     the Claude config file the worker writes for its hidden project, <data>/mcp/<id>.json; home's
+//     the same way), initialize has home's instructions, tools/list is home's by names,
+//     list_worktrees lists home's rows, get_current_session finds the worker session with server.name,
+//     start_stack is not offered, a home session's terminalId is FORBIDDEN for get_current_session (the
+//     caller) but read_terminal on it (its target) works; the hidden project is saved with
+//     workerOf.bridged; home stopped: "home server is not connected" within 5 s; home restarted on its
+//     port and data: the call works within 30 s;
 //   - the worker stopped: the row turns serverOffline, its session has no ptyId, workerStatus
 //     offline, worktree.dirty NOT_CONNECTED; restarted: connected again, the row back;
 //   - session.close and worktree.remove through home; project.detachWorker clears workers.
@@ -25,7 +33,7 @@
 import './smokeGh.mjs'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -220,6 +228,38 @@ const ptyText = (events, ptyId, { replay, from = 0 } = {}) =>
     .map((e) => e.payload.data)
     .join('')
 
+/**
+ * A project's loopback MCP endpoint and token, from the Claude config file its server writes for its
+ * agents (`<data>/mcp/<projectId>.json`, server/src/mcp/access.ts). `projectId` undefined: the one
+ * project with a Claude file there (the worker's hidden project). Read fresh: a server start makes new ones.
+ */
+function mcpAccess(s, projectId) {
+  const dir = join(s.data, 'mcp')
+  const names = existsSync(dir) ? readdirSync(dir).filter((n) => n.endsWith('.json') && !/\.(codex|gemini)\.json$/.test(n)) : []
+  const name = projectId === undefined ? (names.length === 1 ? names[0] : undefined) : names.find((n) => n === `${projectId}.json`)
+  if (!name) return null
+  const server = JSON.parse(readFileSync(join(dir, name), 'utf8')).mcpServers['trek-dev']
+  return { projectId: name.slice(0, -'.json'.length), url: server.url, authorization: server.headers.Authorization }
+}
+let rpcId = 0
+/** One JSON-RPC request to an MCP endpoint; its result, or `{rpcError}`. */
+async function mcp(access, method, params = {}) {
+  const res = await fetch(access.url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: access.authorization },
+    body: JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method, params }),
+    signal: AbortSignal.timeout(10_000)
+  })
+  const body = await res.json()
+  return body.error ? { rpcError: body.error } : body.result
+}
+/** tools/call: `{isError, text}` (a failed request: isError with its message). */
+const callTool = (access, name, args = {}) =>
+  mcp(access, 'tools/call', { name, arguments: args }).then(
+    (r) => (r.rpcError ? { isError: true, text: String(r.rpcError.message) } : { isError: r.isError === true, text: r.content.map((c) => c.text ?? '').join('') }),
+    (err) => ({ isError: true, text: `request failed: ${err.message}` })
+  )
+
 try {
   // ---- 1-2. Two servers; a project on home's clone -----------------------------
   await startDaemon(H)
@@ -306,6 +346,62 @@ try {
 
   // ---- 10. A method not routed ------------------------------------------------
   check('stack.status on a worker row is BAD_REQUEST, reason worker', await outcome(home.sdk.request('stack.status', wtRef)), { code: 'BAD_REQUEST', reason: 'worker' })
+
+  // ---- 10b. The worker's agents use home's MCP (2a) ----------------------------------
+  // Endpoints and tokens from the Claude config files each server writes in its own data dir.
+  const homeMcp = mcpAccess(H, projectId)
+  const workerMcp = mcpAccess(W)
+  check("both servers wrote a Claude MCP file (the worker's for its one hidden project)", [homeMcp !== null, workerMcp !== null && workerMcp.projectId !== projectId], [true, true])
+  const homeInit = await mcp(homeMcp, 'initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'workers-smoke', version: '1' } })
+  const workerInit = await mcp(workerMcp, 'initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'workers-smoke', version: '1' } })
+  check("the worker's initialize answers home's instructions", [workerInit.instructions === homeInit.instructions, String(workerInit.instructions).includes('every tool acts on this project only')], [true, true])
+  const toolNames = (r) => (r.tools ?? []).map((t) => t.name)
+  const homeTools = toolNames(await mcp(homeMcp, 'tools/list'))
+  const workerTools = toolNames(await mcp(workerMcp, 'tools/list'))
+  // Machine-local tools (sim_*, the stack tools) act on home's machine: home leaves them out of the worker's list.
+  const machineLocal = (n) => n.startsWith('sim_') || ['get_stack', 'start_stack', 'stop_stack', 'read_stack_log'].includes(n)
+  check("the worker's tools/list has list_tasks and create_worktree, and is home's by names less the machine-local ones", [workerTools.includes('list_tasks'), workerTools.includes('create_worktree'), JSON.stringify(workerTools) === JSON.stringify(homeTools.filter((n) => !machineLocal(n)))], [true, true, true])
+  const listed = await callTool(workerMcp, 'list_worktrees')
+  const worktreePaths = (r) => (r.isError ? [] : JSON.parse(r.text).map((w) => w.path))
+  const listedPaths = worktreePaths(listed)
+  const homeListedPaths = worktreePaths(await callTool(homeMcp, 'list_worktrees'))
+  // 2a: home's own rows (its main checkout); worker rows join list_worktrees in 2b.
+  check("list_worktrees on the worker lists home's worktrees (home's main checkout), as home's own MCP does, not the hidden project's", [listed.isError, listedPaths.includes(H.repo), listedPaths.includes(W.repo), JSON.stringify(listedPaths) === JSON.stringify(homeListedPaths)], [false, true, false, true])
+  const current = await callTool(workerMcp, 'get_current_session', { terminalId: started.sessionId })
+  const currentJson = current.isError ? {} : JSON.parse(current.text)
+  check('get_current_session on the worker session: that session, server named the worker', [current.isError, currentJson.terminalId, currentJson.server?.id, currentJson.server?.name], [false, started.sessionId, workerId, W.label])
+  check("start_stack is home's but not offered to the worker's agents", [homeTools.includes('start_stack'), workerTools.includes('start_stack')], [true, false])
+  const forbidden = await callTool(workerMcp, 'get_current_session', { terminalId: mainSession.sessionId })
+  check("get_current_session with a home session's id from the worker is FORBIDDEN", [forbidden.isError, forbidden.text.includes("one of the home server's own sessions")], [true, true])
+  // A tool whose terminalId is its target acts on home's sessions as home's own agents do.
+  const readHome = await until(async () => {
+    const r = await callTool(workerMcp, 'read_terminal', { terminalId: mainSession.sessionId })
+    return [r.isError, !r.isError && JSON.parse(r.text).output.includes(BANNER)]
+  }, [false, true], 5000)
+  check("read_terminal on home's session from the worker reads it (its banner)", readHome, [false, true])
+  const workerSaved = () => {
+    const file = join(W.data, 'projects', `${workerMcp.projectId}.json`)
+    return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).project.workerOf?.bridged === true : false
+  }
+  check("the worker's hidden project is saved with workerOf.bridged (a restart waits for home's tools)", await until(workerSaved, true, 5000), true)
+
+  // Home goes away: the worker's bridge answers at once; home back: the link rebinds within 30 s.
+  await stopDaemon(H)
+  const listTasks = async () => {
+    const access = mcpAccess(W)
+    return access ? callTool(access, 'list_tasks') : { isError: true, text: 'no MCP file' }
+  }
+  const homeDown = await until(async () => {
+    const r = await listTasks()
+    return r.isError && r.text.includes('home server is not connected')
+  }, true, 5000)
+  check('home stopped: list_tasks on the worker answers "home server is not connected" within 5 s', homeDown, true)
+  await startDaemon(H)
+  check('home restarted: list_tasks on the worker works again within 30 s', await until(async () => (await listTasks()).isError, false, 30_000), false)
+  home.sdk.reconnect()
+  second.sdk.reconnect()
+  check('home restarted: workerStatus connected again', await until(() => statusOf()?.state, 'connected', 20_000), 'connected')
+  check("home restarted: the worker's row and session are back", await until(() => [rowOf()?.serverOffline ?? false, sessionOf()?.ptyId], [false, started.ptyId], 10_000), [false, started.ptyId])
 
   // ---- 11. The worker goes away and comes back ----------------------------------
   await stopDaemon(W)

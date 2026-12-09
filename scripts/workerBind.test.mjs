@@ -13,10 +13,12 @@ import { saveConfig } from '../server/src/config.ts'
 import { ConfigStore } from '../server/src/configStore.ts'
 import { GitPoller } from '../server/src/git/poller.ts'
 import { ProjectState } from '../server/src/projects/state.ts'
+import { ProjectStore } from '../server/src/projects/store.ts'
 import { TopicHub } from '../server/src/topicHub.ts'
 import { dispatchV2 } from '../server/src/v2.ts'
 import { attentionEntries } from '../server/src/sessions/status.ts'
 import { workerTokenName } from '../server/src/workers/bind.ts'
+import { ToolBridges } from '../server/src/workers/toolBridge.ts'
 import { removeDir } from './testPlatform.mjs'
 import { SessionManager } from '../server/src/sessions/manager.ts'
 import { builtinAgents } from './agentsHarness.mjs'
@@ -291,4 +293,165 @@ test('server.mintWorkerToken logs who minted it, never the token', async (t) => 
   const lines = log.mock.calls.map((c) => c.arguments.join(' '))
   assert.ok(lines.includes(`[auth] minted worker token "${out.result.name}" by token "laptop"`), lines.join('\n'))
   assert.ok(lines.every((l) => !l.includes(out.result.token)))
+})
+
+/** worker.bind from one connection (`conn1`) with home's tools: a ToolBridges and a recording event sender. */
+function withBridges(ctx, caller = 'conn1') {
+  const sent = []
+  const toolBridges = new ToolBridges({ callMs: 1000, newId: () => `call${sent.length + 1}` })
+  return { ctx: { ...ctx, toolBridges, caller, sendEvent: (event, payload) => sent.push({ event, payload }) }, toolBridges, sent }
+}
+const HOME_TOOLS = [{ name: 'list_tasks', description: 'd', inputSchema: { type: 'object' } }]
+
+test("worker.bind with homeTools bridges the project's MCP to the binding connection", async (t) => {
+  const base = await setup(t)
+  const { ctx, toolBridges, sent } = withBridges(base.ctx)
+  const out = await dispatchV2('worker.bind', { homeServerId: 'S', homeProjectId: 'HP', homeProjectName: 'Home', repos: [{ repoId: 'hr', origin: base.originUrl }], homeTools: HOME_TOOLS, homeInstructions: 'hi' }, ctx)
+  assert.equal(out.ok, true, JSON.stringify(out))
+  const projectId = out.result.projectId
+  const bridged = toolBridges.context(projectId)
+  assert.deepEqual(bridged.tools, HOME_TOOLS)
+  assert.equal(bridged.instructions, 'hi')
+  const call = bridged.call('list_tasks', { a: 1 })
+  assert.deepEqual(sent, [{ event: 'worker.toolCall', payload: { projectId, callId: 'call1', tool: 'list_tasks', args: { a: 1 } } }])
+  const answered = await dispatchV2('worker.toolResult', { projectId, callId: 'call1', result: { tasks: [] } }, ctx)
+  assert.deepEqual(answered, { ok: true, result: null })
+  assert.deepEqual(await call, { tasks: [] })
+})
+
+test('worker.bind: homeInstructions is cut to 64 KiB, a non-string is empty', async (t) => {
+  const base = await setup(t)
+  const { ctx, toolBridges } = withBridges(base.ctx)
+  const bind = (homeInstructions) => dispatchV2('worker.bind', { homeServerId: 'S', homeProjectId: 'HP', homeProjectName: 'Home', repos: [{ repoId: 'hr', origin: base.originUrl }], homeTools: HOME_TOOLS, homeInstructions }, ctx)
+  const out = await bind('x'.repeat(70 * 1024))
+  assert.equal(toolBridges.context(out.result.projectId).instructions.length, 64 * 1024)
+  await bind(5)
+  assert.equal(toolBridges.context(out.result.projectId).instructions, '')
+})
+
+test('worker.bind without homeTools (an older home) bridges nothing', async (t) => {
+  const base = await setup(t)
+  const { ctx, toolBridges } = withBridges(base.ctx)
+  const out = await dispatchV2('worker.bind', { homeServerId: 'S', homeProjectId: 'HP', homeProjectName: 'Home', repos: [{ repoId: 'hr', origin: base.originUrl }] }, ctx)
+  assert.equal(out.ok, true)
+  assert.equal(toolBridges.has(out.result.projectId), false)
+})
+
+test('worker.bind with invalid homeTools is BAD_REQUEST and creates no project', async (t) => {
+  const base = await setup(t)
+  const { ctx, toolBridges } = withBridges(base.ctx)
+  for (const homeTools of ['x', [{ name: '', description: 'd', inputSchema: {} }], [{ name: 'a', description: 'd', inputSchema: [] }]]) {
+    const out = await dispatchV2('worker.bind', { homeServerId: 'S', homeProjectId: 'HP', homeProjectName: 'Home', repos: [{ repoId: 'hr', origin: base.originUrl }], homeTools }, ctx)
+    assert.equal(out.ok, false)
+    assert.equal(out.error.code, 'BAD_REQUEST')
+  }
+  assert.equal([...ctx.projects.all()].length, 0, 'nothing created')
+  // A reused project keeps its bridge when a later bind is refused.
+  const good = await dispatchV2('worker.bind', { homeServerId: 'S', homeProjectId: 'HP', homeProjectName: 'Home', repos: [{ repoId: 'hr', origin: base.originUrl }], homeTools: HOME_TOOLS }, ctx)
+  const refused = await dispatchV2('worker.bind', { homeServerId: 'S', homeProjectId: 'HP', homeProjectName: 'Home', repos: [{ repoId: 'hr', origin: base.originUrl }], homeTools: 'x', settings: { sessionSystemPrompt: 'changed' } }, ctx)
+  assert.equal(refused.ok, false)
+  assert.deepEqual(toolBridges.context(good.result.projectId).tools, HOME_TOOLS)
+  assert.equal(ctx.projects.require(good.result.projectId).settings.sessionSystemPrompt, undefined, 'settings untouched')
+})
+
+test('worker.toolResult answers only an open call of the same connection, in a worker project', async (t) => {
+  const base = await setup(t)
+  const { ctx, toolBridges } = withBridges(base.ctx)
+  const out = await dispatchV2('worker.bind', { homeServerId: 'S', homeProjectId: 'HP', homeProjectName: 'Home', repos: [{ repoId: 'hr', origin: base.originUrl }], homeTools: HOME_TOOLS }, ctx)
+  const projectId = out.result.projectId
+  const call = toolBridges.context(projectId).call('list_tasks', {})
+  const other = await dispatchV2('worker.toolResult', { projectId, callId: 'call1', result: 1 }, { ...ctx, caller: 'conn2' })
+  assert.equal(other.ok, false)
+  assert.equal(other.error.code, 'BAD_REQUEST')
+  assert.match(other.error.message, /no such call on this connection/)
+  const unknown = await dispatchV2('worker.toolResult', { projectId, callId: 'nope', result: 1 }, ctx)
+  assert.equal(unknown.error.code, 'BAD_REQUEST')
+  // A normal project, or none at all: NOT_FOUND.
+  const made = await dispatchV2('project.create', { name: 'P', repositories: [{ path: base.repoPath }] }, ctx)
+  const normal = await dispatchV2('worker.toolResult', { projectId: made.result.projectId, callId: 'call1', result: 1 }, ctx)
+  assert.equal(normal.error.code, 'NOT_FOUND')
+  const missing = await dispatchV2('worker.toolResult', { projectId: 'nosuch', callId: 'call1', result: 1 }, ctx)
+  assert.equal(missing.error.code, 'NOT_FOUND')
+  // Bad shapes: both, neither, a bad error, a long id.
+  for (const bad of [
+    { projectId, callId: 'call1', result: 1, error: { code: 'X', message: 'm' } },
+    { projectId, callId: 'call1', error: 'boom' },
+    { projectId, callId: 'call1', error: { code: 5, message: 'm' } },
+    { projectId, callId: 'call1', error: { code: 'X'.repeat(65), message: 'm' } },
+    { projectId, callId: 'call1', error: { code: 'X', message: 'm'.repeat(4097) } },
+    { projectId, callId: 'x'.repeat(201), result: 1 }
+  ]) {
+    const r = await dispatchV2('worker.toolResult', bad, ctx)
+    assert.equal(r.ok, false, JSON.stringify(bad).slice(0, 80))
+    assert.equal(r.error.code, 'BAD_REQUEST')
+  }
+  // An error answer fails the call with home's code and message.
+  const errored = await dispatchV2('worker.toolResult', { projectId, callId: 'call1', error: { code: 'NOT_FOUND', message: 'no task' } }, ctx)
+  assert.deepEqual(errored, { ok: true, result: null })
+  await assert.rejects(call, (err) => err.code === 'NOT_FOUND' && err.message === 'no task')
+})
+
+test('worker.toolResult with neither result nor error answers with a null result', async (t) => {
+  const base = await setup(t)
+  const { ctx, toolBridges } = withBridges(base.ctx)
+  const out = await dispatchV2('worker.bind', { homeServerId: 'S', homeProjectId: 'HP', homeProjectName: 'Home', repos: [{ repoId: 'hr', origin: base.originUrl }], homeTools: HOME_TOOLS }, ctx)
+  const projectId = out.result.projectId
+  const call = toolBridges.context(projectId).call('list_tasks', {})
+  const answered = await dispatchV2('worker.toolResult', { projectId, callId: 'call1' }, ctx)
+  assert.deepEqual(answered, { ok: true, result: null })
+  assert.equal(await call, null)
+})
+
+test('a re-bind without homeTools removes the bridge', async (t) => {
+  const base = await setup(t)
+  const { ctx, toolBridges } = withBridges(base.ctx)
+  const args = { homeServerId: 'S', homeProjectId: 'HP', homeProjectName: 'Home', repos: [{ repoId: 'hr', origin: base.originUrl }] }
+  const out = await dispatchV2('worker.bind', { ...args, homeTools: HOME_TOOLS }, ctx)
+  assert.equal(toolBridges.has(out.result.projectId), true)
+  const again = await dispatchV2('worker.bind', args, ctx)
+  assert.equal(again.ok, true, JSON.stringify(again))
+  assert.equal(again.result.projectId, out.result.projectId)
+  assert.equal(toolBridges.has(out.result.projectId), false)
+})
+
+test('worker.bind saves workerOf.bridged with homeTools (kept through a save and load); a bind without them clears it', async (t) => {
+  const base = await setup(t)
+  const { ctx } = withBridges(base.ctx)
+  const args = { homeServerId: 'S', homeProjectId: 'HP', homeProjectName: 'Home', repos: [{ repoId: 'hr', origin: base.originUrl }] }
+  const out = await dispatchV2('worker.bind', { ...args, homeTools: HOME_TOOLS }, ctx)
+  const projectId = out.result.projectId
+  assert.deepEqual(ctx.projects.require(projectId).workerOf, { serverId: 'S', projectId: 'HP', bridged: true })
+  // Saved to disk and read back (a restart): the flag stays.
+  const files = new ProjectStore(join(base.dir, 'projects'), { debounceMs: 0 })
+  files.save(ctx.projects.require(projectId))
+  files.flush()
+  assert.deepEqual(new ProjectStore(join(base.dir, 'projects')).loadAll()[0].workerOf, { serverId: 'S', projectId: 'HP', bridged: true })
+  files.close()
+  const again = await dispatchV2('worker.bind', args, ctx)
+  assert.equal(again.ok, true, JSON.stringify(again))
+  assert.deepEqual(ctx.projects.require(projectId).workerOf, { serverId: 'S', projectId: 'HP' })
+})
+
+test('after a restart (no binding in memory) a project bound with homeTools serves no tools and calls say home is not connected', async () => {
+  const fresh = new ToolBridges()
+  assert.equal(fresh.context('P'), undefined, 'never bridged: the worker\'s own MCP')
+  assert.equal(fresh.context('P', { bridged: false }), undefined)
+  const waiting = fresh.context('P', { bridged: true })
+  assert.deepEqual(waiting.tools, [])
+  assert.equal(waiting.callsUnlisted, true, 'a call for a tool listed before the restart is "not connected", not unknown')
+  assert.match(waiting.instructions, /home server is not connected/)
+  await assert.rejects(waiting.call('create_worktree', {}), (e) => e.code === 'NOT_CONNECTED' && e.message === 'the home server is not connected: its tools are not available now')
+  // Home binds again: its tools.
+  fresh.bind('P', { caller: 'c', send: () => true }, HOME_TOOLS, 'hi')
+  assert.deepEqual(fresh.context('P', { bridged: true }).tools, HOME_TOOLS)
+})
+
+test('project.delete forgets a worker project\'s bridge', async (t) => {
+  const base = await setup(t)
+  const { ctx, toolBridges } = withBridges(base.ctx)
+  const out = await dispatchV2('worker.bind', { homeServerId: 'S', homeProjectId: 'HP', homeProjectName: 'Home', repos: [{ repoId: 'hr', origin: base.originUrl }], homeTools: HOME_TOOLS }, ctx)
+  assert.equal(toolBridges.has(out.result.projectId), true)
+  const deleted = await dispatchV2('project.delete', { projectId: out.result.projectId }, ctx)
+  assert.equal(deleted.ok, true, JSON.stringify(deleted))
+  assert.equal(toolBridges.has(out.result.projectId), false)
 })

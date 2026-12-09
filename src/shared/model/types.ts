@@ -419,8 +419,12 @@ export interface Project {
   workerStatus?: Record<string, WorkerStatus>
   /** The home server's own load (runtime, published only while `workers` is non-empty) */
   homeLoad?: ServerLoad
-  /** Worker side: this project exists to hold a home project's worktrees; hidden from lists and attention */
-  workerOf?: { serverId: string; projectId: string }
+  /**
+   * Worker side: this project exists to hold a home project's worktrees; hidden from lists and attention.
+   * `bridged`: its last bind carried home's tools (worker servers 2a), so after a restart, until home
+   * binds again, its agents get no tools rather than this server's own.
+   */
+  workerOf?: { serverId: string; projectId: string; bridged?: boolean }
 }
 
 export interface HealthWarning {

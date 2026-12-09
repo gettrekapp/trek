@@ -2222,3 +2222,57 @@ test('save_workflow: a null id creates; an id that is not a string is BAD_REQUES
   }
   await assert.rejects(s.call('save_workflow', { workflow: { ...SHELL_FLOW, name: 'Other' }, expectedVersion: 1 }), (e) => e.code === 'BAD_REQUEST' && e.message === "expectedVersion is for an update: pass the workflow's id")
 })
+
+// Worker servers 2a: a worker's agent calls home's tools with its own session id, which is only in home's merged view.
+/** toolSetup with a `merged` dep: the saved project plus a worker row (on server w1 "B") holding session ws1. */
+async function mergedSetup(t, { withMerged = true } = {}) {
+  let projects
+  const merged = (pid) => {
+    const saved = projects.require(pid)
+    const repo = saved.repositories[0]
+    const row = {
+      ...repo.worktrees[0], id: 'ww1', path: '/worker/b/feat-w', branch: 'feat/w', isMain: false,
+      sessions: [{ id: 'ws1', title: 'On the worker', llm: { provider: 'claude' }, queue: [], status: 'working', ptyId: 'w0:pty-9' }],
+      server: { id: 'w1', name: 'B' }
+    }
+    return { ...saved, repositories: [{ ...repo, worktrees: [...repo.worktrees, row] }, ...saved.repositories.slice(1)] }
+  }
+  const s = await toolSetup(t, withMerged ? { merged: (pid) => merged(pid) } : {})
+  projects = s.projects
+  return s
+}
+
+test('worker servers: get_current_session finds a worker session in the merged view, with its worktree and server', async (t) => {
+  const s = await mergedSetup(t)
+  const me = await s.call('get_current_session', { terminalId: 'ws1' })
+  assert.equal(me.terminalId, 'ws1')
+  assert.equal(me.title, 'On the worker')
+  assert.equal(me.status, 'working')
+  assert.equal(me.worktree.worktree, 'ww1')
+  assert.equal(me.worktree.branch, 'feat/w')
+  assert.deepEqual(me.server, { id: 'w1', name: 'B' })
+  // A home session has no server.
+  const { terminalId } = await s.call('start_session', { worktree: 'main' })
+  const home = await s.call('get_current_session', { terminalId })
+  assert.equal(home.terminalId, terminalId)
+  assert.equal('server' in home, false)
+})
+
+test('worker servers: without merged, a worker session id is unknown to get_current_session', async (t) => {
+  const s = await mergedSetup(t, { withMerged: false })
+  await assert.rejects(s.call('get_current_session', { terminalId: 'ws1' }), /No session/)
+})
+
+test('worker servers: history attribution names a worker session (merged view); without merged it is left out', async (t) => {
+  const s = await mergedSetup(t)
+  await s.call('set_worktree_note', { worktree: 'main', note: 'n', reason: 'from B', terminalId: 'ws1' })
+  const repoId = s.projects.require(s.projectId).repositories[0].id
+  const [event] = s.history.list(s.projectId, repoId, 'main').events
+  assert.deepEqual([event.kind, event.actor, event.reason], ['note', { kind: 'mcp', terminalId: 'ws1', sessionTitle: 'On the worker' }, 'from B'])
+
+  const plain = await mergedSetup(t, { withMerged: false })
+  await plain.call('set_worktree_note', { worktree: 'main', note: 'n', reason: 'from B', terminalId: 'ws1' })
+  const plainRepo = plain.projects.require(plain.projectId).repositories[0].id
+  const [plainEvent] = plain.history.list(plain.projectId, plainRepo, 'main').events
+  assert.deepEqual(plainEvent.actor, { kind: 'mcp' })
+})

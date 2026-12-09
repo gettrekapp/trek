@@ -2,7 +2,7 @@
 // binds the worker project, mirrors its topic, polls the worker's load, and relays ptys (Task 9).
 import { projectTopic } from '../../../src/shared/model/topics.ts'
 import type { Project, Repository, WorkerEntry, WorkerStatus } from '../../../src/shared/model/types'
-import { CAPABILITY } from '../../../src/shared/protocolV2.ts'
+import { CAPABILITY, type BridgedToolWire, type WorkerToolCallEventWire } from '../../../src/shared/protocolV2.ts'
 import { ClientError, TopicMirror, type ServerConnection, type ServerEvent, type StatusChange, type WelcomeInfo } from '../../../src/shared/client/index.ts'
 import type { WorkerView } from './overlay.ts'
 import { encodePtyId } from './ptyIds.ts'
@@ -39,6 +39,23 @@ export interface LinkDeps {
    * a duplicate goes 'incompatible' and never binds.
    */
   duplicateOf?: (serverId: string) => string | undefined
+  /**
+   * Worker servers 2a: home's MCP tools for this project, sent with each bind to a worker whose
+   * welcome lists `workerTools`; undefined (home has no MCP): none sent.
+   */
+  homeTools?: () => { tools: BridgedToolWire[]; instructions: string } | undefined
+  /** Worker servers 2a: an agent on the worker called a home tool (a `worker.toolCall` for the bound project, its shape checked) */
+  onToolCall?: (call: WorkerToolCallEventWire) => void
+}
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+
+/** A `worker.toolCall` payload with the wire shape, or null */
+function toolCallOf(payload: unknown): WorkerToolCallEventWire | null {
+  if (!isPlainObject(payload)) return null
+  const { projectId, callId, tool, args } = payload
+  if (typeof projectId !== 'string' || typeof callId !== 'string' || typeof tool !== 'string' || !isPlainObject(args)) return null
+  return { projectId, callId, tool, args }
 }
 
 /** Bounds on a worker project home mirrors: a bigger one is refused like a malformed one. */
@@ -121,6 +138,8 @@ export class WorkerLink {
   private closed = false
   /** The worker's serverId, from its last welcome */
   private workerServerId: string | null = null
+  /** The worker's last welcome listed `workerTools`: binds send home's tools */
+  private workerTools = false
   /** The worker's last snapshot or patch could not be read (workerProjectProblem) */
   private malformed = false
   /** Worker pty id → home's clients attached to it through this link */
@@ -213,6 +232,10 @@ export class WorkerLink {
     if (this.closed) return
     if (event === 'pty.data' || event === 'pty.exit' || event === 'pty.resized') this.relayEvent(event, payload)
     else if (event === 'topic.ended') this.onTopicEnded(payload)
+    else if (event === 'worker.toolCall') {
+      const call = toolCallOf(payload)
+      if (call && this.workerProjectId !== null && call.projectId === this.workerProjectId) this.deps.onToolCall?.(call)
+    }
   }
 
   // ── The pty relay ──
@@ -372,6 +395,7 @@ export class WorkerLink {
     if (w.serverId === this.deps.homeServerId) return this.setIncompatible('this is the home server')
     if (!w.capabilities.includes(CAPABILITY.worker)) return this.setIncompatible('this server is too old for worker servers')
     this.workerServerId = w.serverId
+    this.workerTools = w.capabilities.includes(CAPABILITY.workerTools)
     const other = this.deps.duplicateOf?.(w.serverId)
     if (other !== undefined) return this.setIncompatible(`already attached as ${other}`)
     if (w.serverName && w.serverName !== this.name) {
@@ -415,6 +439,8 @@ export class WorkerLink {
   private async bind(generation: number): Promise<void> {
     try {
       const home = this.deps.homeProject()
+      // An older worker may refuse unknown bind params, and has no bridge anyway.
+      const tools = this.workerTools ? this.deps.homeTools?.() : undefined
       const repos = await Promise.all(home.repositories.map(async (r) => ({ repoId: r.id, origin: await this.deps.originOf(r) })))
       if (generation !== this.generation) return
       const bound = await this.conn.request('worker.bind', {
@@ -422,7 +448,8 @@ export class WorkerLink {
         homeProjectId: this.deps.homeProjectId,
         homeProjectName: home.name,
         repos,
-        ...(home.settings ? { settings: pickWorkerSettings(home.settings) } : {})
+        ...(home.settings ? { settings: pickWorkerSettings(home.settings) } : {}),
+        ...(tools ? { homeTools: tools.tools, homeInstructions: tools.instructions } : {})
       })
       if (generation !== this.generation) return
       this.repoMap = Object.fromEntries(bound.repos.flatMap((r) => (r.repoId ? [[r.homeRepoId, r.repoId]] : [])))

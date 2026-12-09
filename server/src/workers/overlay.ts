@@ -74,14 +74,41 @@ function homePaths(project: Project): Set<string> {
   return paths
 }
 
-/** The project to publish. With no workers attached, `project` itself. */
-export function composeProject(project: Project, views: readonly WorkerView[], homeLoad: ServerLoad | undefined): Project {
-  if (!project.workers || project.workers.length === 0) return project
+export interface WorktreeOwner {
+  workerId: string
+  /** The worker project's repository id */
+  repoId: string
+  homeRepoId: string
+}
+
+export interface OwnershipIndex {
+  worktrees: Map<string, WorktreeOwner>
+  /** Session id → worker id */
+  sessions: Map<string, string>
+}
+
+/** The project as published and who owns its worker rows: one pass, so the index has exactly the rows shown. */
+export interface Composed {
+  project: Project
+  index: OwnershipIndex
+}
+
+/**
+ * The project to publish (with no workers attached, `project` itself) and its ownership index.
+ * The index has exactly the worker rows the overlay shows (ids are the worker's own; ptys go by
+ * `decodePtyId`): a row reusing one of home's ids is in neither. A session id two workers both
+ * report is in the index for neither (a bridged call naming it is refused), though both rows show.
+ */
+export function composeWithIndex(project: Project, views: readonly WorkerView[], homeLoad: ServerLoad | undefined): Composed {
+  const index: OwnershipIndex = { worktrees: new Map(), sessions: new Map() }
+  if (!project.workers || project.workers.length === 0) return { project, index }
   const taken = homeIds(project)
   const takenPaths = homePaths(project)
   /** Worker row ids and paths already shown, first worker wins */
   const shown = new Set<string>()
   const shownPaths = new Set<string>()
+  /** Session ids two workers report */
+  const ambiguous = new Set<string>()
   const keep = (w: Worktree, v: WorkerView): boolean => {
     const clash = taken.has(w.id)
       ? `worktree ${w.id} has the id of one of home's`
@@ -102,12 +129,22 @@ export function composeProject(project: Project, views: readonly WorkerView[], h
     shownPaths.add(w.path)
     return true
   }
+  const own = (w: Worktree, v: WorkerView, repoId: string, homeRepoId: string): void => {
+    index.worktrees.set(w.id, { workerId: v.workerId, repoId, homeRepoId })
+    for (const s of w.sessions) {
+      const owner = index.sessions.get(s.id)
+      if (owner !== undefined && owner !== v.workerId) {
+        ambiguous.add(s.id)
+        warnOnce(`session:${s.id}`, `session ${s.id} is reported by two workers; neither may act as it`)
+      } else index.sessions.set(s.id, v.workerId)
+    }
+  }
   const workerStatus: Record<string, WorkerStatus> = {}
   for (const w of project.workers) workerStatus[w.id] = { state: 'connecting' }
   for (const v of views) workerStatus[v.workerId] = v.status
   // A worker repository shows under the first home repository that maps to it.
   const used = new Set<string>()
-  return {
+  const out: Project = {
     ...project,
     workerStatus,
     ...(homeLoad ? { homeLoad } : {}),
@@ -116,48 +153,27 @@ export function composeProject(project: Project, views: readonly WorkerView[], h
       for (const v of views) {
         const workerRepoId = v.repoMap[repo.id]
         const workerRepo = workerRepoId ? v.project?.repositories.find((r) => r.id === workerRepoId) : undefined
-        if (!workerRepo || used.has(`${v.workerId}:${workerRepoId}`)) continue
+        if (!workerRepoId || !workerRepo || used.has(`${v.workerId}:${workerRepoId}`)) continue
         used.add(`${v.workerId}:${workerRepoId}`)
-        for (const w of workerRepo.worktrees) if (!w.isMain && keep(w, v)) extra.push(overlayRow(w, v))
+        for (const w of workerRepo.worktrees) {
+          if (w.isMain || !keep(w, v)) continue
+          own(w, v, workerRepoId, repo.id)
+          extra.push(overlayRow(w, v))
+        }
       }
       return extra.length === 0 ? repo : { ...repo, worktrees: [...repo.worktrees, ...extra] }
     })
   }
+  for (const id of ambiguous) index.sessions.delete(id)
+  return { project: out, index }
 }
 
-export interface WorktreeOwner {
-  workerId: string
-  /** The worker project's repository id */
-  repoId: string
-  homeRepoId: string
+/** The project to publish. With no workers attached, `project` itself. */
+export function composeProject(project: Project, views: readonly WorkerView[], homeLoad: ServerLoad | undefined): Project {
+  return composeWithIndex(project, views, homeLoad).project
 }
 
-export interface OwnershipIndex {
-  worktrees: Map<string, WorktreeOwner>
-  /** Session id → worker id */
-  sessions: Map<string, string>
-}
-
-/** Who owns each worker worktree and session (ids are the worker's own; ptys go by `decodePtyId`). */
-// Worker ids are trusted as distinct from home's; the forwarder must look up home's own state first.
-export function ownershipIndex(views: readonly WorkerView[]): OwnershipIndex {
-  const worktrees = new Map<string, WorktreeOwner>()
-  const sessions = new Map<string, string>()
-  for (const v of views) {
-    if (!v.project) continue
-    const seen = new Set<string>()
-    for (const [homeRepoId, repoId] of Object.entries(v.repoMap)) {
-      if (seen.has(repoId)) continue
-      seen.add(repoId)
-      const repo = v.project.repositories.find((r) => r.id === repoId)
-      if (!repo) continue
-      for (const w of repo.worktrees) {
-        // The first worker keeps an id two share (the overlay shows its row only)
-        if (w.isMain || worktrees.has(w.id)) continue
-        worktrees.set(w.id, { workerId: v.workerId, repoId, homeRepoId })
-        for (const s of w.sessions) if (!sessions.has(s.id)) sessions.set(s.id, v.workerId)
-      }
-    }
-  }
-  return { worktrees, sessions }
+/** Who owns each worker row and session, as `composeWithIndex` gives it. */
+export function ownershipIndex(project: Project, views: readonly WorkerView[]): OwnershipIndex {
+  return composeWithIndex(project, views, undefined).index
 }

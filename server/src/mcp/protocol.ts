@@ -20,6 +20,8 @@ export interface McpContext {
   tools: readonly ToolDefinition[]
   /** Runs a listed tool; a throw becomes an isError result with the message. `signal` aborts when the client goes away. */
   call: (name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>
+  /** Calls for unlisted tools go to `call` too (a worker project waiting for home's tools: each answers "not connected") */
+  callsUnlisted?: boolean
 }
 
 export type McpReply = { status: 202 } | { status: 200 | 400; json: unknown }
@@ -86,7 +88,7 @@ async function handleMessage(msg: Message, ctx: McpContext, signal?: AbortSignal
       return reply(msg.id, { tools: ctx.tools })
     case 'tools/call': {
       const name = typeof params.name === 'string' ? params.name : ''
-      if (!ctx.tools.some((t) => t.name === name)) return failure(msg.id, -32602, `Unknown tool: ${name}`)
+      if (!ctx.callsUnlisted && !ctx.tools.some((t) => t.name === name)) return failure(msg.id, -32602, `Unknown tool: ${name}`)
       const args = params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)
         ? (params.arguments as Record<string, unknown>)
         : {}

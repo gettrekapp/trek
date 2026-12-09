@@ -39,6 +39,7 @@ import type { TicketSearchWatch } from './workflows/ticketSearch.ts'
 import { reviewHandlers } from './review/reviewHandlers.ts'
 import { moveHandlers } from './move/moveHandlers.ts'
 import { bindHandlers } from './workers/bind.ts'
+import type { ToolBridges } from './workers/toolBridge.ts'
 import type { WorkerHub } from './workers/hub.ts'
 import { workerHandlers } from './workers/workerHandlers.ts'
 import { promoteHandlers } from './promote/promoteHandlers.ts'
@@ -156,6 +157,13 @@ export interface V2Context {
   activity?: { emit(event: ActivityEvent): void }
   /** Worker servers, home side: each project's links to its workers; without it `project.*Worker` answer NOT_FOUND */
   workers?: WorkerHub
+  /** Worker servers 2a, worker side: the bridges of hidden worker projects to home's MCP; without it a bind's `homeTools` are ignored */
+  toolBridges?: ToolBridges
+  /**
+   * This connection, as a receiver of any event, never dropped (unlike `events`): a bridged tool call
+   * (`worker.toolCall`) goes to home through it. Absent for a call from no connection (an MCP tool).
+   */
+  sendEvent?: (event: string, payload: unknown) => boolean
 }
 
 type Handler = (params: any, ctx: V2Context) => unknown
@@ -333,6 +341,8 @@ const handlers: Record<string, Handler> = {
     ctx.sessions.forgetProject(id)
     // Its workers' links go, and their tokens with them (the workers keep theirs: see PROTOCOL.md).
     ctx.workers?.deleteProject(id, (workers ?? []).map((w) => w.id))
+    // A worker project's agents lose home's tools with it (worker servers 2a).
+    ctx.toolBridges?.forget(id)
     try {
       ctx.mcpAccess?.revoke(id)
     } catch (err) {
