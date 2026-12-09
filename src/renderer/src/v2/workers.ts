@@ -2,6 +2,7 @@
 // fields come from home's project topic (1a); node --test imports this.
 import type { ServerLoad, WorkerEntry, WorkerStatus, WorktreeServer } from '../../../shared/model/types.ts'
 import type { AppServerLink } from '../../../shared/types.ts'
+import { allLabels, missing, parseRequires, type ServerLabels } from '../../../shared/serverLabels.ts'
 import { WEB_ENTRY_ID, sameServerUrl } from '../../../shared/appServerRules.ts'
 
 export const WORKER_REFUSAL_TEXT = 'Not available on worker servers yet'
@@ -41,15 +42,22 @@ interface WorkersProject {
   workers?: WorkerEntry[]
   workerStatus?: Record<string, WorkerStatus>
   homeLoad?: ServerLoad
+  homeLabels?: ServerLabels
 }
 
 /** The New worktree dialog's Server picker; empty (no picker) when the project has no workers. */
-export function serverChoices(project: WorkersProject, repoId: string, homeName: string): ServerChoice[] {
+export function serverChoices(project: WorkersProject, repoId: string, homeName: string, requires: readonly string[] = []): ServerChoice[] {
   const workers = project.workers ?? []
-  if (workers.length === 0) return []
+  const reqs = parseRequires(requires).requires ?? []
+  if (workers.length === 0 && reqs.length === 0) return []
+  const lacks = (labels: ServerLabels | undefined): string | null => {
+    const m = missing(allLabels(labels), reqs)
+    return m.length ? m.map((x) => `no ${x}`).join(', ') : null
+  }
+  const homeLacks = lacks(project.homeLabels)
   const choices: ServerChoice[] = [
-    { value: 'auto', label: 'Auto', detail: 'the least busy server', disabled: false },
-    { value: 'home', label: homeName, detail: loadLabel(project.homeLoad), disabled: false }
+    { value: 'auto', label: 'Auto', detail: reqs.length ? `a server with ${reqs.map((r) => r.text).join(', ')}` : 'the least busy server', disabled: false },
+    { value: 'home', label: homeName, detail: homeLacks ?? loadLabel(project.homeLoad), disabled: homeLacks !== null }
   ]
   for (const w of workers) {
     const status = project.workerStatus?.[w.id]
@@ -65,9 +73,12 @@ export function serverChoices(project: WorkersProject, repoId: string, homeName:
         : status.unmatchedRepoIds?.includes(repoId)
           ? 'no clone of this repository'
           : null
-    const detail = why ?? [loadLabel(status?.load), w.accepting ? '' : 'Auto skips it'].filter((s) => s !== '').join(' · ')
-    choices.push({ value: w.id, label: w.name, detail, disabled: why !== null })
+    const labelWhy = why === null ? lacks(status?.labels) : null
+    const detail = why ?? labelWhy ?? [loadLabel(status?.load), w.accepting ? '' : 'Auto skips it'].filter((s) => s !== '').join(' · ')
+    choices.push({ value: w.id, label: w.name, detail, disabled: why !== null || labelWhy !== null })
   }
+  // Auto with nothing left to pick: disabled (Create shows why)
+  if (reqs.length > 0 && choices.slice(1).every((c) => c.disabled || (c.value !== 'home' && !workers.find((w) => w.id === c.value)?.accepting))) choices[0].disabled = true
   return choices
 }
 

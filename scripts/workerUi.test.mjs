@@ -159,3 +159,19 @@ test('canAttachWorkers: not in the web client (its one entry is the page\'s serv
   assert.equal(canAttachWorkers('3f1c-uuid'), true)
   assert.equal(canAttachWorkers('local'), true)
 })
+
+test('serverChoices with requirements: non-matching servers are greyed with what they lack', () => {
+  const project = {
+    workers: [{ id: 'k1', url: 'ws://a/', name: 'Mac', accepting: true }, { id: 'k2', url: 'ws://b/', name: 'Box', accepting: true }],
+    workerStatus: { k1: { state: 'connected', labels: { detected: ['macos', 'xcode:27.2'], custom: [] } }, k2: { state: 'connected', labels: { detected: ['linux'], custom: [] } } },
+    homeLabels: { detected: ['linux'], custom: [] }
+  }
+  const choices = serverChoices(project, 'r', 'Home', ['xcode>=27'])
+  assert.deepEqual(choices.map((c) => [c.value, c.disabled, c.detail]), [
+    ['auto', false, 'a server with xcode>=27'],
+    ['home', true, 'no xcode>=27'],
+    ['k1', false, ''],
+    ['k2', true, 'no xcode>=27']
+  ])
+  assert.equal(serverChoices(project, 'r', 'Home', ['gpu'])[0].disabled, true, 'Auto with nothing left is disabled')
+})

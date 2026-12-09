@@ -911,6 +911,11 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
       setAccepting: (workerId, accepting) => request('project.setWorker', { projectId, workerId, accepting }).then(() => undefined),
       detach: (workerId) => request('project.detachWorker', { projectId, workerId }).then(() => undefined)
     },
+    servers: {
+      labels: () => request('server.labels', {}),
+      setTags: (serverId, tags) => (serverId === 'home' ? request('server.setTags', { tags }) : request('project.setWorkerTags', { projectId, workerId: serverId, tags })),
+      detect: (serverId) => (serverId === 'home' ? request('server.detectLabels', {}) : request('project.detectWorkerLabels', { projectId, workerId: serverId }))
+    },
     // The draft is the worktree's `review` in the project topic: the patch is the answer.
     review: {
       add: async (path, comment) => (await request('review.add', { projectId, worktreeId: worktreeAt(path), ...comment })).commentId,

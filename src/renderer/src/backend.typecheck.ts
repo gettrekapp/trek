@@ -1,6 +1,7 @@
 // Type-level checks for the window backend, run by `npm run typecheck`. Never executed or imported.
 import type { CreateWorktreeRequest, SessionTarget, TicketSearchProvidersAnswer, TicketStatusesAnswer, WindowBackend } from './backend'
 import type { BackendFeatures } from './backendFeatures'
+import type { ServerLabels } from '../../shared/serverLabels'
 import type { AgentModel } from '../../shared/plugins/agents'
 import type { AgentUsageEntry } from '../../shared/protocolV2'
 import type { RunStatus, TicketSearchProvider, WorkflowProblem, WorkflowRun, WorkflowRunSummary } from '../../shared/model/workflows'
@@ -56,6 +57,7 @@ export function checks(backend: WindowBackend): void {
   void worktrees.create({ repoId: 'r1', branch: 'feat', createBranch: true, server: 'auto' })
   assertType<Returns<typeof backend.workers.setAccepting, Promise<void>>>()
   assertType<Returns<typeof backend.workers.detach, Promise<void>>>()
+  assertType<Returns<typeof backend.servers.setTags, Promise<ServerLabels>>>()
   assertType<Returns<typeof backend.git.diff, Promise<Record<string, string>>>>()
   // An agent's models come back as the server lists them (plugins A2).
   assertType<Returns<typeof backend.agents.models, Promise<AgentModel[]>>>()

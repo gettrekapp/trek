@@ -44,6 +44,7 @@ import type { DecideAvailability } from '../../shared/workflows/validate'
 import type { PromoteOutcome } from '../../shared/promote'
 import type { HistoryEvent, HistoryPage } from '../../shared/model/history'
 import type { McpToolCatalog } from '../../shared/mcpTools'
+import type { ServerLabels } from '../../shared/serverLabels.ts'
 import type { PromoteAsked } from './v2/promoteFlow'
 
 /** What `review.add` takes: a comment before the server gives it an id and a time. */
@@ -224,6 +225,12 @@ export interface WindowBackend {
     usage(): Promise<AgentUsageEntry[]>
   }
   /** Worker servers (1b): the window's project's workers. Attach and re-attach go through main (the token stays there). */
+  /** Server labels (L): this server's labels, and tag edits / re-detects on home ('home') or a worker */
+  readonly servers: {
+    labels(): Promise<ServerLabels>
+    setTags(serverId: string, tags: string[]): Promise<ServerLabels>
+    detect(serverId: string): Promise<ServerLabels>
+  }
   readonly workers: {
     setAccepting(workerId: string, accepting: boolean): Promise<void>
     detach(workerId: string): Promise<void>
@@ -453,6 +460,7 @@ export const idleBackend: WindowBackend = {
   skills: { list: noProject },
   agents: { models: noProject, usage: noProject },
   workers: { setAccepting: noProject, detach: noProject },
+  servers: { labels: noProject, setTags: noProject, detect: noProject },
   review: { add: noProject, edit: noProject, remove: noProject, clear: noProject, send: noProject },
   branch: {
     setTag: noProject,
