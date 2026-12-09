@@ -332,6 +332,7 @@ export function startServer(
         projects,
         secrets: createSecretFile(secretsPathFor(store.path)),
         homeLoad: () => serverLoad(projects.all()),
+        homeLabels: () => labels.current(),
         refreshAttention: () => sessions.refreshAttention(),
         newLink: (projectId, entry, index, token, hooks, noTokenMessage) =>
           new WorkerLink(entry, index, token, {
@@ -614,6 +615,7 @@ export function startServer(
   // Server labels (L): a tag edit, the config file edited or a detection pass that found something new.
   labels.onChange((current) => {
     for (const ws of authed.keys()) sendFrame(ws, { type: 'event', event: 'server.labelsChanged', payload: { labels: current } })
+    workers?.homeLabelsChanged()
   })
   // An installed plugin added, replaced or removed, here or by `trek-server plugin` on this machine:
   // the list (a welcome is sent once), then each one's plugins.changed.

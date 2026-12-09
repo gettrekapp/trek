@@ -276,6 +276,7 @@ export type ProjectSettings = Omit<
   | 'workers'
   | 'workerStatus'
   | 'homeLoad'
+  | 'homeLabels'
 >
 
 /** An automation's schedule: a 5-field cron read as wall-clock time in `tz` (src/shared/cron.ts). */
@@ -424,6 +425,8 @@ export interface Project {
   workerStatus?: Record<string, WorkerStatus>
   /** The home server's own load (runtime, published only while `workers` is non-empty) */
   homeLoad?: ServerLoad
+  /** Server labels (L): the home server's own labels (runtime, published only while `workers` is non-empty) */
+  homeLabels?: ServerLabels
   /**
    * Worker side: this project exists to hold a home project's worktrees; hidden from lists and attention.
    * `bridged`: its last bind carried home's tools (worker servers 2a), so after a restart, until home

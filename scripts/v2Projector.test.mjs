@@ -638,6 +638,7 @@ function workerFixture(serverOffline) {
   p.workers = [{ id: 'w1', url: 'ws://b/', name: 'Server B', accepting: true }]
   p.workerStatus = { w1: serverOffline ? { state: 'offline' } : { state: 'connected', load: { runningAgents: 1, loadavg1: 0.5, cpus: 8 } } }
   p.homeLoad = { runningAgents: 2, loadavg1: 1.5, cpus: 10 }
+  p.homeLabels = { detected: ['macos'], custom: ['gpu'] }
   p.repositories[0].worktrees.push({
     id: 'w-remote',
     name: 'remote',
@@ -652,14 +653,15 @@ function workerFixture(serverOffline) {
   return p
 }
 
-test('worker servers: the project carries workers, workerStatus and homeLoad as they are; none, no keys', () => {
+test('worker servers: the project carries workers, workerStatus, homeLoad and homeLabels as they are; none, no keys', () => {
   const p = workerFixture(false)
   const { slice } = projectV2(p)
   assert.deepEqual(slice.project.workers, p.workers)
   assert.deepEqual(slice.project.workerStatus, p.workerStatus)
   assert.deepEqual(slice.project.homeLoad, p.homeLoad)
+  assert.deepEqual(slice.project.homeLabels, p.homeLabels)
   const bare = projectV2(fixture()).slice.project
-  for (const key of ['workers', 'workerStatus', 'homeLoad']) assert.equal(Object.hasOwn(bare, key), false, key)
+  for (const key of ['workers', 'workerStatus', 'homeLoad', 'homeLabels']) assert.equal(Object.hasOwn(bare, key), false, key)
   const next = shareSlice(slice, projectV2(workerFixture(false)).slice)
   assert.equal(next.project.workers, slice.project.workers)
 })

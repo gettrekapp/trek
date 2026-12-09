@@ -1,6 +1,7 @@
 // Worker servers: the home project as published, with each worker's worktrees appended to the
 // matching repository (approach A, spec section 2). Pure: home's own state is never changed.
 import type { Project, ServerLoad, Session, WorkerStatus, Worktree } from '../../../src/shared/model/types'
+import type { ServerLabels } from '../../../src/shared/serverLabels.ts'
 import { encodePtyId } from './ptyIds.ts'
 
 /** What home knows about one attached worker, for one home project. */
@@ -99,7 +100,7 @@ export interface Composed {
  * `decodePtyId`): a row reusing one of home's ids is in neither. A session id two workers both
  * report is in the index for neither (a bridged call naming it is refused), though both rows show.
  */
-export function composeWithIndex(project: Project, views: readonly WorkerView[], homeLoad: ServerLoad | undefined): Composed {
+export function composeWithIndex(project: Project, views: readonly WorkerView[], homeLoad: ServerLoad | undefined, homeLabels: ServerLabels | undefined): Composed {
   const index: OwnershipIndex = { worktrees: new Map(), sessions: new Map() }
   if (!project.workers || project.workers.length === 0) return { project, index }
   const taken = homeIds(project)
@@ -148,6 +149,7 @@ export function composeWithIndex(project: Project, views: readonly WorkerView[],
     ...project,
     workerStatus,
     ...(homeLoad ? { homeLoad } : {}),
+    ...(homeLabels ? { homeLabels } : {}),
     repositories: project.repositories.map((repo) => {
       const extra: Worktree[] = []
       for (const v of views) {
@@ -169,11 +171,11 @@ export function composeWithIndex(project: Project, views: readonly WorkerView[],
 }
 
 /** The project to publish. With no workers attached, `project` itself. */
-export function composeProject(project: Project, views: readonly WorkerView[], homeLoad: ServerLoad | undefined): Project {
-  return composeWithIndex(project, views, homeLoad).project
+export function composeProject(project: Project, views: readonly WorkerView[], homeLoad: ServerLoad | undefined, homeLabels: ServerLabels | undefined): Project {
+  return composeWithIndex(project, views, homeLoad, homeLabels).project
 }
 
 /** Who owns each worker row and session, as `composeWithIndex` gives it. */
 export function ownershipIndex(project: Project, views: readonly WorkerView[]): OwnershipIndex {
-  return composeWithIndex(project, views, undefined).index
+  return composeWithIndex(project, views, undefined, undefined).index
 }

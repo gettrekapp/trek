@@ -363,7 +363,8 @@ export function projectV2(project: Project, options: ProjectionOptions = {}): V2
       ? {
           workers: project.workers,
           ...(project.workerStatus ? { workerStatus: project.workerStatus } : {}),
-          ...(project.homeLoad ? { homeLoad: project.homeLoad } : {})
+          ...(project.homeLoad ? { homeLoad: project.homeLoad } : {}),
+          ...(project.homeLabels ? { homeLabels: project.homeLabels } : {})
         }
       : {})
   }

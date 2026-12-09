@@ -25,5 +25,10 @@ export const workerHandlers = {
   'project.setWorker': (p: any, ctx: V2Context) => {
     hubOf(ctx).setAccepting(requireString(p.projectId, 'projectId'), requireString(p.workerId, 'workerId'), requireBoolean(p.accepting, 'accepting'))
     return null
-  }
+  },
+  // Server labels (L): a worker's custom tags and a fresh detection pass, run on the worker over the link.
+  'project.setWorkerTags': (p: any, ctx: V2Context) =>
+    hubOf(ctx).workerLabelsCall(requireString(p.projectId, 'projectId'), requireString(p.workerId, 'workerId'), 'server.setTags', { tags: p.tags }),
+  'project.detectWorkerLabels': (p: any, ctx: V2Context) =>
+    hubOf(ctx).workerLabelsCall(requireString(p.projectId, 'projectId'), requireString(p.workerId, 'workerId'), 'server.detectLabels', {})
 }

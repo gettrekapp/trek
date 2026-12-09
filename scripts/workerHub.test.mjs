@@ -11,6 +11,7 @@ import { createSecretFile } from '../server/src/secrets.ts'
 import { TopicHub } from '../server/src/topicHub.ts'
 import { dispatchV2 } from '../server/src/v2.ts'
 import { resetRuntime } from '../server/src/projects/model.ts'
+import { ClientError } from '../src/shared/client/index.ts'
 import { CAPABILITY } from '../src/shared/protocolV2.ts'
 import { HOME_LOAD_POLL_MS, MAX_BRIDGED_CALLS, MAX_BRIDGED_RESULT_BYTES, WorkerHub, workerSecretName } from '../server/src/workers/hub.ts'
 import { WorkerLink } from '../server/src/workers/link.ts'
@@ -95,7 +96,7 @@ function homeState() {
   return { hub, saved, projects, projectId, homeRepoId }
 }
 
-function setup({ before, changeOnCreate, secrets = memorySecrets(), newLink } = {}) {
+function setup({ before, changeOnCreate, secrets = memorySecrets(), newLink, homeLabels = () => ({ detected: ['macos'], custom: [] }) } = {}) {
   const state = homeState()
   before?.(state)
   const factory = fakeFactory({ changeOnCreate })
@@ -108,6 +109,7 @@ function setup({ before, changeOnCreate, secrets = memorySecrets(), newLink } = 
     secrets,
     newLink: newLink ?? factory.newLink,
     homeLoad: () => (load.reads++, load.now),
+    homeLabels,
     refreshAttention: () => {
       attention++
       onAttention()
@@ -1094,4 +1096,62 @@ test("a change to a home tool's description or input schema rebinds the project'
 test('homeTools is undefined without a tool list (MCP off)', async () => {
   const s = await bridged()
   assert.equal(s.link.hooks.homeTools(), undefined)
+})
+
+test('homeLabels: published with workers; a change republishes', async () => {
+  let labels = { detected: ['macos'], custom: [] }
+  const s = setup({ homeLabels: () => labels })
+  s.workers.attach(s.projectId, 'ws://k1.example:7000', 'tok')
+  assert.deepEqual(s.snapshot().homeLabels, { detected: ['macos'], custom: [] })
+  labels = { detected: ['macos'], custom: ['gpu'] }
+  s.workers.homeLabelsChanged()
+  assert.deepEqual(s.snapshot().homeLabels, { detected: ['macos'], custom: ['gpu'] })
+})
+
+test('homeLabels are never saved', () => {
+  const s = setup()
+  s.workers.attach(s.projectId, 'ws://k1.example:7000', 'tok')
+  assert.ok(s.saved.length > 0)
+  assert.equal(s.saved.at(-1).homeLabels, undefined)
+  assert.equal(resetRuntime({ ...s.snapshot(), homeLabels: { detected: ['macos'], custom: [] } }).homeLabels, undefined)
+})
+
+test('project.setWorkerTags forwards server.setTags to the worker and answers its labels', async () => {
+  const s = setup()
+  const workerId = s.workers.attach(s.projectId, 'ws://k1.example:7000', 'tok')
+  const link = s.made[0]
+  link.status = { state: 'connected', labels: { detected: ['linux'], custom: [] } }
+  link.conn.answer = async (method, params) => (method === 'server.setTags' ? { detected: ['linux'], custom: params.tags } : null)
+  const set = await s.call('project.setWorkerTags', { projectId: s.projectId, workerId, tags: ['gpu'] })
+  assert.deepEqual(set, { ok: true, result: { detected: ['linux'], custom: ['gpu'] } })
+  assert.deepEqual(link.conn.calls.at(-1), { method: 'server.setTags', params: { tags: ['gpu'] } })
+  link.conn.answer = async () => ({ detected: ['linux'], custom: [] })
+  const detect = await s.call('project.detectWorkerLabels', { projectId: s.projectId, workerId })
+  assert.deepEqual(detect, { ok: true, result: { detected: ['linux'], custom: [] } })
+  assert.equal(link.conn.calls.at(-1).method, 'server.detectLabels')
+})
+
+test('project.setWorkerTags: offline is NOT_CONNECTED, read-only is BAD_REQUEST, an unknown worker NOT_FOUND', async () => {
+  const s = setup()
+  const workerId = s.workers.attach(s.projectId, 'ws://k1.example:7000', 'tok')
+  const link = s.made[0]
+  link.status = { state: 'offline' }
+  assert.equal((await s.call('project.setWorkerTags', { projectId: s.projectId, workerId, tags: [] })).error?.code, 'NOT_CONNECTED')
+  link.status = { state: 'connected', labels: { detected: ['windows'], custom: [] }, labelsReadOnly: true }
+  const ro = (await s.call('project.setWorkerTags', { projectId: s.projectId, workerId, tags: [] })).error
+  assert.equal(ro?.code, 'BAD_REQUEST')
+  assert.match(ro.message, /Update/)
+  assert.equal((await s.call('project.setWorkerTags', { projectId: s.projectId, workerId: 'nope', tags: [] })).error?.code, 'NOT_FOUND')
+  assert.equal(link.conn.calls.filter((c) => c.method === 'server.setTags').length, 0, 'nothing reached the worker')
+})
+
+test("project.detectWorkerLabels: the worker's own error code reaches the caller", async () => {
+  const s = setup()
+  const workerId = s.workers.attach(s.projectId, 'ws://k1.example:7000', 'tok')
+  const link = s.made[0]
+  link.status = { state: 'connected', labels: { detected: ['linux'], custom: [] } }
+  link.conn.answer = async () => {
+    throw new ClientError('TIMEOUT', 'request timed out')
+  }
+  assert.equal((await s.call('project.detectWorkerLabels', { projectId: s.projectId, workerId })).error?.code, 'TIMEOUT')
 })

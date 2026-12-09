@@ -15,7 +15,10 @@ const PASSTHROUGH: ReadonlySet<string> = new Set<WireErrorCode>([
   'CONFLICT',
   'CAPACITY',
   'CONGESTED',
-  'TOOL_ERROR'
+  'TOOL_ERROR',
+  // Worker servers: home could not reach a worker, or its call timed out (the client SDK's own codes)
+  'NOT_CONNECTED',
+  'TIMEOUT'
 ])
 
 /** Whether `code` is one an error may carry to the client as-is (any other is INTERNAL there). */

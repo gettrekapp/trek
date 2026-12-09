@@ -28,7 +28,7 @@ test('pty ids: encode, decode, and a home id decodes to nothing', () => {
 })
 
 test('composeProject appends worker rows to the matching repository, main checkouts left out', () => {
-  const out = composeProject(home(), [{ workerId: 'k1', name: 'Box', index: 1, project: workerProject(), offline: false, repoMap: { hr: 'wr' }, status: { state: 'connected' } }], undefined)
+  const out = composeProject(home(), [{ workerId: 'k1', name: 'Box', index: 1, project: workerProject(), offline: false, repoMap: { hr: 'wr' }, status: { state: 'connected' } }], undefined, undefined)
   const rows = out.repositories[0].worktrees
   assert.deepEqual(rows.map((w) => w.id), ['hmain', 'h1', 'k1w'])
   assert.deepEqual(rows[2].server, { id: 'k1', name: 'Box' })
@@ -41,7 +41,7 @@ test('composeProject appends worker rows to the matching repository, main checko
 test('composeProject marks an offline worker’s rows, and leaves the input untouched', () => {
   const input = home()
   const before = structuredClone(input)
-  const out = composeProject(input, [{ workerId: 'k1', name: 'Box', index: 1, project: workerProject(), offline: true, repoMap: { hr: 'wr' }, status: { state: 'offline' } }], { runningAgents: 0, loadavg1: 1, cpus: 4 })
+  const out = composeProject(input, [{ workerId: 'k1', name: 'Box', index: 1, project: workerProject(), offline: true, repoMap: { hr: 'wr' }, status: { state: 'offline' } }], { runningAgents: 0, loadavg1: 1, cpus: 4 }, undefined)
   assert.equal(out.repositories[0].worktrees[2].serverOffline, true)
   // No pty while offline: clients detach (a session with no pty) and attach again when it is back.
   assert.equal('ptyId' in out.repositories[0].worktrees[2].sessions[0], false)
@@ -51,11 +51,11 @@ test('composeProject marks an offline worker’s rows, and leaves the input unto
 
 test('composeProject with no workers returns the project as is (same object)', () => {
   const p = { ...home(), workers: undefined }
-  assert.equal(composeProject(p, [], undefined), p)
+  assert.equal(composeProject(p, [], undefined, undefined), p)
 })
 
 test('composeProject skips a worker with no mirror yet and a repo the worker lacks', () => {
-  const out = composeProject(home(), [{ workerId: 'k1', name: 'Box', index: 1, project: null, offline: false, repoMap: {}, status: { state: 'connecting' } }], undefined)
+  const out = composeProject(home(), [{ workerId: 'k1', name: 'Box', index: 1, project: null, offline: false, repoMap: {}, status: { state: 'connecting' } }], undefined, undefined)
   assert.deepEqual(out.repositories[0].worktrees.map((w) => w.id), ['hmain', 'h1'])
 })
 
@@ -73,7 +73,7 @@ test('a worker repo mapped by two home repos shows once, under the first; the in
   const h = home()
   h.repositories.push({ id: 'hr2', name: 'r2', path: '/h/r2', branchData: {}, worktrees: [] })
   const v = view({ repoMap: { hr: 'wr', hr2: 'wr' } })
-  const out = composeProject(h, [v], undefined)
+  const out = composeProject(h, [v], undefined, undefined)
   assert.equal(out.repositories[0].worktrees.length, 3)
   assert.equal(out.repositories[1].worktrees.length, 0)
   assert.equal(ownershipIndex(h, [v]).worktrees.get('k1w').homeRepoId, 'hr')
@@ -82,7 +82,7 @@ test('a worker repo mapped by two home repos shows once, under the first; the in
 test('every attached worker has a status; one with no view is connecting', () => {
   const h = home()
   h.workers.push({ id: 'k2', url: 'ws://y', name: 'Two', accepting: true })
-  const out = composeProject(h, [view()], undefined)
+  const out = composeProject(h, [view()], undefined, undefined)
   assert.deepEqual(out.workerStatus, { k1: { state: 'connected' }, k2: { state: 'connecting' } })
 })
 
@@ -91,7 +91,7 @@ test('two workers: rows follow view order; a session without a pty is unchanged'
   h.workers.push({ id: 'k2', url: 'ws://y', name: 'Two', accepting: true })
   const p2 = workerProject()
   p2.repositories[0].worktrees[1] = wt('k2w', 'feat-c', { sessions: [session('ks2')] })
-  const out = composeProject(h, [view(), view({ workerId: 'k2', name: 'Two', index: 2, project: p2 })], undefined)
+  const out = composeProject(h, [view(), view({ workerId: 'k2', name: 'Two', index: 2, project: p2 })], undefined, undefined)
   const rows = out.repositories[0].worktrees
   assert.deepEqual(rows.map((w) => w.id), ['hmain', 'h1', 'k1w', 'k2w'])
   assert.equal('ptyId' in rows[3].sessions[0], false)
@@ -119,7 +119,7 @@ test("composeProject drops a worker row whose id, or a session id in it, is one 
     { workerId: 'k2', name: 'Two', index: 2, project: k2, offline: false, repoMap: { hr: 'wr' }, status: { state: 'connected' } }
   ]
   h.workers.push({ id: 'k2', url: 'ws://y', name: 'Two', accepting: true })
-  const rows = composeProject(h, views, undefined).repositories[0].worktrees
+  const rows = composeProject(h, views, undefined, undefined).repositories[0].worktrees
   assert.deepEqual(rows.map((r) => `${r.id}@${r.server?.id ?? 'home'}`), ['hmain@home', 'h1@home', 'k1w@k1', 'dup@k1', 'k2w@k2'])
   const idx = ownershipIndex(h, views)
   assert.equal(idx.worktrees.get('dup').workerId, 'k1', 'the first worker keeps a shared id in the index too')
@@ -139,7 +139,7 @@ test("composeProject drops a worker row whose path is one of home's worktree or 
     { workerId: 'k1', name: 'Box', index: 1, project: k1, offline: false, repoMap: { hr: 'wr' }, status: { state: 'connected' } },
     { workerId: 'k2', name: 'Two', index: 2, project: k2, offline: false, repoMap: { hr: 'wr' }, status: { state: 'connected' } }
   ]
-  const rows = composeProject(h, views, undefined).repositories[0].worktrees
+  const rows = composeProject(h, views, undefined, undefined).repositories[0].worktrees
   assert.deepEqual(rows.map((r) => `${r.id}@${r.server?.id ?? 'home'}`), ['hmain@home', 'h1@home', 'k1w@k1', 'k1s@k1', 'k2w@k2'])
 })
 
@@ -162,9 +162,15 @@ test('the index follows the overlay: a worker repo mapped by two home repos is u
 })
 
 test('composeWithIndex gives the published project and its index together; no workers: an empty index', () => {
-  const { project, index } = composeWithIndex(home(), [view()], undefined)
-  assert.deepEqual(project, composeProject(home(), [view()], undefined))
+  const { project, index } = composeWithIndex(home(), [view()], undefined, undefined)
+  assert.deepEqual(project, composeProject(home(), [view()], undefined, undefined))
   assert.equal(index.sessions.get('ks1'), 'k1')
-  const none = composeWithIndex({ ...home(), workers: undefined }, [view()], undefined)
+  const none = composeWithIndex({ ...home(), workers: undefined }, [view()], undefined, undefined)
   assert.deepEqual([none.index.worktrees.size, none.index.sessions.size], [0, 0])
+})
+
+test('composeProject sets homeLabels when given; undefined: no key', () => {
+  const labels = { detected: ['macos', 'arch:arm64'], custom: ['gpu'] }
+  assert.deepEqual(composeProject(home(), [view()], undefined, labels).homeLabels, labels)
+  assert.equal(Object.hasOwn(composeProject(home(), [view()], undefined, undefined), 'homeLabels'), false)
 })

@@ -67,8 +67,8 @@ function resetWorktree(w: Worktree): Worktree {
  * state unknown. A worktree's review draft is kept when it has the right shape.
  */
 export function resetRuntime(project: Project): Project {
-  // Worker servers: the overlay (workerStatus, homeLoad, rows with `server`) is publish-only; never kept.
-  const { workerStatus: _status, homeLoad: _load, ...rest } = project
+  // Worker servers: the overlay (workerStatus, homeLoad, homeLabels, rows with `server`) is publish-only; never kept.
+  const { workerStatus: _status, homeLoad: _load, homeLabels: _labels, ...rest } = project
   return {
     ...rest,
     repositories: project.repositories.map((r) => ({ ...r, worktrees: r.worktrees.filter((w) => !w.server).map(resetWorktree) })),

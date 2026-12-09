@@ -8,6 +8,7 @@
 // the wire dispatch context gets `workers`: MCP tools, workflows and automations never see it.
 import { createHash } from 'node:crypto'
 import type { Project, ServerLoad, WorkerEntry } from '../../../src/shared/model/types'
+import type { ServerLabels } from '../../../src/shared/serverLabels.ts'
 import type { Timers } from '../../../src/shared/client/socket.ts'
 import { ClientError } from '../../../src/shared/client/index.ts'
 import type { BridgedToolWire, WireErrorCode, WorkerToolCallEventWire } from '../../../src/shared/protocolV2.ts'
@@ -105,6 +106,8 @@ export interface HubDeps {
   newLink: (projectId: string, entry: WorkerEntry, index: number, token: string, hooks: LinkHooks, noTokenMessage?: string) => WorkerLink
   /** This server's own load, published as `homeLoad` and used by Auto; read every HOME_LOAD_POLL_MS while any project has workers, and on each Auto placement */
   homeLoad: () => ServerLoad
+  /** Server labels (L): this server's own labels, published as `homeLabels` and used by `requires`; absent: none */
+  homeLabels?: () => ServerLabels
   /** For the home load poll (default: real timers, unref'd) */
   timers?: Pick<Timers, 'setInterval' | 'clearInterval'>
   /** Called after a link change republished its project: home's attention topic reads decorated projects */
@@ -199,7 +202,7 @@ export class WorkerHub {
       const saved = new Set(project.workers.map((w) => w.id))
       const views = this.linksOf(project.id).filter((l) => saved.has(l.entry.id)).map((l) => l.view())
       this.homeLoad ??= publishedLoad(this.deps.homeLoad())
-      const { project: out, index } = composeWithIndex(project, views, this.homeLoad)
+      const { project: out, index } = composeWithIndex(project, views, this.homeLoad, this.deps.homeLabels?.())
       this.indexes.set(project.id, index)
       this.decorated.set(project.id, { source: project, out })
       return out
@@ -424,6 +427,27 @@ export class WorkerHub {
       if (!w) throw codedError('NOT_FOUND', `no worker ${workerId} in this project`)
       w.accepting = accepting
     })
+  }
+
+  /** Server labels (L): home's labels changed; each project with workers republishes. */
+  homeLabelsChanged(): void {
+    for (const [projectId, map] of this.links) if (map.size > 0) this.changed(projectId)
+  }
+
+  /** `project.setWorkerTags` / `project.detectWorkerLabels`: the worker's own server.setTags / server.detectLabels, over the link. */
+  async workerLabelsCall(projectId: string, workerId: string, method: 'server.setTags' | 'server.detectLabels', params: Record<string, unknown>): Promise<ServerLabels> {
+    const project = this.savedProject(projectId)
+    if (!project?.workers?.some((w) => w.id === workerId)) throw codedError('NOT_FOUND', `no worker ${workerId} in this project`)
+    const link = this.link(projectId, workerId)
+    const view = link?.view()
+    if (!link || !view || view.offline) throw codedError('NOT_CONNECTED', `worker ${view?.name ?? workerId} is not connected`)
+    if (view.status.labelsReadOnly) throw codedError('BAD_REQUEST', `Update ${view.name} to edit its tags`)
+    try {
+      return (await link.conn.request(method as never, params as never)) as ServerLabels
+    } catch (err) {
+      if (err instanceof ClientError) throw codedError(err.code as WireErrorCode, err.message, err.details)
+      throw err
+    }
   }
 
   /** A deleted project (project.delete): its links go, and its workers' tokens. `workerIds`: its entries, read before the delete. */
