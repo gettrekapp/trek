@@ -16,6 +16,19 @@ import {
   type McpEndpoint
 } from '../../../src/shared/plugins/agents.ts'
 
+/**
+ * Claude Code's screen while a shell it left running in the background (run_in_background) still runs: the
+ * ended turn's line ("✻ Baked for 2s · done 8:49 AM · 1 shell still running") and the footer's count
+ * ("⏵⏵ auto mode on · 1 shell · ← 1 agent · ↓ to manage"). Claude Code drops both once the shell exits, and
+ * wakes the agent then. The footer's "← 1 agent" shows with nothing running, so it doesn't count.
+ */
+const CLAUDE_BACKGROUND = [/ · \d+ [a-z ]+ still running\s*$/im, /(?:^[ \t]*|· )\d+ shells?(?: ·|[ \t]*$)/m]
+
+/** Whether the screen shows Claude Code's background shells still running (AgentProvider.backgroundWork) */
+export function claudeBackgroundWork(screen: string): boolean {
+  return CLAUDE_BACKGROUND.some((re) => re.test(screen))
+}
+
 /** "auto" is what the Claude Code UI calls auto mode; the older "acceptEdits" now shows up as edit mode. */
 export const DEFAULT_PERMISSION_MODE = 'auto'
 
@@ -141,6 +154,7 @@ export const claudeAgent: AgentProvider = {
   approvalModes: CLAUDE_PERMISSION_MODES,
   defaultApprovalMode: DEFAULT_PERMISSION_MODE,
   statusMarkers: ['esc to interrupt'],
+  backgroundWork: claudeBackgroundWork,
   decide: claudeDecide,
   command: claudeCommand,
   buildLaunch: (o, config) =>

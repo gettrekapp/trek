@@ -42,9 +42,14 @@ export function onOutput(
   return { status: nextStatus, activity: next, restartTimer: true }
 }
 
-/** The quiet timer fired. */
-export function onQuiet(status: SessionStatus, activity: Activity): { status: SessionStatus; activity: Activity } {
+/**
+ * The quiet timer fired. `background`: the screen shows work the agent left running in the background
+ * (Claude Code's background shells): its turn ended, but the agent is woken when that work ends, so a
+ * session that worked stays working, keeping the marker it saw, and settles at a later quiet without it.
+ */
+export function onQuiet(status: SessionStatus, activity: Activity, background = false): { status: SessionStatus; activity: Activity } {
   if (status !== 'working') return { status, activity }
+  if (background && activity.processingSeen) return { status, activity }
   return { status: activity.processingSeen ? 'done' : 'idle', activity: { ...activity, processingSeen: false } }
 }
 

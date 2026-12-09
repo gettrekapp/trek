@@ -824,6 +824,26 @@ test('output → working; quiet → done after a marker, idle after a repaint', 
   assert.equal(statusOf(s), 'idle')
 })
 
+test("quiet while the screen shows Claude's background shell keeps the session working; done once it is gone", async (t) => {
+  const s = setup(t)
+  s.sessions.start({ projectId: s.projectId, worktreeId: 'wx', ...size })
+  const proc = s.spawned[0]
+  proc.emit('Thinking… (esc to interrupt)')
+  await s.sessions.terminals.settledAll()
+  // The turn ends with a shell left running in the background (Claude Code wakes the agent when it exits)
+  proc.emit('\x1b[2J\x1b[H✻ Baked for 2s · done 8:49 AM · 1 shell still running\r\n❯ \r\n  ⏵⏵ auto mode on · 1 shell · ← 1 agent · ↓ to manage')
+  await s.sessions.terminals.settledAll()
+  fireQuiet(s)
+  assert.equal(statusOf(s), 'working')
+  assert.deepEqual(attention(s), [])
+  assert.equal(quietJobs(s).length, 0, 'no timer until the screen changes again')
+  // The shell exits: Claude rewrites the line, and with nothing else to do the session settles as done
+  proc.emit('\x1b[2J\x1b[H✻ Baked for 2s · done 8:49 AM\r\n❯ \r\n  ⏵⏵ auto mode on (shift+tab to cycle) · ← 1 agent')
+  await s.sessions.terminals.settledAll()
+  fireQuiet(s)
+  assert.equal(statusOf(s), 'done')
+})
+
 test('a bell sets attention and lists it; real input clears it, a terminal reply does not', async (t) => {
   const s = setup(t)
   const { ptyId, sessionId } = s.sessions.start({ projectId: s.projectId, worktreeId: 'wx', ...size })

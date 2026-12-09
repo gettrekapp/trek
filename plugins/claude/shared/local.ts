@@ -2,7 +2,7 @@
 // against a local model's Anthropic-compatible endpoint (Ollama, LM Studio), so session ids, resume,
 // MCP and system prompts all work as for Claude.
 import { setting, type AgentConfig, type AgentModel, type AgentProvider } from '../../../src/shared/plugins/agents.ts'
-import { buildClaudeLaunch, CLAUDE_PERMISSION_MODES, DEFAULT_PERMISSION_MODE } from './claude.ts'
+import { buildClaudeLaunch, CLAUDE_PERMISSION_MODES, claudeBackgroundWork, DEFAULT_PERMISSION_MODE } from './claude.ts'
 
 export type LocalBackend = 'ollama' | 'lmstudio'
 
@@ -40,6 +40,8 @@ export const localAgent: AgentProvider = {
   approvalModes: CLAUDE_PERMISSION_MODES,
   defaultApprovalMode: DEFAULT_PERMISSION_MODE,
   statusMarkers: ['esc to interrupt'],
+  // Local runs Claude Code too
+  backgroundWork: claudeBackgroundWork,
   command: localCommand,
   buildLaunch: (o, config) => {
     const { backend, baseUrl } = localEndpoint(config)

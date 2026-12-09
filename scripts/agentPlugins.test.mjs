@@ -212,6 +212,7 @@ test('agentProblem: usage and listModels, when given, must be functions', () => 
   assert.equal(agentProblem({ ...base, usage: async () => ({ limits: [], models: [], series: [] }) }), null)
   assert.equal(agentProblem({ ...base, usage: 'yes' }), 'has a usage that is not a function')
   assert.equal(agentProblem({ ...base, listModels: {} }), 'has a listModels that is not a function')
+  assert.equal(agentProblem({ ...base, backgroundWork: /shell/ }), 'has a backgroundWork that is not a function')
 })
 
 test("Claude's decide reply reads the envelope strictly: errors first, login-shell noise before it, no type no envelope", () => {

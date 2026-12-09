@@ -1173,6 +1173,23 @@ export class SessionManager {
 
   // ---- live status ----
 
+  /**
+   * Whether the session's screen shows work its agent left running in the background (its agent's
+   * backgroundWork; false without one, or when it throws): an ended turn there isn't done.
+   */
+  private backgroundWork(agentId: string, ptyId: string): boolean {
+    const registry = this.deps.agents
+    if (!registry.has(agentId) && !registry.has(DEFAULT_AGENT_ID)) return false
+    const check = registry.get(agentId).backgroundWork
+    if (!check || !this.terminals.has(ptyId)) return false
+    try {
+      return check(this.terminals.visible(ptyId)) === true
+    } catch (err) {
+      console.warn(`agent ${agentId}: backgroundWork failed`, err)
+      return false
+    }
+  }
+
   /** The agent's status markers; none when the server has neither it nor the default agent (pty output must never throw). */
   private statusMarkers(agentId: string): readonly string[] {
     const registry = this.deps.agents
@@ -1229,7 +1246,7 @@ export class SessionManager {
     entry.quiet = undefined
     const session = this.sessionOf(owner)
     if (!session) return
-    const r = onQuiet(session.status, entry.activity)
+    const r = onQuiet(session.status, entry.activity, session.status === 'working' && entry.activity.processingSeen && this.backgroundWork(session.llm.provider, ptyId))
     entry.activity = r.activity
     if (r.status !== session.status) this.setStatus(owner, r.status, 'quiet')
   }
