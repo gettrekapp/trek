@@ -8,6 +8,8 @@ import { useAppServerLinks } from '../useAppServerLinks'
 import { pickedServer, serverChoices } from '../v2/workers'
 import { usePrProviders, usePrProvidersKnown } from '../plugins/usePrProviders'
 import { parsePrWith } from '../../../shared/plugins/pullRequests.ts'
+import { useHomeLabels } from './settings/useHomeLabels'
+import { requirementsProblem, suggestLabels } from '../v2/serverLabelsUi'
 
 interface Props {
   repoId: string
@@ -41,7 +43,14 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
   const ownEntry = useAppStore((s) => s.serverWindow?.serverEntryId ?? '')
   const ownLink = appServers.servers?.find((s) => s.id === ownEntry)
   const homeName = ownLink?.serverName || ownLink?.name || 'This server'
-  const choices = serverChoices(project, repoId, homeName)
+  const home = useHomeLabels()
+  const projectWithLabels = { ...project, homeLabels: project.homeLabels ?? home.labels }
+  const [requires, setRequires] = useState<string[]>([])
+  const [reqInput, setReqInput] = useState('')
+  const hasWorkers = (project.workers ?? []).length > 0
+  const choices = serverChoices(projectWithLabels, repoId, homeName, requires)
+  const autoBlocked =
+    requires.length > 0 && choices.length > 0 && (choices[0].disabled || (!hasWorkers && choices[1].disabled))
   const [server, setServer] = useState('auto')
   const fallback = pickedServer(choices, server)
   useEffect(() => {
@@ -93,7 +102,8 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
         branch,
         createBranch: !baseExisting,
         // What the picker offers now (the effect that resets the pick lands a render later)
-        ...(choices.length > 0 ? { server: fallback } : {})
+        ...(choices.length > 0 ? { server: fallback } : {}),
+        ...(requires.length > 0 ? { requires } : {})
       })
       await addInstance({ path })
     } catch (err) {
@@ -158,6 +168,57 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
                 </select>
               </label>
             )}
+            {(fallback === 'auto' || !hasWorkers) && (
+              <div className="create-requires">
+                <span className="settings-desc">Needs labels</span>
+                {requires.map((r) => (
+                  <span key={r} className="server-label-chip custom">
+                    {r}
+                    <button type="button" aria-label={`Remove ${r}`} onClick={() => setRequires(requires.filter((x) => x !== r))}>
+                      ×
+                    </button>
+                  </span>
+                ))}
+                <input
+                  className="server-label-input"
+                  list="needs-labels-suggestions"
+                  value={reqInput}
+                  placeholder="e.g. macos, xcode>=27"
+                  aria-label="Needs labels"
+                  onChange={(e) => setReqInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key !== 'Enter' || reqInput.trim() === '') return
+                    e.preventDefault()
+                    const next = [...requires, reqInput.trim().toLowerCase()]
+                    if (requirementsProblem(next) === null) {
+                      setRequires([...new Set(next)])
+                      setReqInput('')
+                    }
+                  }}
+                />
+                <datalist id="needs-labels-suggestions">
+                  {suggestLabels(
+                    [projectWithLabels.homeLabels, ...Object.values(project.workerStatus ?? {}).map((st) => st.labels)],
+                    requires
+                  ).map((sg) => (
+                    <option key={sg} value={sg} />
+                  ))}
+                </datalist>
+                {reqInput.trim() !== '' && requirementsProblem([reqInput.trim()]) && (
+                  <span className="settings-desc settings-warn">{requirementsProblem([reqInput.trim()])}</span>
+                )}
+              </div>
+            )}
+            {autoBlocked && (
+              <p className="settings-warn">
+                No server has {requires.join(', ')}.{' '}
+                {choices
+                  .slice(1)
+                  .filter((c) => c.disabled)
+                  .map((c) => `${c.label}: ${c.detail}`)
+                  .join('; ')}
+              </p>
+            )}
             <div className="create-row">
               <input
                 type="text"
@@ -182,7 +243,7 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
                 />
                 use existing branch
               </label>
-              <button disabled={creating || !newBranch.trim()} onClick={() => void createNew()}>
+              <button disabled={creating || !newBranch.trim() || autoBlocked} onClick={() => void createNew()}>
                 {creating ? 'Creating…' : 'Create'}
               </button>
             </div>
@@ -192,7 +253,11 @@ export function AddWorktreeModal({ repoId, onClose }: Props): React.JSX.Element 
                 from origin&apos;s default branch.
               </p>
             ) : choices.length > 0 && fallback === 'auto' ? (
-              <p className="muted">Auto picks the server with the fewest running agents, then the lowest load.</p>
+              <p className="muted">
+                {requires.length > 0
+                  ? 'Auto picks among the servers with these labels: the fewest running agents, then the lowest load.'
+                  : 'Auto picks the server with the fewest running agents, then the lowest load.'}
+              </p>
             ) : (
               <p className="muted">
                 New worktrees are created next to the repository as{' '}

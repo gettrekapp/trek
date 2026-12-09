@@ -5268,6 +5268,12 @@ input.plugin-switch:checked {
   gap: 10px;
 }
 
+.create-requires {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
 .create-server {
   display: flex;
   align-items: center;
