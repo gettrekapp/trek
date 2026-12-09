@@ -25,6 +25,7 @@ export interface ProbeDeps {
   exists: (path: string) => boolean
   env: Record<string, string | undefined>
   homedir: string
+  warn?: (message: string) => void
 }
 
 export type PluginLabels = () => string[] | Promise<string[]>
@@ -36,7 +37,19 @@ export interface DetectDeps extends ProbeDeps {
   warn: (message: string) => void
 }
 
-const firstLine = (s: string): string => s.split(/\r?\n/)[0]?.trim() ?? ''
+const lineMatch = (s: string, re: RegExp): string | undefined => {
+  for (const line of s.split(/\r?\n/)) {
+    const m = re.exec(line.trim())
+    if (m) return m[1]
+  }
+  return undefined
+}
+/** versioned(), warning once when a probe's command ran but gave no version */
+const found = (d: ProbeDeps, name: string, version: string | undefined): string[] => {
+  const labels = versioned(name, version)
+  if (labels.length === 0) d.warn?.(`[labels] ${name}: could not read a version from its output`)
+  return labels
+}
 const versioned = (name: string, version: string | undefined): string[] => {
   const v = version?.toLowerCase()
   return v && isLabel(`${name}:${v}`) ? [`${name}:${v}`] : []
@@ -44,8 +57,8 @@ const versioned = (name: string, version: string | undefined): string[] => {
 
 export async function probeOs(d: ProbeDeps): Promise<string[]> {
   if (d.platform === 'darwin') {
-    const v = await d.exec('sw_vers', ['-productVersion']).then(firstLine, () => '')
-    return ['macos', ...versioned('macos', v)]
+    const out = await d.exec('sw_vers', ['-productVersion']).catch(() => null)
+    return out === null ? ['macos'] : ['macos', ...found(d, 'macos', lineMatch(out, /^(\d+(?:\.\d+)*)$/))]
   }
   if (d.platform === 'win32') {
     const build = Number((d.release ?? '').split('.')[2])
@@ -56,7 +69,7 @@ export async function probeOs(d: ProbeDeps): Promise<string[]> {
     const text = await d.readFile('/etc/os-release').catch(() => '')
     const field = (key: string): string | undefined => {
       const m = new RegExp(`^${key}=(.*)$`, 'm').exec(text)
-      return m ? m[1].trim().replace(/^"(.*)"$/, '$1').toLowerCase() : undefined
+      return m ? m[1].trim().replace(/^(["'])(.*)\1$/, '$2').toLowerCase() : undefined
     }
     const id = field('ID')
     if (!id || !isLabel(id)) return ['linux']
@@ -73,24 +86,23 @@ export async function probeXcode(d: ProbeDeps): Promise<string[]> {
   if (d.platform !== 'darwin') return []
   const out = await d.exec('xcodebuild', ['-version']).catch(() => null)
   if (out === null) return []
-  const m = /^Xcode\s+([\d.]+)/.exec(firstLine(out))
-  return ['xcode', ...versioned('xcode', m?.[1])]
+  return ['xcode', ...found(d, 'xcode', /^Xcode\s+([\d.]+)/m.exec(out)?.[1])]
 }
 
 export async function probeDocker(d: ProbeDeps): Promise<string[]> {
   const out = await d.exec('docker', ['--version']).catch(() => null)
   if (out === null) return []
-  return ['docker', ...versioned('docker', /version\s+([\d.]+)/i.exec(out)?.[1])]
+  return ['docker', ...found(d, 'docker', /Docker version\s+([\d.]+)/i.exec(out)?.[1])]
 }
 
 export async function probeNode(d: ProbeDeps): Promise<string[]> {
   const out = await d.exec('node', ['--version']).catch(() => null)
-  return out === null ? [] : versioned('node', /^v?([\d.]+)/.exec(firstLine(out))?.[1])
+  return out === null ? [] : found(d, 'node', lineMatch(out, /^v?(\d+\.[\d.]+)$/))
 }
 
 export async function probeGh(d: ProbeDeps): Promise<string[]> {
   const out = await d.exec('gh', ['--version']).catch(() => null)
-  return out === null ? [] : versioned('gh', /version\s+([\d.]+)/.exec(firstLine(out))?.[1])
+  return out === null ? [] : found(d, 'gh', /gh version\s+([\d.]+)/.exec(out)?.[1])
 }
 
 export function probeAndroidSdk(d: Pick<ProbeDeps, 'env' | 'exists' | 'homedir' | 'platform'>): string[] {
@@ -144,7 +156,7 @@ export function realExec(platform: string = process.platform): ProbeExec {
         else {
           const shell = process.env.SHELL || '/bin/sh'
           const line = [command, ...args].map((a) => shellQuote(a)).join(' ')
-          execFile(commandPath(shell), ['-lc', line], hidden({ timeout: PROBE_TIMEOUT_MS }), done)
+          execFile(commandPath(shell), ['-ilc', line], hidden({ timeout: PROBE_TIMEOUT_MS }), done)
         }
       } catch (err) {
         reject(err as Error)

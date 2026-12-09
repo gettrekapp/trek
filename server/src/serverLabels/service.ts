@@ -46,14 +46,21 @@ export class ServerLabelsService {
 
   /** Runs a pass (one shared while in flight); notifies only when the detected list changed. */
   detect(): Promise<ServerLabels> {
-    this.pass ??= this.deps.detect().then((found) => {
-      this.pass = null
-      const changed = !same(found, this.detected)
-      this.detected = found
-      this.ready = true
-      if (changed) this.emit()
-      return this.current()
-    })
+    this.pass ??= this.deps.detect().then(
+      (found) => {
+        this.pass = null
+        const changed = !same(found, this.detected)
+        this.detected = found
+        this.ready = true
+        if (changed) this.emit()
+        return this.current()
+      },
+      (err) => {
+        this.pass = null
+        console.warn(`[labels] detection failed: ${err instanceof Error ? err.message : String(err)}`)
+        return this.current()
+      }
+    )
     return this.pass
   }
 

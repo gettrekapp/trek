@@ -82,3 +82,30 @@ test('detectLabels: a plugin that never answers is cut off by the timeout', asyn
   const labels = await detectLabels({ ...base, platform: 'linux', arch: 'x64', timeoutMs: 20, plugins: [() => new Promise(() => {})], warn() {} })
   assert.deepEqual(labels, ['linux', 'x64'])
 })
+
+test('parsers find their line among startup-file noise', async () => {
+  const noise = 'Last login: Tue Dec  9 10:00:00 on ttys001\nnvm is ready\n'
+  const exec = execOf({
+    'sw_vers -productVersion': `${noise}26.1\n`,
+    'xcodebuild -version': `${noise}Xcode 27.2\nBuild version 18C5045a\n`,
+    'node --version': `${noise}v22.11.0\n`,
+    'gh --version': `${noise}gh version 2.63.0 (2024-11-27)\n`,
+    'docker --version': `${noise}Docker version 27.3.1, build ce12230\n`
+  })
+  assert.deepEqual(await probeOs({ ...base, platform: 'darwin', exec }), ['macos', 'macos:26.1'])
+  assert.deepEqual(await probeXcode({ ...base, platform: 'darwin', exec }), ['xcode', 'xcode:27.2'])
+  assert.deepEqual(await probeNode({ ...base, exec }), ['node:22.11.0'])
+  assert.deepEqual(await probeGh({ ...base, exec }), ['gh:2.63.0'])
+  assert.deepEqual(await probeDocker({ ...base, exec }), ['docker', 'docker:27.3.1'])
+})
+
+test('Linux: single-quoted os-release values are unquoted', async () => {
+  assert.deepEqual(await probeOs({ ...base, platform: 'linux', readFile: async () => "ID='arch'\n" }), ['linux', 'arch'])
+})
+
+test('a probe whose command ran but printed no version warns once', async () => {
+  const warnings = []
+  const exec = execOf({ 'xcodebuild -version': 'garbage\n' })
+  assert.deepEqual(await probeXcode({ ...base, platform: 'darwin', exec, warn: (m) => warnings.push(m) }), ['xcode'])
+  assert.deepEqual(warnings, ['[labels] xcode: could not read a version from its output'])
+})
