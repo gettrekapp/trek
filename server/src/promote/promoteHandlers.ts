@@ -1137,7 +1137,7 @@ interface ForwardedRow {
 /** 2c-2b: the row a requested promote is forwarded for, as the combined view has it now. Never throws */
 function forwardedRow(ctx: V2Context, p: { projectId?: unknown; worktreeId?: unknown }): ForwardedRow | undefined {
   try {
-    const project = ctx.workers?.decorate(ctx.projects.require(p.projectId))
+    const project = ctx.workers?.decoratedFor(ctx.projects.require(p.projectId))
     for (const repo of project?.repositories ?? []) {
       const row = repo.worktrees.find((w) => w.id === p.worktreeId)
       if (row) return { projectId: project!.id, repoId: repo.id, branch: row.branch }

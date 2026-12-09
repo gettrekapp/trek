@@ -553,7 +553,7 @@ try {
   // The worker's hidden project, from its MCP file as read in section 3
   const workerProjectId = access.projectId
   check('worktree.primaryFree from a client through home is UNAUTHORIZED', await refused(home.sdk.request('worktree.primaryFree', { projectId, repoId, server: workerId })), 'UNAUTHORIZED')
-  check('stack.usageInternal from a client through home is UNAUTHORIZED', await refused(home.sdk.request('stack.usageInternal', { projectId })), 'UNAUTHORIZED')
+  check('stack.usageInternal from a client through home is UNAUTHORIZED', await refused(home.sdk.request('stack.usageInternal', { projectId, server: workerId })), 'UNAUTHORIZED')
   check("worktree.primaryFree on the worker with the worker's own token is UNAUTHORIZED", await refused(worker.sdk.request('worktree.primaryFree', { projectId: workerProjectId, repoId: 'app' })), 'UNAUTHORIZED')
   check("stack.usageInternal on the worker with the worker's own token is UNAUTHORIZED", await refused(worker.sdk.request('stack.usageInternal', { projectId: workerProjectId })), 'UNAUTHORIZED')
 

@@ -252,8 +252,8 @@ test("M: an agent's request forwarded to a worker records promoted on home's his
   s.ctx.history = new HistoryStore(join(s.dir, 'history'))
   const workers = {
     ...fakeWorkers([], { ok: true, result: { worktreeId: 'kmain', moved: [], notes: [] } }),
-    // The combined view: the worker's row kw on feat/mac in the same repository
-    decorate: (project) => ({
+    // The combined view (decoratedFor, as forwardedRow reads it): the worker's row kw on feat/mac in the same repository
+    decoratedFor: (project) => ({
       ...project,
       repositories: project.repositories.map((r) => ({ ...r, worktrees: [...r.worktrees, { id: 'kw', name: 'feat/mac', path: '/mac/kw', branch: 'feat/mac', isMain: false, sessions: [], server: { id: 'wk1', name: 'mac-mini' } }] }))
     })
@@ -281,7 +281,7 @@ test("U: the forwarded promote's history line takes the row's branch from before
       return { ok: true, result: { worktreeId: 'kmain', moved: [], notes: [] } }
     },
     // The worker's promote moved kw into its main checkout: its next snapshot has no kw row any more
-    decorate: (project) => answered ? project : ({
+    decoratedFor: (project) => answered ? project : ({
       ...project,
       repositories: project.repositories.map((r) => ({ ...r, worktrees: [...r.worktrees, { id: 'kw', name: 'feat/mac', path: '/mac/kw', branch: 'feat/mac', isMain: false, sessions: [], server: { id: 'wk1', name: 'mac-mini' } }] }))
     })
