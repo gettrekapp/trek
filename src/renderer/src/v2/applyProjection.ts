@@ -56,6 +56,11 @@ export function applyV2Project(project: Project, ptys: PtyStream): void {
   if (orderWriteBack && backend.kind === 'v2') orderWrite.offer(project.id, orderWriteBack, (order) => backend.worktrees.writeOrder(order))
 }
 
+/** The link to the server came up again (a reconnect): an order write-back that gave up on a down link may try again */
+export function v2OrderWriteBackConnected(): void {
+  orderWrite.connected()
+}
+
 /** The server window went away: forget the ids (the caller disposes the terminals). */
 export function clearV2Projection(): void {
   currentIds = null

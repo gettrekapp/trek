@@ -12,6 +12,11 @@ const TRANSIENT = new Set(['NOT_CONNECTED', 'TIMEOUT'])
 export interface OrderWriteBack {
   /** The projection has an order to write back: sends it unless this project's is written, in flight, or given up on */
   offer(projectId: string, order: string[], write: (order: string[]) => Promise<void>): void
+  /**
+   * The link came up again: a write that ran out of tries on a down link gets a few more. One that went through, is in
+   * flight, or was refused stays as it is.
+   */
+  connected(): void
   /** The window left the server: forget everything */
   reset(): void
 }
@@ -36,6 +41,9 @@ export function createOrderWriteBack(): OrderWriteBack {
         // Tried again on a later projection only when the failure may pass, and while the window is still on that project.
         if (project === projectId && TRANSIENT.has(errorCode(err) ?? '')) settled = false
       })
+    },
+    connected() {
+      tries = 0
     },
     reset() {
       project = null

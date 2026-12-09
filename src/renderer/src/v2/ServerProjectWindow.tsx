@@ -5,7 +5,7 @@ import { backendChanged } from '../backend'
 import { connectServerEntry, dropServerEntry } from './serverClients'
 import { shouldReconnect, shouldReconnectOnMove } from './appServerLinks'
 import { useAppServerLinks } from '../useAppServerLinks'
-import { applyV2Project } from './applyProjection'
+import { applyV2Project, v2OrderWriteBackConnected } from './applyProjection'
 import { errorText } from './errors'
 import { projectGone, watchesServerTopic } from './projectWatch'
 import { V2Workspace } from './V2Workspace'
@@ -156,8 +156,12 @@ function ServerProjectTree({
       useAppStore.getState().setServerLink(change.status)
       // The welcome's capabilities may have changed the backend's features.
       backendChanged()
-      // Attaches that failed while the link was down go again now, not after their back-off.
-      if (change.status === 'connected') retryV2Terminals()
+      // Attaches that failed while the link was down go again now, not after their back-off; and the saved order's
+      // write-back, out of tries while the link was down, gets a few more.
+      if (change.status === 'connected') {
+        retryV2Terminals()
+        v2OrderWriteBackConnected()
+      }
     }
     setStatus(currentStatus(connection))
     if (isCurrent()) useAppStore.getState().setServerLink(connection.status)

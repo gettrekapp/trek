@@ -56,3 +56,32 @@ test('reset (the window left the server) lets the next window try again', async 
   writer.offer('p1', ['x'], refuse)
   assert.equal(sent.length, 2)
 })
+
+test('a reconnect gives a write that ran out of tries on a down link a few more; a done or refused one is not resent', async () => {
+  const sent = []
+  const writer = createOrderWriteBack()
+  const failing = (code) => async (order) => {
+    sent.push(order)
+    throw coded(code)
+  }
+  for (let i = 0; i < ORDER_WRITE_TRIES + 2; i++) {
+    writer.offer('p1', ['x'], failing('NOT_CONNECTED'))
+    await settle()
+  }
+  assert.equal(sent.length, ORDER_WRITE_TRIES, 'out of tries while the link is down')
+  writer.connected()
+  const ok = async (order) => void sent.push(order)
+  writer.offer('p1', ['x'], ok)
+  await settle()
+  assert.equal(sent.length, ORDER_WRITE_TRIES + 1, 'sent again once the link is back')
+  writer.connected()
+  writer.offer('p1', ['x'], ok)
+  assert.equal(sent.length, ORDER_WRITE_TRIES + 1, 'a write that went through is not resent on the next reconnect')
+  // A refusal stays refused across reconnects
+  writer.offer('p2', ['y'], failing('BAD_REQUEST'))
+  await settle()
+  writer.connected()
+  writer.offer('p2', ['y'], failing('BAD_REQUEST'))
+  await settle()
+  assert.equal(sent.length, ORDER_WRITE_TRIES + 2)
+})
