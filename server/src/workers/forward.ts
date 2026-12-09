@@ -19,6 +19,8 @@ export const FORWARDED: ReadonlySet<string> = new Set([
   'worktree.diff',
   'worktree.commits',
   'worktree.dirty',
+  'worktree.exec',
+  'worktree.execCancel',
   'session.start',
   'session.restart',
   'session.close',
@@ -47,8 +49,21 @@ export const EXEC_MAX_MS = 120 * 60_000
 /** 2c-2a: home waits this much past a `worktree.exec`'s own timeout for the worker's answer */
 export const EXEC_GRACE_MS = 30_000
 
+/**
+ * 2c-2a: forwarded only for home's own callers (WorkerHub.routeInternal: the workflow env's Run command). A client's
+ * wire call naming a worker row is refused: home's link token would run any client's command on the worker
+ */
+export const INTERNAL_ONLY: ReadonlySet<string> = new Set(['worktree.exec', 'worktree.execCancel'])
+
+/** 2c-2a: how long home waits for a worktree.exec: its own timeout (bounded by EXEC_MAX_MS) and EXEC_GRACE_MS */
+function execWaitMs(timeoutMs: unknown): number {
+  const own = Number.isInteger(timeoutMs) && (timeoutMs as number) >= 1 ? Math.min(timeoutMs as number, EXEC_MAX_MS) : EXEC_MAX_MS
+  return own + EXEC_GRACE_MS
+}
+
 /** The timeout of a call forwarded to a worker; undefined: the SDK's default (60 s). */
 export function forwardTimeoutMs(method: string, params: Record<string, unknown>): number | undefined {
+  if (method === 'worktree.exec') return execWaitMs(params.timeoutMs)
   if (method === 'worktree.create') return CREATE_TIMEOUT_MS
   if (method === 'worktree.remove' && Array.isArray(params.teardown) && params.teardown.length > 0) return TEARDOWN_REQUEST_TIMEOUT_MS
   if (method === 'worktree.pull' || method === 'worktree.push') return GIT_SYNC_TIMEOUT_MS

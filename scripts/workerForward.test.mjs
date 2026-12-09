@@ -7,7 +7,7 @@ import { ClientError } from '../src/shared/client/index.ts'
 import { ProjectState } from '../server/src/projects/state.ts'
 import { TopicHub } from '../server/src/topicHub.ts'
 import { responseRev } from '../server/src/v2.ts'
-import { CREATE_TIMEOUT_MS, FORWARDED, GIT_SYNC_TIMEOUT_MS, REV_WAIT_MS, classify, createWithoutHub, forwardTimeoutMs, homeCreateAnswer, rewriteParams } from '../server/src/workers/forward.ts'
+import { CREATE_TIMEOUT_MS, EXEC_GRACE_MS, EXEC_MAX_MS, FORWARDED, GIT_SYNC_TIMEOUT_MS, INTERNAL_ONLY, REV_WAIT_MS, classify, createWithoutHub, forwardTimeoutMs, homeCreateAnswer, rewriteParams } from '../server/src/workers/forward.ts'
 import { TEARDOWN_REQUEST_TIMEOUT_MS } from '../src/shared/teardown.ts'
 import { WorkerHub } from '../server/src/workers/hub.ts'
 import { fakeServer, fakeTimers } from './clientFakes.mjs'
@@ -620,4 +620,45 @@ test('session.requestDecision (2c-1) is forwarded to a worker that has it; an ol
 test('workflow.run (2c-1) naming a worker worktree is home\'s to answer, not refused', () => {
   assert.equal(classify('workflow.run', { projectId: 'hp', workflowId: 'w', worktreeId: 'kw' }, idx, byIndex), undefined)
   assert.deepEqual(classify('workflow.save', { projectId: 'hp', worktreeId: 'kw' }, idx, byIndex), { kind: 'refuse' }, 'other methods are still refused')
+})
+
+const execParams = (s, over = {}) => ({ projectId: s.projectId, worktreeId: 'kw', command: 'pwd', env: { TREK_WF_1: 'x' }, timeoutMs: 60_000, callId: 'c1', ...over })
+
+test('2c-2a: worktree.exec is forwarded for home\'s own callers with its timeout plus 30 s; execCancel by its worktree', async () => {
+  const s = setup()
+  const done = { exitCode: 0, stdout: '/w/feat\n', stderr: '', timedOut: false, stopped: false }
+  s.link.reply = async () => ({ result: done })
+  assert.deepEqual(await s.workers.routeInternal('worktree.exec', execParams(s)), { ok: true, result: done })
+  assert.deepEqual(s.link.calls.at(-1), { method: 'worktree.exec', params: { ...execParams(s), projectId: 'wp' }, opts: { timeoutMs: 60_000 + EXEC_GRACE_MS } })
+  s.link.reply = async () => ({ result: null })
+  assert.deepEqual(await s.workers.routeInternal('worktree.execCancel', { projectId: s.projectId, worktreeId: 'kw', callId: 'c1' }), { ok: true, result: null })
+  assert.deepEqual([s.link.calls.at(-1).method, s.link.calls.at(-1).params, s.link.calls.at(-1).opts.timeoutMs], ['worktree.execCancel', { projectId: 'wp', worktreeId: 'kw', callId: 'c1' }, undefined])
+  assert.equal(forwardTimeoutMs('worktree.exec', { timeoutMs: EXEC_MAX_MS * 2 }), EXEC_MAX_MS + EXEC_GRACE_MS, 'bounded by Run command\'s maximum')
+  assert.equal(forwardTimeoutMs('worktree.exec', { timeoutMs: 'x' }), EXEC_MAX_MS + EXEC_GRACE_MS)
+  assert.deepEqual(classify('worktree.execCancel', { projectId: 'hp', worktreeId: 'kw', callId: 'c' }, idx, byIndex), { kind: 'forward', workerId: 'k1' })
+  assert.deepEqual([...INTERNAL_ONLY].sort(), ['worktree.exec', 'worktree.execCancel'])
+})
+
+test("2c-2a: a client's worktree.exec naming a worker row is UNAUTHORIZED at home, and nothing is sent; a home row's is home's", async () => {
+  const s = setup()
+  const before = s.link.calls.length
+  const out = await s.route('worktree.exec', execParams(s))
+  assert.deepEqual([out.ok, out.error.code, out.error.message], [false, 'UNAUTHORIZED', "worktree.exec on a worker is the home server's own (its Run command steps)"])
+  assert.equal((await s.route('worktree.execCancel', { worktreeId: 'kw', callId: 'c1' })).error.code, 'UNAUTHORIZED')
+  assert.equal(s.link.calls.length, before)
+  assert.equal(s.route('worktree.exec', execParams(s, { worktreeId: 'hw' })), undefined, "home's handler answers it (and refuses any token but a home link)")
+})
+
+test('2c-2a: an older worker (no worktreeExec) answers the update message; a worker that drops mid-call is NOT_CONNECTED', async () => {
+  const s = setup()
+  s.link.has = (cap) => cap !== 'worktreeExec'
+  const before = s.link.calls.length
+  assert.deepEqual(await s.workers.routeInternal('worktree.exec', execParams(s)), {
+    ok: false, error: { code: 'BAD_REQUEST', message: `${s.link.entry.name} needs an update to run commands`, details: { reason: 'worker' } }
+  })
+  assert.equal(s.link.calls.length, before, 'nothing was sent')
+  s.link.has = () => true
+  s.link.reply = async () => { throw new ClientError('NOT_CONNECTED', 'the connection closed') }
+  const lost = await s.workers.routeInternal('worktree.exec', execParams(s))
+  assert.deepEqual([lost.ok, lost.error.code], [false, 'NOT_CONNECTED'])
 })

@@ -18,7 +18,7 @@ import type { ProjectState } from '../projects/state.ts'
 import type { SecretFile } from '../secrets.ts'
 import type { TerminalSink } from '../sessions/terminalHost.ts'
 import { isRecord } from '../validate.ts'
-import { REV_WAIT_MS, badServer, classify, forwardTimeoutMs, refusal, rewriteParams } from './forward.ts'
+import { INTERNAL_ONLY, REV_WAIT_MS, badServer, classify, forwardTimeoutMs, refusal, rewriteParams } from './forward.ts'
 import type { WorkerLink } from './link.ts'
 import { composeWithIndex, type OwnershipIndex } from './overlay.ts'
 import { pickServer, placeWithLabels, type LabelCandidate, type PlacementCandidate } from './placement.ts'
@@ -501,7 +501,7 @@ export class WorkerHub {
    * usual). Home's own calls are undefined synchronously, so they still answer in the same tick.
    * `ptys` is the calling connection, for the pty relay.
    */
-  route(method: string, params: unknown, ptys: PtyRelaySink): Promise<Outcome> | Outcome | undefined {
+  route(method: string, params: unknown, ptys: PtyRelaySink, internal = false): Promise<Outcome> | Outcome | undefined {
     const p = isRecord(params) ? params : {}
     const projectId = typeof p.projectId === 'string' ? p.projectId : undefined
     if (method === 'worktree.create') return projectId ? this.routeCreate(projectId, p) : undefined
@@ -513,6 +513,10 @@ export class WorkerHub {
     if (route.kind === 'missing') return { ok: false, error: { code: 'NOT_FOUND', message: `No pty ${String(p.ptyId)}` } }
     if (route.kind === 'refuse') return refusal(method)
     if (route.kind === 'pty') return this.ptyCall(method, route, p, ptys)
+    // 2c-2a: worktree.exec / execCancel reach a worker for home's own Run command steps only
+    if (!internal && INTERNAL_ONLY.has(method)) {
+      return { ok: false, error: { code: 'UNAUTHORIZED', message: `${method} on a worker is the home server's own (its Run command steps)` } }
+    }
     return this.forward(projectId!, route.workerId, method, p)
   }
 
@@ -525,7 +529,7 @@ export class WorkerHub {
    */
   routeInternal(method: string, params: unknown): Promise<Outcome> | Outcome | undefined {
     if (method.startsWith('pty.')) return undefined
-    return this.route(method, params, WorkerHub.NO_SINK)
+    return this.route(method, params, WorkerHub.NO_SINK, true)
   }
 
   /** 2c-1: whether a project's worker is linked and connected now (offline until its first snapshot: no rows yet) */
@@ -702,6 +706,10 @@ export class WorkerHub {
     // 2c-1: a worker from before session.requestDecision can't take it: say which one needs the update
     if (method === 'session.requestDecision' && !link.has(CAPABILITY.sessionRequestDecision)) {
       return { ok: false, error: { code: 'BAD_REQUEST', message: `${link.view().name} needs an update to ask for decisions`, details: { reason: 'worker' } } }
+    }
+    // 2c-2a: a worker from before worktree.exec can't run home's Run command steps
+    if (INTERNAL_ONLY.has(method) && !link.has(CAPABILITY.worktreeExec)) {
+      return { ok: false, error: { code: 'BAD_REQUEST', message: `${link.view().name} needs an update to run commands`, details: { reason: 'worker' } } }
     }
     try {
       const params = rewriteParams(p, link.boundProjectId, link.view().repoMap)
