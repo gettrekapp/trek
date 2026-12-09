@@ -187,3 +187,11 @@ test("2c-2b: the phone's row tag: primary on home's main, 'main checkout · <nam
   assert.equal(mainTagText({ isMain: true }), 'primary')
   assert.equal(mainTagText({ isMain: true, server: { id: 'w1', name: 'Server B' } }), 'main checkout · Server B')
 })
+
+test("2c-2b: Promote on a worker's row is 'offline' (shown disabled) while the row's worker is offline", () => {
+  const welcome = { capabilities: ['promote'] }
+  const project = { workerStatus: { w1: { state: 'connected', capabilities: ['workerPromote'] }, w2: { state: 'connected' } } }
+  assert.equal(canPromoteRow(welcome, project, { server: { id: 'w1' }, serverOffline: true }), 'offline')
+  assert.equal(canPromoteRow(welcome, project, { server: { id: 'w2' }, serverOffline: true }), 'offline', 'offline before update')
+  assert.equal(canPromoteRow({ capabilities: [] }, project, { server: { id: 'w1' }, serverOffline: true }), 'no')
+})

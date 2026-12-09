@@ -501,14 +501,15 @@ export default function WorktreeScreen(): React.JSX.Element {
             {promoteState !== 'no' && worktree.branch && !worktree.missing ? (
               <Pressable
                 accessibilityRole="button"
-                disabled={off || promoteState === 'update'}
-                style={(state) => [...listRow(state), { opacity: off || promoteState === 'update' ? 0.4 : 1 }]}
+                disabled={off || promoteState !== 'yes'}
+                style={(state) => [...listRow(state), { opacity: off || promoteState !== 'yes' ? 0.4 : 1 }]}
                 onPress={() => void (worktree.isMain ? demote() : promote())}
               >
                 <Text style={{ flex: 1, color: colors.text, fontSize: 15 }}>
                   {worktree.isMain ? (moving === 'demote' ? 'Moving…' : 'Promote branch to worktree…') : moving === 'promote' ? 'Promoting…' : 'Promote to primary…'}
                 </Text>
                 {promoteState === 'update' ? <Text style={{ color: colors.muted, fontSize: 12 }}>{worktree.server?.name ?? 'The worker'} needs an update to promote</Text> : null}
+                {promoteState === 'offline' ? <Text style={{ color: colors.muted, fontSize: 12 }}>{worktree.server?.name ?? 'The worker'} is offline</Text> : null}
               </Pressable>
             ) : null}
             {worktree.isMain ? null : (

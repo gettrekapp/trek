@@ -123,14 +123,16 @@ export async function demoteBranch(deps: DemoteDeps): Promise<PromoteFlowOutcome
 
 /**
  * Whether the worktree screen offers Promote (and Promote branch to worktree): 'yes'; 'update' for a row on a worker that
- * can't yet (shown disabled, "<name> needs an update to promote"); 'no' when the server can't promote at all (hidden).
+ * can't yet (shown disabled, "<name> needs an update to promote"); 'offline' for a row whose worker is offline (shown
+ * disabled, "<name> is offline"); 'no' when the server can't promote at all (hidden).
  * 2c-2b: a worker's rows promote into that worker's own main checkout
  */
 export function canPromoteRow(
   welcome: { capabilities: readonly string[] } | null | undefined,
   project: Parameters<typeof workerCan>[0],
-  worktree: { server?: { id: string } }
-): 'yes' | 'update' | 'no' {
+  worktree: { server?: { id: string }; serverOffline?: boolean }
+): 'yes' | 'update' | 'offline' | 'no' {
   if (welcome?.capabilities.includes(CAPABILITY.promote) !== true) return 'no'
+  if (worktree.server && worktree.serverOffline === true) return 'offline'
   return workerCan(project, worktree.server, 'workerPromote') ? 'yes' : 'update'
 }
