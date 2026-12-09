@@ -179,6 +179,8 @@ new optional field needs no capability: its absence says enough.
 | `serverLabels` | Server labels (see [Server labels](#server-labels)): `welcome.labels`, `server.labels`, `server.setTags`, `server.detectLabels`, the `server.labelsChanged` event, `worktree.create`'s `requires` (and `NO_MATCHING_SERVER`), `project.setWorkerTags`, `project.detectWorkerLabels`, `WorkerStatus.labels` / `labelsReadOnly` and `Project.homeLabels`, and the MCP tool `list_servers`. A client without it sees no labels and sends no `requires` |
 | `sessionRequestDecision` | `session.requestDecision` (worker servers 2c-1; see [Sessions](#sessions), Decisions). Home forwards it to a worker for a worker session's `request_decision`; a worker without it answers `BAD_REQUEST` "`<name>` needs an update to ask for decisions" |
 | `workerWorkflows` | Workflows on worker worktrees (2c-1; see [Workflows](#workflows), "Worker worktrees"): `workflow.run` takes a worker's worktree, Create worktree's `server` and `requires`, `WorkflowRun.workerSessions`, `StepRecord.server` and `StepRecord.offline`; steps reach the worker through the hub |
+| `worktreeExec` | `worktree.exec` / `worktree.execCancel` (worker servers 2c-2a; see [Workflows](#workflows), "Worker worktrees"): home's Run command steps run in a worker's worktrees. Only the home server's link token may call them (`UNAUTHORIZED` otherwise). Home forwards them only for its own steps; a worker without it answers `BAD_REQUEST` "`<name>` needs an update to run commands" |
+| `prRefCreate` | `worktree.create`'s `fromPrRef` (2c-2a): a pull request's worktree on a worker, from the ref home resolved. Home turns `fromPr` into it for a worker target; a worker without it answers `BAD_REQUEST` "`<name>` needs an update to check out pull requests" |
 | `pairing` | Phone pairing (see [Phone pairing](#phone-pairing)): `pairing.create`, and a `pairingCode` redeemed at `hello`. Every server; a phone reaches the local one only through its phone listener (`phoneAccess`) |
 | `update` | This server can update itself (see [Updating the server](#updating-the-server)): `update.status`, `update.check` and `update.apply`, and the `update.changed` event to every authenticated connection. Listed only by a release tarball install on macOS or Linux whose build has an update key; never by the local server (it is updated with the app). Decided when the server starts |
 | `pluginInstall` | The server takes `plugins.install` and `plugins.remove` from a client (see [Installed plugins](#installed-plugins)). Not listed when its config has `"plugins": {"remoteInstall": false}`; the local server lists it too. Read from the config as each welcome is sent |
@@ -253,7 +255,7 @@ server restarts. A server without this field simply leaves it out.
 |---|---|
 | Projects | `project.list`, `project.create`, `project.import`, `project.rename`, `project.delete`, `project.updateSettings`, `project.attachWorker`, `project.detachWorker`, `project.reattachWorker`, `project.setWorker`, `project.setWorkerTags`, `project.detectWorkerLabels` |
 | Repositories | `repo.add`, `repo.remove`, `repo.update`, `repo.listBranches` |
-| Worktrees | `worktree.create`, `worktree.teardownPlan`, `worktree.remove`, `worktree.load`, `worktree.unload`, `worktree.pull`, `worktree.push`, `worktree.changes`, `worktree.diff`, `worktree.commits`, `worktree.dirty` |
+| Worktrees | `worktree.create`, `worktree.teardownPlan`, `worktree.remove`, `worktree.load`, `worktree.unload`, `worktree.pull`, `worktree.push`, `worktree.changes`, `worktree.diff`, `worktree.commits`, `worktree.dirty`, `worktree.exec`, `worktree.execCancel` |
 | Branch data | `branch.setTag`, `branch.setCustomTags`, `branch.setNote`, `branch.setTicket`, `branch.setPr`, `branch.setPrWatch`, `branch.setEnv` |
 | Sessions | `session.start`, `session.restart`, `session.close`, `session.rename`, `session.sendPrompt`, `session.enqueue`, `session.setQueue`, `session.dequeue`, `session.markComplete`, `session.seen`, `session.dismissDecision`, `session.requestDecision` |
 | Terminal stream | `pty.attach`, `pty.detach`, `pty.write`, `pty.resize` (see [Sessions](#sessions)) |
@@ -360,6 +362,11 @@ owns `prUrl`, or without `prUrl` when not exactly one is on; servers before
 exists is used only when it is the PR's own: at the PR head already, or
 origin's same-named branch is the PR head (a same-repository PR), or it is
 `pr/<n>`; then it is fast-forwarded, and checked out as it is when it cannot be.
+On a worker server (2c-2a, `prRefCreate`), `fromPrRef: {number, ref}` takes the place of `fromPr`: the pull request
+home's provider resolved and the ref to fetch from origin. It comes from the home server's link token only
+(`UNAUTHORIZED` otherwise), in a worker project only, never with `fromPr` or `createBranch: true`; `ref` must be a
+plain `refs/…` name (`BAD_REQUEST`). No PR provider is needed on the worker. Home refuses a client's own `fromPrRef`
+(`BAD_REQUEST` "fromPrRef is the home server's own: pass fromPr").
 Any other (a fork PR's head is often `main`) is `BAD_REQUEST` and is never moved.
 When git refuses the fetch or the checkout, the branch this call fetched is
 deleted and the result is `GIT_ERROR`. The server
@@ -1125,6 +1132,8 @@ server user), and they follow the protocol's rules:
 | `stack.down`, `stack.destroy` | `{projectId, worktreeId}` | stack.sh's exit code |
 | `stack.log` | `{projectId, worktreeId, fileId, offset}` | `StackLogChunk`: from `offset` in the file `fileId` names (at most 1 MiB), else the last 64 KiB of the current one |
 | `worktree.dirty` | `{projectId, worktreeId}` | `boolean`: whether `git status --porcelain`, read now, lists anything (the status poll's `dirty` can be 30 s old); `null` when git cannot read it |
+| `worktree.exec` | `{projectId, worktreeId, command, env, timeoutMs, stdin?, callId}` (`worktreeExec`) | `{exitCode, stdout, stderr, timedOut, stopped}`. A worker server only, from the home server's link token only (`UNAUTHORIZED`: "only the home server this worker is attached to can run commands here"), in a worker project (`workerOf`). The home link is the token `server.mintWorkerToken` marks; a link token minted before the mark is accepted by its name (`worker-<name>-<8 hex>`). Runs `sh -c command` in the worktree with `env` (names `TREK_WF_<n>` only, values strings) added to the server's environment and its TREK_* session variables removed; `stdin` is written then closed; stdout and stderr keep their first 64 KiB each. `timeoutMs` is 1 to 7200000 (120 minutes); past it the process group is killed and `timedOut` is true. `callId` (1 to 200 characters) names the call for `worktree.execCancel`; one still running with the same id is `CONFLICT`. The connection closing stops its calls. `BAD_REQUEST` for a missing worktree or a bad field; `NOT_FOUND` for an unknown worktree or a project that is not a worker project |
+| `worktree.execCancel` | `{projectId, worktreeId, callId}` (`worktreeExec`) | `null`. Stops that connection's running `worktree.exec` (it answers `stopped: true`, exit code 130 or the signal's); an unknown or finished call is ignored. Home link token only |
 
 A VM is named `deriveProfileName(envRepoKey(repository), branch)` (`plugins/colima/shared/environments.ts`):
 the repository's `profileKey` (the `env` plugin's repo setting, mirrored in `environments.profileKey`)
@@ -2593,13 +2602,31 @@ the step with `NOT_CONNECTED`.
   was stopped counts as exited. Detaching the worker ends those waits as exited.
 - **Create worktree** has `server` and `requires` (a list of labels, see [Server labels](#server-labels)). Empty or
   `home` means home; Needs labels with no server means `auto`; otherwise a worker's id. On a worker the step tries the
-  existing branch, then a new one (never a failure for a branch that exists). Source `pr` is refused unless the
-  target is home (`Create worktree from a pull request isn't available on worker servers yet (set Server to Home)`).
+  existing branch, then a new one (never a failure for a branch that exists). Source `pr` works on any
+  target: `pr.resolve` and `branch.setPr` run on home, and the hub turns the create's `fromPr` into `fromPrRef` for a
+  worker (2c-2a).
   The `server` output is the id of the server it went to (`home` when home); `worktree.server` is the server's name.
+- **Run command** (2c-2a) runs on the worker that holds the worktree: home renders the command and its `TREK_WF_<n>`
+  values and sends `worktree.exec` through the hub, with a fresh `callId`; cancelling the run sends
+  `worktree.execCancel`, and so does home giving up on a call that answered `TIMEOUT`. Its outputs and failures are
+  as on home. A worker known to be offline fails the step with "`<name>` is offline"; one that drops during the call
+  fails it with "`<name>` went offline while the command ran" (`NOT_CONNECTED`). Home waits up to the step's time
+  limit plus 30 s for the answer.
+- **Decide in agent mode** (2c-2a) on a worker's worktree asks the agent on home, in a temporary folder (as a run
+  with no worktree does).
+- **Run quick button** (2c-2a): `[repo_path]` of a worker's worktree is the worker's clone (`Worktree.serverRepoPath`);
+  text sent into a Global tab about a worker's worktree starts with the line "(paths are on `<name>`)".
 - **Home only for now.** On a worker's worktree these steps fail before they do anything, with `<step name> isn't
-  available on worker servers yet (<worker name>)`: Run command, Start stack, Stop stack, Promote, Return from
-  primary, and Decide in agent mode.
-- The PR and ticket triggers stay on home.
+  available on worker servers yet (<worker name>)`: Start stack, Stop stack, Promote, Return from primary.
+- **Triggers** (2c-2a). The PR and ticket triggers read the combined view: a PR linked to a branch checked out on a
+  worker, or a ticket linked on one, starts its runs on the worker's row (the PR watch polls it with home's provider;
+  its prompts and notices stay on home's worktrees). A schedule's pinned worktree may be a worker's too. While that
+  worker is offline, the start is **held**: one per workflow and worktree, a newer event replacing it. It starts when
+  the worker is back online. It is dropped when the workflow is turned off, deleted or given another trigger, when
+  the worktree leaves the project (removed, worker detached), or when the start is refused then (that refusal is the
+  workflow's last trigger problem). A restart of home loses it. Each step is a `workflow.held` history entry on the
+  workflow: "PR event for `<branch>` waiting for `<worker>`", "… started", "Held … dropped: `<why>`" ("home
+  restarted" after a restart).
 
 ## Tasks
 
@@ -2919,8 +2946,10 @@ Home polls each connected worker every 15 s and reads its own load in process. `
 today's behaviour. `auto` picks, among home and the connected, accepting workers that have the repository,
 the fewest `runningAgents`, then the lowest `loadavg1 / cpus` (null counts as 0); ties go to home. The
 result has `server: 'home' | <workerId>`. On a worker a new branch is cut from origin's default branch, as on
-home; an existing branch is fetched from origin first (best effort). `fromPr` and `path` (a path on home's
-machine) are refused on workers (`BAD_REQUEST`, reason `worker`); with `path`, `auto` picks home; `name` is
+home; an existing branch is fetched from origin first (best effort). `path` (a path on home's
+machine) is refused on workers (`BAD_REQUEST`, reason `worker`). `fromPr` on a worker (2c-2a) is resolved by home's
+PR provider into `fromPrRef: {number, ref}` and forwarded with the call's `branch` (`prRefCreate`; a worker without
+it answers the update message); home's resolution errors answer as home's own `fromPr` would; with `path`, `auto` picks home; `name` is
 passed on. A server that runs no worker links (it has no serverId) answers `NOT_FOUND` for a worker id and
 creates at home for `auto`.
 
@@ -2928,7 +2957,7 @@ creates at home for `auto`.
 forwarded to the worker, with `projectId` (and `repoId`) rewritten to the worker's, when the worktree,
 session or pty they name is a worker's: `worktree.remove`, `worktree.teardownPlan`, `worktree.load`,
 `worktree.unload`, `worktree.pull`, `worktree.push`, `worktree.changes`, `worktree.diff`, `worktree.commits`,
-`worktree.dirty`, `session.start`, `session.restart`, `session.close`, `session.rename`, `session.sendPrompt`,
+`worktree.dirty`, `worktree.exec`, `worktree.execCancel`, `session.start`, `session.restart`, `session.close`, `session.rename`, `session.sendPrompt`,
 `session.enqueue`, `session.setQueue`, `session.dequeue`, `session.markComplete`, `session.seen`,
 `session.dismissDecision`, `session.requestDecision`, `review.add`, `review.edit`, `review.remove`, `review.clear`, `review.send`, and
 the `pty.*` calls. After a forwarded call succeeds, home waits until its mirror of the worker has reached the
@@ -2939,6 +2968,9 @@ worker answers `NOT_CONNECTED`. A forwarded call is recorded (worktree history, 
 home's token there, not in home's history (phase 2). Home's call to the worker times out after the SDK's 60 s,
 except `worktree.create` (7 minutes: it may fetch), `worktree.remove` with a `teardown` (10 minutes, as a
 client's own teardown request) and `worktree.pull` / `worktree.push` (3 minutes); a timeout answers `TIMEOUT`.
+`worktree.exec` and `worktree.execCancel` (2c-2a) are forwarded for home's own workflow steps only: a client's wire
+call naming a worker's worktree answers `UNAUTHORIZED`. `worktree.exec` waits for its own `timeoutMs` (at most 120
+minutes) plus 30 s.
 
 `workflow.run` naming a worker's worktree is answered by home (`HOME_ANSWERED`). Home's own callers (workflow steps,
 the MCP tools `create_worktree` and `request_decision`) route through the hub the same way (`routeInternal`).
@@ -3329,6 +3361,7 @@ runs and lifecycle entries (`automation.created`, `automation.edited`, ...) roll
 | `automation.created`, `automation.edited`, `automation.enabled`, `automation.disabled`, `automation.deleted` | `automation.save` (created; or edited when anything but `enabled` changed, plus enabled / disabled when `enabled` flipped; an unchanged save records nothing), `automation.delete` | |
 | `automation.run` | the scheduler's runs: `schedule` and `missed` as `trek`, `automation.runNow` with the request's actor and reason (`run_automation`: the calling session); past runs in `Automation.history` are imported at server start (ids `run:<automationId>:<at>`) | to.text `ran` / `failed` / `skipped`; detail: the trigger and the error |
 | `workflow.created`, `workflow.edited`, `workflow.enabled`, `workflow.disabled`, `workflow.deleted` | `workflow.save` (created; or edited when the graph, name, description, inputs or settings changed, node positions, notes and frames apart; plus enabled / disabled when the stored `enabled` flipped: a save the server stores disabled for its problems is only an edit, and an unchanged save records nothing), `workflow.delete` | |
+| `workflow.held` | 2c-2a: a PR or ticket trigger's start held for a worker's offline worktree (see [Workflows](#workflows), "Worker worktrees"), as `trek`: held, started when the worker came back, or dropped | `context`: the worktree's repository and branch; to.text: the line ("PR event for feat/mac waiting for mac-mini", "PR event for feat/mac started", "Held PR event for feat/mac dropped: the workflow is off") |
 | `workflow.run` | a run ending (`succeeded`, `failed`, `cancelled`), as the run's `trigger.by` (`user`, `mcp` or `trek`; a run an event or an automation started, `schedule`, `pr`, `task` or `automation`, and a run another run's Run workflow step started, `workflow`, as `trek`) | to.text the status; detail: the run's error |
 | `task.created`, `task.edited`, `task.completed`, `task.reopened`, `task.archived`, `task.unarchived`, `task.deleted` | `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete` (a call that changes nothing records nothing; not `task.reorder`) | |
 | `task.started` | `task.start` (context: the new branch), even when its session fails to start | |
@@ -3353,7 +3386,7 @@ subject's newest edit updates that entry).
   | level | kinds |
   |---|---|
   | 1 Milestones | `created`, `removed`, `promoted`, `demoted`, `moved.out`, `moved.in`; `pr` set; `prWatch.off` with an ending (merged / closed); `task.completed`, `task.started`; `automation.created`, `automation.deleted`; `automation.run` that failed; `workflow.created`, `workflow.deleted`; `workflow.run` that failed |
-  | 2 Changes | `status`, `label.*`, `note`, `ticket`, `ticket.status`, `ticket.assignee`, `pr.comment`, `pr` unlinked; `task.created`, `task.edited`, `task.reopened`, `task.archived`, `task.unarchived`, `task.deleted`; `automation.edited`, `automation.enabled`, `automation.disabled`; `automation.run` that ran; `workflow.edited`, `workflow.enabled`, `workflow.disabled`; `workflow.run` that succeeded or was cancelled |
+  | 2 Changes | `status`, `label.*`, `note`, `ticket`, `ticket.status`, `ticket.assignee`, `pr.comment`, `pr` unlinked; `task.created`, `task.edited`, `task.reopened`, `task.archived`, `task.unarchived`, `task.deleted`; `automation.edited`, `automation.enabled`, `automation.disabled`; `automation.run` that ran; `workflow.edited`, `workflow.enabled`, `workflow.disabled`, `workflow.held`; `workflow.run` that succeeded or was cancelled |
   | 3 Everything | `prWatch.on`, `prWatch.off` without an ending, `automation.run` skipped, `session.*`, and any kind a client does not know |
 
 - `history.added` carries subject events too. An older client that filters it by `repoId` and
