@@ -102,7 +102,6 @@ export function probeAndroidSdk(d: Pick<ProbeDeps, 'env' | 'exists' | 'homedir' 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   return new Promise((resolve, reject) => {
     const t = setTimeout(() => reject(new Error(`timed out after ${ms} ms`)), ms)
-    t.unref?.()
     p.then((v) => (clearTimeout(t), resolve(v)), (e) => (clearTimeout(t), reject(e)))
   })
 }
