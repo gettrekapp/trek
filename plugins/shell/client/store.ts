@@ -30,7 +30,8 @@ export function createShellClientStore(host: HostPart): ShellClientStore {
     tabsByPlace.clear()
     for (const l of listeners) l()
   }
-  // Only the latest list applies: an older one that answers late would undo a later change.
+  // Only the latest answer applies: a list that answers after a later list or a local change (open, start, close,
+  // rename) would undo it.
   let generation = 0
   let pending: Promise<void> = Promise.resolve()
   const reload = (): Promise<void> => {
@@ -39,12 +40,17 @@ export function createShellClientStore(host: HostPart): ShellClientStore {
       (r) => {
         if (mine === generation) set(r.terminals)
       },
-      // The plugin off in the project, or the window offline: no tabs
-      () => {
-        if (mine === generation) set([])
+      (err: unknown) => {
+        // The plugin off in the project (BAD_REQUEST): no tabs. Anything else (offline, a timeout): keep what we had.
+        if (mine === generation && (err as { code?: unknown } | null)?.code === 'BAD_REQUEST') set([])
       }
     )
     return pending
+  }
+  /** A local change: newer than any list still on its way */
+  const change = (next: ShellTerminal[]): void => {
+    generation++
+    set(next)
   }
   host.onEvent<ShellChanged>('changed', (data) => {
     if (!data?.projectId || data.projectId === host.projectId) void reload()
@@ -53,7 +59,7 @@ export function createShellClientStore(host: HostPart): ShellClientStore {
   void reload()
 
   const params = (more: Record<string, unknown>): Record<string, unknown> => ({ projectId: host.projectId, ...more })
-  const replace = (next: ShellTerminal): void => set(list.map((t) => (t.id === next.id ? next : t)))
+  const replace = (next: ShellTerminal): void => change(list.map((t) => (t.id === next.id ? next : t)))
   return {
     ready: () => pending,
     get: (id) => list.find((t) => t.id === id),
@@ -76,7 +82,7 @@ export function createShellClientStore(host: HostPart): ShellClientStore {
     },
     open: async (worktreeId) => {
       const opened = await host.request<ShellTerminal>('open', params({ worktreeId }))
-      set([...list.filter((t) => t.id !== opened.id), opened])
+      change([...list.filter((t) => t.id !== opened.id), opened])
       return opened.id
     },
     start: async (id, cols, rows) => {
@@ -84,7 +90,7 @@ export function createShellClientStore(host: HostPart): ShellClientStore {
     },
     close: async (id) => {
       await host.request('close', params({ id }))
-      set(list.filter((t) => t.id !== id))
+      change(list.filter((t) => t.id !== id))
     },
     rename: async (id, title) => {
       replace(await host.request<ShellTerminal>('rename', params({ id, title })))

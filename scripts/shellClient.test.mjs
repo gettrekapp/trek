@@ -142,13 +142,15 @@ test('tabs: same array until something changes; exited ones are marked', async (
   assert.deepEqual(first, [{ key: 'a', title: 'a', glyph: '>_', exited: true }])
 })
 
-test('the client store reloads when the plugin may have changed (a reconnect); a failed list shows none', async () => {
-  let fail = false
+const coded = (code, message) => Object.assign(new Error(message), { code })
+
+test('the client store reloads when the plugin may have changed (a reconnect); a failed list keeps the last tabs, the plugin off clears them', async () => {
+  let failure = null
   const host = fakeClientHost([])
   const lists = [[term('a', 'w')], [term('a', 'w'), term('c', 'w')]]
   host.request = async (method, params) => {
     host.requests.push([method, params])
-    if (fail) throw new Error('Terminals are turned off in this project')
+    if (failure) throw failure
     return { terminals: lists.shift() ?? [] }
   }
   const store = createShellClientStore(host)
@@ -157,11 +159,83 @@ test('the client store reloads when the plugin may have changed (a reconnect); a
   host.reconnect()
   await store.ready()
   assert.deepEqual(store.tabs('w').map((t) => t.key), ['a', 'c'])
-  fail = true
+  failure = coded('NOT_CONNECTED', 'offline')
   host.fire()
   await store.ready()
-  assert.deepEqual(store.tabs('w'), [])
+  assert.deepEqual(store.tabs('w').map((t) => t.key), ['a', 'c'], 'offline or a timeout: the last known list stays')
+  failure = new Error('no code at all')
+  host.fire()
+  await store.ready()
+  assert.deepEqual(store.tabs('w').map((t) => t.key), ['a', 'c'])
+  failure = coded('BAD_REQUEST', 'Terminals are turned off in this project')
+  host.fire()
+  await store.ready()
+  assert.deepEqual(store.tabs('w'), [], 'the plugin off: no tabs')
   assert.equal(store.get('a'), undefined)
+})
+
+/** A host whose requests wait until the test resolves them, in any order */
+function manualHost() {
+  const host = fakeClientHost([])
+  const calls = []
+  host.request = (method, params) => {
+    host.requests.push([method, params])
+    return new Promise((resolve, reject) => calls.push({ method, params, resolve, reject }))
+  }
+  return { host, calls }
+}
+const tick = () => new Promise((r) => setImmediate(r))
+
+test('latest list wins: an older reload answering after a newer one is dropped', async () => {
+  const { host, calls } = manualHost()
+  const store = createShellClientStore(host)
+  host.fire()
+  assert.equal(calls.length, 2)
+  calls[1].resolve({ terminals: [term('new', 'w')] })
+  await tick()
+  assert.deepEqual(store.tabs('w').map((t) => t.key), ['new'])
+  calls[0].resolve({ terminals: [term('old', 'w')] })
+  await tick()
+  assert.deepEqual(store.tabs('w').map((t) => t.key), ['new'], 'the older answer came last and changed nothing')
+})
+
+test('a local change beats an older reload still on its way', async () => {
+  const { host, calls } = manualHost()
+  const store = createShellClientStore(host)
+  calls[0].resolve({ terminals: [term('a', 'w'), term('b', 'w')] })
+  await tick()
+  host.fire()
+  assert.equal(calls[1].method, 'list')
+  const closing = store.close('b')
+  assert.equal(calls[2].method, 'close')
+  calls[2].resolve(null)
+  await closing
+  assert.deepEqual(store.tabs('w').map((t) => t.key), ['a'])
+  calls[1].resolve({ terminals: [term('a', 'w'), term('b', 'w')] })
+  await tick()
+  assert.deepEqual(store.tabs('w').map((t) => t.key), ['a'], 'the list asked before the close does not bring b back')
+
+  host.fire()
+  const opening = store.open('w')
+  calls[4].resolve({ id: 'n', projectId: 'p', worktreeId: 'w', title: 'Terminal', status: 'running', ptyId: 'pty-n', createdAt: 2 })
+  await opening
+  calls[3].resolve({ terminals: [term('a', 'w')] })
+  await tick()
+  assert.deepEqual(store.tabs('w').map((t) => t.key), ['a', 'n'], 'nor drops a terminal opened after it was asked')
+})
+
+test("another project's shell.changed is ignored", async () => {
+  const listeners = []
+  const host = { ...fakeClientHost([[term('a', 'w')]]), onEvent: (_event, l) => (listeners.push(l), () => {}) }
+  const store = createShellClientStore(host)
+  await store.ready()
+  const before = host.requests.length
+  listeners.forEach((l) => l({ projectId: 'other' }))
+  await store.ready()
+  assert.equal(host.requests.length, before, 'no reload')
+  listeners.forEach((l) => l({ projectId: 'p' }))
+  await store.ready()
+  assert.equal(host.requests.length, before + 1)
 })
 
 test('start, rename and close send the project id and update the list at once', async () => {
