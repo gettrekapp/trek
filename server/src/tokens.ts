@@ -11,6 +11,11 @@ export interface TokenEntry {
   createdAt: string
   /** A phone's token (6a): the name of the token whose connection asked for the pairing code. A record only: revoking that token leaves this one. */
   pairedBy?: string
+  /**
+   * Worker servers 2c-2a: the token this server minted for the home server it is attached to (`server.mintWorkerToken`).
+   * Only it may call `worktree.exec` and pass `worktree.create`'s `fromPrRef`.
+   */
+  homeLink?: true
 }
 
 export const DEFAULT_TOKEN_NAME = 'default'
@@ -46,14 +51,14 @@ export function migrateLegacyToken(config: TrekServerConfig): boolean {
 }
 
 /** Creates the token `name`, replacing any token of that name. Returns the plaintext, shown once. */
-export function addToken(config: TrekServerConfig, name: string, now: Date = new Date(), extra: { pairedBy?: string } = {}): string {
+export function addToken(config: TrekServerConfig, name: string, now: Date = new Date(), extra: { pairedBy?: string; homeLink?: boolean } = {}): string {
   if (!NAME_RE.test(name)) {
     throw new Error(`Invalid token name "${name}" (letters, digits, ".", "_", "-"; up to 64)`)
   }
   migrateLegacyToken(config)
   const token = randomBytes(32).toString('base64url')
   const tokens = (config.tokens ?? []).filter((t) => t.name !== name)
-  tokens.push({ name, hash: hashToken(token), createdAt: now.toISOString(), ...(extra.pairedBy ? { pairedBy: extra.pairedBy } : {}) })
+  tokens.push({ name, hash: hashToken(token), createdAt: now.toISOString(), ...(extra.pairedBy ? { pairedBy: extra.pairedBy } : {}), ...(extra.homeLink ? { homeLink: true as const } : {}) })
   config.tokens = tokens
   return token
 }

@@ -18,6 +18,7 @@ import { TopicHub } from '../server/src/topicHub.ts'
 import { dispatchV2 } from '../server/src/v2.ts'
 import { attentionEntries } from '../server/src/sessions/status.ts'
 import { workerTokenName } from '../server/src/workers/bind.ts'
+import { callerIsHomeLink, isHomeLinkToken, requireHomeLink } from '../server/src/workers/homeLink.ts'
 import { ToolBridges } from '../server/src/workers/toolBridge.ts'
 import { removeDir } from './testPlatform.mjs'
 import { SessionManager } from '../server/src/sessions/manager.ts'
@@ -454,4 +455,27 @@ test('project.delete forgets a worker project\'s bridge', async (t) => {
   const deleted = await dispatchV2('project.delete', { projectId: out.result.projectId }, ctx)
   assert.equal(deleted.ok, true, JSON.stringify(deleted))
   assert.equal(toolBridges.has(out.result.projectId), false)
+})
+
+test('2c-2a: server.mintWorkerToken marks its token as the home link; only that token is the home link', async (t) => {
+  const { ctx } = await setup(t)
+  const out = await dispatchV2('server.mintWorkerToken', { homeServerId: 'S', homeName: 'My Mac' }, ctx)
+  const entry = ctx.store.config.tokens.find((tk) => tk.name === out.result.name)
+  assert.equal(entry.homeLink, true)
+  assert.equal(callerIsHomeLink({ store: ctx.store, tokenName: out.result.name }), true)
+  assert.equal(callerIsHomeLink({ store: ctx.store, tokenName: 'default' }), false, 'another token')
+  assert.equal(callerIsHomeLink({ store: ctx.store }), false, 'no token (an MCP tool)')
+  assert.equal(callerIsHomeLink({ store: ctx.store, tokenName: 'worker-gone-0123abcd' }), false, 'a revoked one')
+  assert.throws(() => requireHomeLink({ store: ctx.store, tokenName: 'default' }, 'run commands'),
+    (err) => err.code === 'UNAUTHORIZED' && err.message === 'only the home server this worker is attached to can run commands here')
+  requireHomeLink({ store: ctx.store, tokenName: out.result.name }, 'run commands')
+})
+
+test('2c-2a: a token minted before 2c-2a (the mint name shape, no mark) is the home link; other names are not', () => {
+  assert.equal(isHomeLinkToken({ name: 'worker-My-Mac-0123abcd', hash: 'h', createdAt: 'x' }), true)
+  assert.equal(isHomeLinkToken({ name: 'worker-home-0123abcd', hash: 'h', createdAt: 'x' }), true)
+  assert.equal(isHomeLinkToken({ name: 'laptop', hash: 'h', createdAt: 'x', homeLink: true }), true)
+  for (const name of ['laptop', 'default', 'worker-x', 'worker-x-0123abc', 'worker-x-0123abcdz', 'xworker-a-0123abcd']) {
+    assert.equal(isHomeLinkToken({ name, hash: 'h', createdAt: 'x' }), false, name)
+  }
 })

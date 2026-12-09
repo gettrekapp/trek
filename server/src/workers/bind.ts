@@ -75,7 +75,8 @@ export const bindHandlers = {
     const name = workerTokenName(requireName(p.homeName, 'homeName'))
     let token = ''
     ctx.store.update((c) => {
-      token = addToken(c, name)
+      // 2c-2a: the home link (worktree.exec and fromPrRef take calls from it only)
+      token = addToken(c, name, new Date(), { homeLink: true })
     })
     console.log(`[auth] minted worker token "${name}" by token "${ctx.tokenName ?? ''}"`)
     return { token, name }
