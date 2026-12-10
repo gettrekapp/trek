@@ -604,9 +604,10 @@ test('sendPrompt pastes with CRs, bracketed when the agent asked for it, then pr
   const proc = s.spawned[0]
   await s.sessions.sendPrompt({ projectId: s.projectId, sessionId, text: 'a\nb' })
   assert.deepEqual(proc.written, ['a\rb'])
-  await new Promise((r) => setTimeout(r, 200))
+  proc.emit('a b')
+  await writesReach(proc, 2)
   assert.deepEqual(proc.written, ['a\rb', '\r'])
-  proc.emit('\x1b[?2004h')
+  proc.emit('\x1b[?2004h\r\nworking')
   await s.sessions.terminals.settled(ptyId)
   await s.sessions.sendPrompt({ projectId: s.projectId, sessionId, text: 'c' })
   assert.equal(proc.written[2], '\x1b[200~c\x1b[201~')
@@ -618,6 +619,58 @@ test('sendPrompt pastes with CRs, bracketed when the agent asked for it, then pr
   assert.ok(pasted.endsWith('\x1b[201~'))
   proc.exit(0)
   await assert.rejects(Promise.resolve().then(() => s.sessions.sendPrompt({ projectId: s.projectId, sessionId, text: 'd' })), (e) => e.code === 'BAD_REQUEST')
+})
+
+/** Resolves once `proc` has been written `n` writes, or rejects after `ms` */
+async function writesReach(proc, n, ms = 4000) {
+  const until = Date.now() + ms
+  while (proc.written.length < n) {
+    if (Date.now() > until) throw new Error(`expected ${n} writes, got ${JSON.stringify(proc.written)}`)
+    await new Promise((r) => setTimeout(r, 10))
+  }
+}
+
+test('sendPrompt presses enter only once the paste is on screen and has settled', async (t) => {
+  const s = setup(t)
+  const { sessionId } = s.sessions.start({ projectId: s.projectId, worktreeId: 'wx', ...size })
+  const proc = s.spawned[0]
+  const sentAt = Date.now()
+  await s.sessions.sendPrompt({ projectId: s.projectId, sessionId, text: 'look again' })
+  // A slow agent: the paste shows up on its screen 300 ms later, in two parts
+  setTimeout(() => proc.emit('look '), 300)
+  setTimeout(() => proc.emit('again'), 380)
+  await writesReach(proc, 2)
+  assert.equal(proc.written[1], '\r')
+  assert.ok(Date.now() - sentAt >= 380, 'enter came after the paste was shown')
+  proc.emit('\r\nworking')
+  await new Promise((r) => setTimeout(r, 1300))
+  assert.deepEqual(proc.written, ['look again', '\r'], 'the agent took it: one enter')
+})
+
+test('sendPrompt presses enter again when the agent did not take the first one', async (t) => {
+  const s = setup(t)
+  const { sessionId } = s.sessions.start({ projectId: s.projectId, worktreeId: 'wx', ...size })
+  const proc = s.spawned[0]
+  await s.sessions.sendPrompt({ projectId: s.projectId, sessionId, text: 'go' })
+  proc.emit('go')
+  await writesReach(proc, 2)
+  // Nothing on screen reacts to that enter: it was lost, so it is pressed again
+  await writesReach(proc, 3)
+  assert.deepEqual(proc.written, ['go', '\r', '\r'])
+  proc.emit('\r\nworking')
+  await new Promise((r) => setTimeout(r, 1300))
+  assert.deepEqual(proc.written, ['go', '\r', '\r'], 'taken on the second: no more')
+})
+
+test('sendPrompt gives up after a few enters', async (t) => {
+  const s = setup(t)
+  const { sessionId } = s.sessions.start({ projectId: s.projectId, worktreeId: 'wx', ...size })
+  const proc = s.spawned[0]
+  await s.sessions.sendPrompt({ projectId: s.projectId, sessionId, text: 'go' })
+  proc.emit('go')
+  await writesReach(proc, 4, 6000)
+  await new Promise((r) => setTimeout(r, 1300))
+  assert.deepEqual(proc.written, ['go', '\r', '\r', '\r'])
 })
 
 test('seen clears attention and done; markComplete false resumes tracking', (t) => {

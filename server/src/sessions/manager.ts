@@ -48,6 +48,20 @@ const bad = (message: string): Error => codedError('BAD_REQUEST', message)
 const copyModel = (m: AgentModel): AgentModel => ({ ...m, ...(m.efforts ? { efforts: [...m.efforts] } : {}) })
 /** How long agents.models keeps an endpoint's answer (a picker opened twice asks once). */
 const MODELS_TTL_MS = 10_000
+
+/**
+ * sendPrompt's enter: never sooner than ENTER_MIN_MS after the paste, and once the paste has changed the screen and it
+ * has then been still for ENTER_QUIET_MS (an agent that shows nothing: ENTER_MAX_MS). An enter the screen shows no
+ * change for within ENTER_CHECK_MS was lost (the agent was still taking the paste in): it is pressed again, at most
+ * ENTER_RETRIES times. An extra enter on an agent's empty input does nothing.
+ */
+const ENTER_MIN_MS = 150
+const ENTER_QUIET_MS = 100
+const ENTER_MAX_MS = 1500
+const ENTER_CHECK_MS = 1000
+const ENTER_RETRIES = 2
+const ENTER_POLL_MS = 20
+const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms).unref())
 /** A session's tool calls reach the activity feed at most this often (campsite part 4): the latest wins, sent when the wait ends */
 export const TOOL_EVERY_MS = 2000
 
@@ -251,6 +265,8 @@ export class SessionManager {
   private readonly toolWatches = new Map<string, ToolWatch>()
   /** Sessions whose current pty run has printed live output */
   private readonly outputSeen = new Set<string>()
+  /** ptyId → sendPrompt's watchers of its screen changes (each told the time of a change) */
+  private readonly screenWatchers = new Map<string, Set<(at: number) => void>>()
   /** sessionId → when it entered attention or done */
   private readonly since = new Map<string, number>()
   /** Worker servers: the worker sessions (overlay rows) that have a `since`, pruned each attention round */
@@ -552,13 +568,63 @@ export class SessionManager {
     // the cursor, or end the bracketed paste early and run the rest as keys. They are dropped.
     // eslint-disable-next-line no-control-regex
     const normalized = text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, '').replace(/\r?\n/g, '\r')
+    // Watched from before the paste, so its echo is never missed
+    const watch = this.watchScreen(ptyId)
     this.terminals.write(ptyId, this.terminals.bracketedPaste(ptyId) ? `\x1b[200~${normalized}\x1b[201~` : normalized)
     // A prompt is the user acting, whatever its bytes are: no terminal-reply filter.
     this.onUserInput(ptyId)
-    setTimeout(() => {
-      if (this.terminals.has(ptyId)) this.terminals.write(ptyId, '\r')
-    }, 150).unref()
+    // In the background, as the enter always was: the pty may end meanwhile (pressEnter stops then)
+    void this.pressEnter(ptyId, watch)
+      .catch((err) => console.warn(`pty ${ptyId}: sendPrompt's enter failed`, err))
+      .finally(watch.stop)
     return null
+  }
+
+  /** The screen changes of a pty from now: how many, and when the last was, until stop() */
+  private watchScreen(ptyId: string): { changes: () => number; lastAt: () => number; stop: () => void } {
+    let changes = 0
+    let lastAt = 0
+    const watcher = (at: number): void => {
+      changes++
+      lastAt = at
+    }
+    const set = this.screenWatchers.get(ptyId) ?? new Set()
+    set.add(watcher)
+    this.screenWatchers.set(ptyId, set)
+    return {
+      changes: () => changes,
+      lastAt: () => lastAt,
+      stop: () => {
+        set.delete(watcher)
+        if (set.size === 0 && this.screenWatchers.get(ptyId) === set) this.screenWatchers.delete(ptyId)
+      }
+    }
+  }
+
+  /**
+   * sendPrompt's enter, once the agent has taken the paste in (see ENTER_MIN_MS), and again while the screen shows no
+   * change for it. A fixed delay lost the enter on a busy machine: the text was left in the agent's input, not sent.
+   */
+  private async pressEnter(ptyId: string, watch: ReturnType<SessionManager['watchScreen']>): Promise<void> {
+    const start = Date.now()
+    for (;;) {
+      await pause(ENTER_POLL_MS)
+      if (!this.terminals.has(ptyId)) return
+      const now = Date.now()
+      if (now - start >= ENTER_MAX_MS) break
+      if (now - start >= ENTER_MIN_MS && watch.changes() > 0 && now - watch.lastAt() >= ENTER_QUIET_MS) break
+    }
+    for (let press = 0; press <= ENTER_RETRIES; press++) {
+      if (!this.terminals.has(ptyId)) return
+      const before = watch.changes()
+      this.terminals.write(ptyId, '\r')
+      const until = Date.now() + ENTER_CHECK_MS
+      while (Date.now() < until && watch.changes() === before) {
+        await pause(ENTER_POLL_MS)
+        if (!this.terminals.has(ptyId)) return
+      }
+      if (watch.changes() !== before) return
+    }
   }
 
   /** A client showed the session to the user. */
@@ -1199,6 +1265,10 @@ export class SessionManager {
 
   private onPtyOutput(ptyId: string, data: string, changed: boolean): void {
     if (this.stopped) return
+    if (changed) {
+      const at = Date.now()
+      for (const watcher of this.screenWatchers.get(ptyId) ?? []) watcher(at)
+    }
     const owner = this.owners.get(ptyId)
     const session = owner && this.sessionOf(owner)
     if (!owner || !session) return
