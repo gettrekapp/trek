@@ -41,6 +41,7 @@ import { TicketModal } from './TicketModal'
 import { PullRequestModal } from './PullRequestModal'
 import { MoveWorktreeModal } from './MoveWorktreeModal'
 import { useWorktreeWorkflowRun } from './useWorktreeWorkflowRun'
+import { WorktreeWorkflowStrip } from './WorktreeWorkflowStrip'
 import { canRunWorkflowsOn, workflowsForWorktree } from '../workflows'
 import { useAppServerLinks } from '../useAppServerLinks'
 import { moveTargets } from '../v2/moveFlow'
@@ -700,6 +701,9 @@ export function WorktreeDetail({
           </button>
         </div>
       )}
+
+      {/* The workflow runs going on this worktree: their wait's answers, Cancel and Open run */}
+      {features.workflows && <WorktreeWorkflowStrip worktreeId={info.worktreeId} offline={offline} />}
 
       {menuOpen && (
         <>
