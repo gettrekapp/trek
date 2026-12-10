@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path'
 import { saveConfig } from '../server/src/config.ts'
 import { ConfigStore } from '../server/src/configStore.ts'
 import { ProjectState } from '../server/src/projects/state.ts'
-import { SessionManager } from '../server/src/sessions/manager.ts'
+import { PROMPT_NOT_TAKEN, SessionManager } from '../server/src/sessions/manager.ts'
 import { TopicHub } from '../server/src/topicHub.ts'
 import { McpAccessStore } from '../server/src/mcp/access.ts'
 import { dispatchV2 } from '../server/src/v2.ts'
@@ -73,7 +73,7 @@ const tick = () => new Promise((r) => setImmediate(r))
 /** The agent command a spawn ran (the shell's -c argument). */
 const cmd = (proc) => proc.opts.args.at(-1)
 
-function setup(t, { llm, maxSessions, mcpAccess, pluginEnv, activity, commandExists, platform = 'linux', enabled, usageTimeoutMs, agents = (store) => builtinAgents({ serverConfig: (id) => store.agentServerConfig(id), enabled }) } = {}) {
+function setup(t, { llm, maxSessions, mcpAccess, pluginEnv, activity, commandExists, platform = 'linux', enabled, usageTimeoutMs, enterChecksMs, agents = (store) => builtinAgents({ serverConfig: (id) => store.agentServerConfig(id), enabled }) } = {}) {
   const dir = real(mkdtempSync(join(tmpdir(), 'trek-sessions-')))
   t.after(() => removeDir(dir))
   const a = join(dir, 'repos', 'a')
@@ -100,7 +100,7 @@ function setup(t, { llm, maxSessions, mcpAccess, pluginEnv, activity, commandExi
   // Windows launches are checked in serverWinLaunch.test.mjs.
   const sessions = new SessionManager({
     projects, store, hub, spawner: fake.spawner, now: () => clock.t, mcpAccess, pluginEnv, activity, commandExists, platform,
-    agents: agents(store), usageTimeoutMs,
+    agents: agents(store), usageTimeoutMs, enterChecksMs,
     discover: async (cwd, ageMs, exclude, agentId) => {
       discoveries.push({ cwd, ageMs, exclude, agentId })
       const next = sessions.__nextDiscovery
@@ -607,7 +607,7 @@ test('sendPrompt pastes with CRs, bracketed when the agent asked for it, then pr
   proc.emit('a b')
   await writesReach(proc, 2)
   assert.deepEqual(proc.written, ['a\rb', '\r'])
-  proc.emit('\x1b[?2004h\r\nworking')
+  proc.emit('\x1b[?2004h\r\nesc to interrupt')
   await s.sessions.terminals.settled(ptyId)
   await s.sessions.sendPrompt({ projectId: s.projectId, sessionId, text: 'c' })
   assert.equal(proc.written[2], '\x1b[200~c\x1b[201~')
@@ -631,7 +631,7 @@ async function writesReach(proc, n, ms = 4000) {
 }
 
 test('sendPrompt presses enter only once the paste is on screen and has settled', async (t) => {
-  const s = setup(t)
+  const s = setup(t, { enterChecksMs: [300, 300] })
   const { sessionId } = s.sessions.start({ projectId: s.projectId, worktreeId: 'wx', ...size })
   const proc = s.spawned[0]
   const sentAt = Date.now()
@@ -642,35 +642,57 @@ test('sendPrompt presses enter only once the paste is on screen and has settled'
   await writesReach(proc, 2)
   assert.equal(proc.written[1], '\r')
   assert.ok(Date.now() - sentAt >= 380, 'enter came after the paste was shown')
-  proc.emit('\r\nworking')
-  await new Promise((r) => setTimeout(r, 1300))
-  assert.deepEqual(proc.written, ['look again', '\r'], 'the agent took it: one enter')
+  // The agent took it: its working marker, split across chunks
+  proc.emit('\r\n✻ Working… (esc to ')
+  proc.emit('interrupt)')
+  await new Promise((r) => setTimeout(r, 800))
+  assert.deepEqual(proc.written, ['look again', '\r'], 'one enter')
+  assert.equal(s.wx().sessions[0].decision, undefined)
 })
 
-test('sendPrompt presses enter again when the agent did not take the first one', async (t) => {
-  const s = setup(t)
+test('sendPrompt presses enter again until the agent shows it is working; a redraw is not that', async (t) => {
+  const s = setup(t, { enterChecksMs: [300, 300, 300] })
   const { sessionId } = s.sessions.start({ projectId: s.projectId, worktreeId: 'wx', ...size })
   const proc = s.spawned[0]
   await s.sessions.sendPrompt({ projectId: s.projectId, sessionId, text: 'go' })
   proc.emit('go')
   await writesReach(proc, 2)
-  // Nothing on screen reacts to that enter: it was lost, so it is pressed again
+  // A redraw (Claude Code's recap after an idle session) changes the screen but the agent didn't take the prompt
+  proc.emit('\r\n※ recap: the work so far')
   await writesReach(proc, 3)
   assert.deepEqual(proc.written, ['go', '\r', '\r'])
-  proc.emit('\r\nworking')
-  await new Promise((r) => setTimeout(r, 1300))
+  proc.emit('\r\nesc to interrupt')
+  await new Promise((r) => setTimeout(r, 700))
   assert.deepEqual(proc.written, ['go', '\r', '\r'], 'taken on the second: no more')
+  assert.equal(s.wx().sessions[0].decision, undefined)
 })
 
-test('sendPrompt gives up after a few enters', async (t) => {
-  const s = setup(t)
+test('sendPrompt asks the user to press enter when the agent never took the prompt', async (t) => {
+  const s = setup(t, { enterChecksMs: [200, 200, 200] })
   const { sessionId } = s.sessions.start({ projectId: s.projectId, worktreeId: 'wx', ...size })
   const proc = s.spawned[0]
   await s.sessions.sendPrompt({ projectId: s.projectId, sessionId, text: 'go' })
   proc.emit('go')
-  await writesReach(proc, 4, 6000)
-  await new Promise((r) => setTimeout(r, 1300))
+  await writesReach(proc, 4)
+  const until = Date.now() + 2000
+  while (!s.wx().sessions[0].decision && Date.now() < until) await new Promise((r) => setTimeout(r, 20))
   assert.deepEqual(proc.written, ['go', '\r', '\r', '\r'])
+  assert.equal(s.wx().sessions[0].decision?.question, PROMPT_NOT_TAKEN)
+  // The user presses enter: that answers it
+  s.sessions.noteInput(s.wx().sessions[0].ptyId, '\r')
+  assert.equal(s.wx().sessions[0].decision, undefined)
+})
+
+test('sendPrompt asks nothing when the agent ended meanwhile', async (t) => {
+  const s = setup(t, { enterChecksMs: [200, 200] })
+  const { sessionId } = s.sessions.start({ projectId: s.projectId, worktreeId: 'wx', ...size })
+  const proc = s.spawned[0]
+  await s.sessions.sendPrompt({ projectId: s.projectId, sessionId, text: 'go' })
+  proc.emit('go')
+  await writesReach(proc, 2)
+  proc.exit(0)
+  await new Promise((r) => setTimeout(r, 700))
+  assert.equal(s.wx().sessions[0].decision, undefined)
 })
 
 test('seen clears attention and done; markComplete false resumes tracking', (t) => {
