@@ -2,7 +2,8 @@ import { app, BaseWindow, BrowserWindow, dialog, ipcMain, screen, type WebConten
 import { access, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { InitialWindowState, SessionSelect } from '../shared/types'
-import { isAppUrl, isExternalUrl } from './navigationRules'
+import { hardenGuestPrefs, isAppUrl, isExternalUrl, webviewAllowed } from './navigationRules'
+import { PR_TAB_PARTITION } from '../shared/prTab'
 import { openUrl } from './openUrl'
 import { getAppServer } from './appServers'
 import { addRecentServer, keepRecentFiles } from './recents'
@@ -285,6 +286,33 @@ function guardNavigation(contents: WebContents): void {
     if (isExternalUrl(url)) void openUrl(url)
     return { action: 'deny' }
   })
+  guardWebviews(contents)
+}
+
+/**
+ * The window's one kind of <webview>: the worktree's pull request tab. It attaches only on its
+ * partition at an https page, as a plain sandboxed page with no preload. Inside it, the page may
+ * move between http(s) pages (sign-in redirects, the PR's own tabs); a link opening a new window
+ * goes to the browser, and the page gets no permission prompts (camera, notifications…).
+ */
+function guardWebviews(contents: WebContents): void {
+  contents.on('will-attach-webview', (event, prefs, params) => {
+    if (!webviewAllowed(params.src, params.partition, PR_TAB_PARTITION)) {
+      event.preventDefault()
+      return
+    }
+    hardenGuestPrefs(prefs)
+  })
+  contents.on('did-attach-webview', (_event, guest) => {
+    guest.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
+    guest.setWindowOpenHandler(({ url }) => {
+      if (isExternalUrl(url)) void openUrl(url)
+      return { action: 'deny' }
+    })
+    guest.on('will-navigate', (event) => {
+      if (!isExternalUrl(event.url)) event.preventDefault()
+    })
+  })
 }
 
 export function createWindow(
@@ -314,7 +342,9 @@ export function createWindow(
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
-      sandbox: false
+      sandbox: false,
+      // The worktree's pull request tab (guardWebviews): the only <webview> a window may attach
+      webviewTag: true
     }
   })
 

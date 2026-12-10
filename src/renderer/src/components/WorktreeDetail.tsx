@@ -8,6 +8,7 @@ import {
   repoOfInfo,
   useAppStore
 } from '../store'
+import { repoById } from '../worktreeSelection'
 import { useTicketViews } from '../plugins/useTickets'
 import { usePrProviders } from '../plugins/usePrProviders'
 import { prLabel, prOwner } from '../../../shared/plugins/pullRequests.ts'
@@ -33,6 +34,8 @@ import { DEFAULT_SOURCE } from '../../../shared/review'
 import type { ChangesSource } from '../../../shared/types'
 import { changesTabLabel } from '../../../shared/changes'
 import { HistoryPanel } from './HistoryPanel'
+import { PullRequestPanel, webviewSupported } from './PullRequestPanel'
+import { prTabUrl } from '../../../shared/prTab'
 import { TerminalPane } from './TerminalPane'
 import { TicketModal } from './TicketModal'
 import { PullRequestModal } from './PullRequestModal'
@@ -63,6 +66,7 @@ type Panel =
   | 'changes'
   | 'notes'
   | 'history'
+  | 'pr'
   | 'docker'
   | 'stack'
   | `plugin:${string}`
@@ -212,6 +216,12 @@ export function WorktreeDetail({
     if (panel === 'history' && !(features.history && info?.branch && !onWorker)) setPanel('sessions')
   }, [panel, features.history, info?.branch, onWorker])
 
+  // The pull request tab closes when the worktree's PR link goes (or the window can't show it).
+  const prLink = info?.branch ? repoById(project, info.repoId)?.branchPullRequests?.[info.branch] : undefined
+  useEffect(() => {
+    if (panel === 'pr' && !(webviewSupported() && prTabUrl(prLink))) setPanel('sessions')
+  }, [panel, prLink])
+
   useEffect(() => {
     // A server window lost its link: what is open could only fail now, and an edit
     // in progress would be lost silently, so it all closes.
@@ -320,6 +330,8 @@ export function WorktreeDetail({
   // promote/demote and worktree re-creation.
   const ticket = info.branch ? repo.branchTickets?.[info.branch] : undefined
   const pullRequest = info.branch ? repo.branchPullRequests?.[info.branch] : undefined
+  // The Pull request tab: the linked PR's page in the window (desktop only: the web client has no <webview>)
+  const prTab = webviewSupported() ? prTabUrl(pullRequest) : null
   // The server watches it (5c-1); its last report stays on the chip until dismissed.
   const watchingPr = !!pullRequest && !!info.branch && !!repo.branchPrWatches?.[info.branch]
   const prNotice = repo.worktreePrNotices?.[info.worktreeId]
@@ -1090,6 +1102,15 @@ export function WorktreeDetail({
             History
           </button>
         )}
+        {prTab && (
+          <button
+            className={`panel-btn ${panel === 'pr' ? 'active' : ''}`}
+            title={`The pull request's page, here in the window — ${prTab}`}
+            onClick={() => setPanel(panel === 'pr' ? 'sessions' : 'pr')}
+          >
+            Pull request
+          </button>
+        )}
         {/* Two or more of Docker, the plugins' panels (Env) and Stack share one Run button; one alone stays its own button */}
         {runGrouped ? (
           <div className="run-group">
@@ -1180,6 +1201,14 @@ export function WorktreeDetail({
           />
           <NotesPanel visible={panel === 'notes'} repoId={repo.id} noteKey={noteKey} />
           {features.history && info.branch && !onWorker && <HistoryPanel visible={panel === 'history'} repoId={repo.id} branch={info.branch} />}
+          {prTab && (
+            <PullRequestPanel
+              key={`${info.worktreeId}:${prTab}`}
+              visible={panel === 'pr'}
+              url={prTab}
+              label={prLabel(prProviders, prTab)}
+            />
+          )}
           {showDocker && <DockerPanel key={repo.id} visible={panel === 'docker'} />}
           {pluginWorktree && <PluginPanels worktree={pluginWorktree} panels={pluginPanels} open={panel} />}
           {showStack && stack && (

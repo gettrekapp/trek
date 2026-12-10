@@ -301,6 +301,50 @@ try {
   check('the PR chip says watching', await until(() => detail.locator('.chip-pr').textContent().catch(() => ''), 'PR #12 · watching'), 'PR #12 · watching')
   check('the baseline is saved: checks pending, no notice yet', [await until(async () => (await branchData())?.prWatch?.seen?.checks ?? null, 'aaa pending'), (await feature()).prNotice ?? null], ['aaa pending', null])
 
+  // ---- 3b. The Pull request tab: the linked PR's page in a <webview> ----------------------------------
+  // The PR tab's partition answers https itself (a stub page), so nothing reaches GitHub; links the
+  // page opens in a new window are recorded where main hands them to the browser.
+
+  await app.evaluate(({ session, shell }, partition) => {
+    globalThis.__prLoads = []
+    globalThis.__opened = []
+    shell.openExternal = async (u) => void globalThis.__opened.push(u)
+    session.fromPartition(partition).protocol.handle('https', (req) => {
+      globalThis.__prLoads.push(req.url)
+      return new Response('<!doctype html><title>Stub PR</title><p>stub</p>', { headers: { 'content-type': 'text/html' } })
+    })
+  }, 'persist:trek-pr')
+  const prTabBtn = detail.locator('.panel-btn', { hasText: 'Pull request' })
+  check('the tab bar has a Pull request tab beside History', await detail.locator('.session-row .panel-btn').allTextContents().then((t) => t.filter((x) => ['Notes', 'History', 'Pull request'].includes(x))), ['Notes', 'History', 'Pull request'])
+  check('no webview until the tab is first opened', await detail.locator('.pr-panel webview').count(), 0)
+  await prTabBtn.click()
+  const prView = detail.locator('.pr-panel webview')
+  check('opened: the tab is active and its panel shows', [await prTabBtn.getAttribute('class'), await detail.locator('.pr-panel').isVisible()], ['panel-btn active', true])
+  check('its webview is on the PR partition, at the linked PR', [await prView.getAttribute('partition'), await prView.getAttribute('src')], ['persist:trek-pr', PR_URL])
+  check('the page loads (the stub)', await until(() => prView.evaluate((el) => { try { return el.getTitle() } catch { return '' } }), 'Stub PR'), 'Stub PR')
+  check('the page was asked for the linked PR', await app.evaluate(() => globalThis.__prLoads), [PR_URL])
+  check('the page has no Node and no preload api', await prView.evaluate((el) => el.executeJavaScript('[typeof require, typeof process, typeof window.api].join()')), 'undefined,undefined,undefined')
+  const guests = () => app.evaluate(({ webContents }) => webContents.getAllWebContents().filter((w) => w.getType() === 'webview').length)
+  check('one guest page in main', await guests(), 1)
+  await prView.evaluate((el) => el.executeJavaScript("window.open('https://github.com/acme/app/pull/12/files'); 1"))
+  check("a link opening a new window goes to the browser, not a window", [await until(() => app.evaluate(() => globalThis.__opened), ['https://github.com/acme/app/pull/12/files']), await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)], [['https://github.com/acme/app/pull/12/files'], 1])
+  // The renderer can't attach any other webview: another partition, or a non-https page.
+  await win.evaluate(() => {
+    for (const [partition, src] of [['persist:other', 'https://example.com/'], ['persist:trek-pr', 'http://example.com/'], ['', 'https://example.com/']]) {
+      const el = document.createElement('webview')
+      if (partition) el.setAttribute('partition', partition)
+      el.setAttribute('src', src)
+      el.className = 'smoke-rogue-webview'
+      document.body.appendChild(el)
+    }
+  })
+  await sleep(1500)
+  check('main refuses any other webview (another partition, http, the default session)', await guests(), 1)
+  await win.evaluate(() => document.querySelectorAll('.smoke-rogue-webview').forEach((el) => el.remove()))
+  await prTabBtn.click()
+  check('pressed again: back to the sessions; the page stays loaded', [(await prTabBtn.getAttribute('class')).trim(), await detail.locator('.pr-panel').isVisible(), await prView.count()], ['panel-btn', false, 1])
+  await app.evaluate(({ session }, partition) => session.fromPartition(partition).protocol.unhandle('https'), 'persist:trek-pr')
+
   // ---- 4. Checks fail: a prompt on the newest session, the notice in the menu and the sidebar --------
 
   await sdk.request('session.start', { projectId, worktreeId: featureId, title: 'Old', cols: 120, rows: 30 })
