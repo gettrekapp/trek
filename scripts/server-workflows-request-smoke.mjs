@@ -8,6 +8,8 @@
 //   1. answered in Runs, opened by clicking the OS notification (approve → In Review);
 //   2. answered through the sdk (reject → Changes Needed); a second answer is refused;
 //   3. cancelled from Runs.
+// Then the open worktree's strip (WorktreeWorkflowStrip): a stepped run's gates answered there, Cancel run
+// and Open run.
 // Then the Request decision's time limit is set and emptied in the inspector (the timeout port comes and
 // goes; an emptied field clears the limit when it loses focus).
 // Checks: the palette item and the card's ports, the waiting run's question and options, the project's
@@ -411,6 +413,36 @@ try {
   check('an answer after the cancel is refused', await answer(run3.runId, 'request1', step3, 'approve'), 'CONFLICT')
   await sleep(1000)
   check('one notification per decision, no more', (await notes()).length, 3)
+
+  // ---- 8b. The open worktree's strip: a stepped run's gate answered there, Cancel run, Open run ----------
+
+  await rows.first().click()
+  check('(the worktree open: the Workflows page is closed)', await until(() => panel.isVisible(), false), false)
+  const strip = win.locator('.server-window .detail .wt-workflow-strip')
+  check('no run on the worktree: no strip', await strip.count(), 0)
+  const s4 = await sdk.request('workflow.run', { projectId, workflowId: stepped.id, worktreeId })
+  const stripRun = (runId) => strip.locator(`.wt-workflow-run[data-run="${runId}"]`)
+  const stripRequest = stripRun(s4.runId).locator('.workflow-request')
+  check('the strip shows the run waiting at its gate: name, word, step', await until(() => stripRun(s4.runId).locator('.wt-workflow-run-line').innerText().then((t) => t.replace(/\s+/g, ' ').trim()).catch(() => null), 'Stepped Waiting · Set note Open run Cancel run'), 'Stepped Waiting · Set note Open run Cancel run')
+  check('…with the gate question', await until(() => stripRequest.locator('.workflow-request-question').textContent().catch(() => null), 'Run step noteA (Set note)?'), 'Run step noteA (Set note)?')
+  check('…and its answers', await stripRequest.locator('.workflow-request-options button').allTextContents(), ['Run step', 'Run the rest', 'Stop run'])
+  await stripRequest.locator('.workflow-request-option[data-key="run"]').click()
+  check('Run step in the strip: the run waits at the next gate', await until(() => gateOf(s4.runId), ['noteB', 2, true]), ['noteB', 2, true])
+  check('…and the strip asks about it', await until(() => stripRequest.locator('.workflow-request-question').textContent().catch(() => null), 'Run step noteB (Set note)?'), 'Run step noteB (Set note)?')
+  await stripRequest.locator('.workflow-request-option[data-key="rest"]').click()
+  check('Run the rest in the strip: the run succeeds', await until(() => gateOf(s4.runId), 'succeeded'), 'succeeded')
+  check('…and the strip goes', await until(() => strip.count(), 0), 0)
+  const s5 = await sdk.request('workflow.run', { projectId, workflowId: stepped.id, worktreeId })
+  check('a second run shows', await until(() => stripRun(s5.runId).count(), 1), 1)
+  await stripRun(s5.runId).locator('button.wt-workflow-cancel').click()
+  check('Cancel run in the strip cancels it', await until(() => gateOf(s5.runId), 'cancelled'), 'cancelled')
+  check('…and the strip goes', await until(() => strip.count(), 0), 0)
+  const s6 = await sdk.request('workflow.run', { projectId, workflowId: stepped.id, worktreeId })
+  check('a third run shows', await until(() => stripRun(s6.runId).count(), 1), 1)
+  await stripRun(s6.runId).locator('button.wt-workflow-open').click()
+  check('Open run opens the Workflows page on that run', [await until(() => panel.isVisible(), true), await until(() => win.evaluate(() => window.__store.getState().workflowRunChosen), s6.runId)], [true, s6.runId])
+  check('(the third run is cancelled through the sdk)', await codeOf(sdk.request('workflowRun.cancel', { projectId, runId: s6.runId })), 'ok')
+  check('…nothing is pending afterwards', await until(async () => (await project()).pendingDecisions ?? null, null), null)
 
   // ---- 9. The time limit in the inspector: the timeout port comes and goes ----------------------------------
 

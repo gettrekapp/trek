@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readsText } from '../src/shared/workflows/runs.ts'
-import { childRunOf, parentRunOf, answerErrorText, answeredByText, byLabel, cancelledByText, decisionBars, decisionConfidenceLine, decisionProviderLine, decisionUsageText, runDuration, runFollowKey, runsListKey, runPin, runToShow, runVersionLabel, stepRecordOpen, requestAnswerLabel, requestWait, stepRows, subjectLabel, subjectWorktree, valueText } from '../src/renderer/src/workflowRuns.ts'
+import { childRunOf, parentRunOf, answerErrorText, answeredByText, byLabel, cancelledByText, decisionBars, decisionConfidenceLine, decisionProviderLine, decisionUsageText, runDuration, runFollowKey, runsListKey, runPin, runToShow, runVersionLabel, stepRecordOpen, requestAnswerLabel, requestWait, runStepLabel, stepRows, subjectLabel, subjectWorktree, valueText } from '../src/renderer/src/workflowRuns.ts'
 
 const summary = (over = {}) => ({ id: 'r1', workflowId: 'w', status: 'running', subject: null, by: 'user', startedAt: 1, updatedAt: 5, ...over })
 
@@ -337,4 +337,18 @@ test('stepRows (2c-1): a step on a worker carries its server text', () => {
   assert.equal(stepRows(run)[0].server, 'mac-mini offline')
   assert.equal(stepRows({ steps: [{ ...run.steps[0], offline: undefined }] })[0].server, 'on mac-mini')
   assert.equal(stepRows({ steps: [{ ...run.steps[0], server: undefined, offline: undefined }] })[0].server, '')
+})
+
+test('runStepLabel: the step a run is on (its last record), pass included; null before any step', () => {
+  assert.equal(runStepLabel({ steps: [] }), null)
+  assert.equal(
+    runStepLabel({ steps: [{ nodeId: 'trigger', kind: 'trigger.manual', status: 'succeeded', startedAt: 1 }, { nodeId: 'build', kind: 'action.shell', status: 'running', startedAt: 2 }] }),
+    'Run command'
+  )
+  const loop = [
+    { nodeId: 'build', kind: 'action.shell', status: 'succeeded', startedAt: 1 },
+    { nodeId: 'build', kind: 'action.shell', status: 'running', startedAt: 2 }
+  ]
+  assert.equal(runStepLabel({ steps: loop }), 'Run command · pass 2')
+  assert.equal(runStepLabel({ steps: [{ nodeId: 'x', kind: 'comet.step', status: 'running', startedAt: 1 }] }), 'comet.step', "a newer server's kind as it is")
 })

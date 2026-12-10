@@ -1405,6 +1405,58 @@ button:disabled {
   color: #fff;
 }
 
+/* The workflow runs going on the open worktree (WorktreeWorkflowStrip): one row each under the header */
+.wt-workflow-strip {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px 24px 0;
+}
+
+.wt-workflow-run {
+  padding: 7px 12px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.wt-workflow-run.waiting {
+  border-color: var(--attention);
+}
+
+.wt-workflow-run-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.wt-workflow-run-name,
+.wt-workflow-run-step {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wt-workflow-run-word {
+  flex: 0 0 auto;
+}
+
+.wt-workflow-run-spacer {
+  flex: 1 1 auto;
+}
+
+.wt-workflow-run .detail-notice-link:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.wt-workflow-run .workflow-request {
+  margin: 8px 0 2px;
+}
+
 .chip {
   display: inline-flex;
   align-items: center;

@@ -170,6 +170,12 @@ export function stepRows(run: Pick<WorkflowRun, 'steps'> & Partial<Pick<Workflow
   })
 }
 
+/** The step a run is on: its last record's label (`stepRows`' words, with the pass in a loop); null before any step */
+export function runStepLabel(run: Pick<WorkflowRun, 'steps'>): string | null {
+  if (run.steps.length === 0) return null
+  return stepRows({ steps: run.steps }).at(-1)?.label ?? null
+}
+
 export interface DecisionBar {
   key: string
   /** 0–1 */
