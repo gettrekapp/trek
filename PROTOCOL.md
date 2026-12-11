@@ -1750,7 +1750,7 @@ Request decision answered over MCP: `{kind: 'mcp', terminalId?, sessionTitle?, r
 (`position`, `running` and `max` filled by `workflowRun.get` only, never stored; see Stack slots). With `workflowPrimary`, `primary` is `{repositoryId, branch,
 mainWorktreeId, at, promoting?}` while the run holds a main checkout (`promoting: true` while the hold is provisional: its
 Promote's promote has begun and not yet returned), a Promote's `StepRecord.promotingAt` is when its promote began (ms;
-it stays on the record), with `workflowRunHandling` a Return from primary's `StepRecord.demotingAt` is when its demote began (ms; it stays on the record), with `stackLimit` `stacks` is `[{worktreeId, branch, at}]`, the dev stacks the run started and will stop when it ends, a Start stack's `StepRecord.stackStartingAt` is when its `stack.up` began (ms), and `notes` lists what the server did for the run outside its steps (the newest 20 kept, each
+it stays on the record), with `workflowRunHandling` a Return from primary's `StepRecord.demotingAt` is when its demote began (ms; it stays on the record), with `stackLimit` `stacks` is `[{worktreeId, branch, at}]`, the dev stacks the run started and will stop when it ends, a Start stack's `StepRecord.stackStartingAt` is when its `stack.up` began (ms), and `notes` lists what the server did for the run outside its steps, and with `workflowRunHandling` each hand action on it and who took it (see [Handling a run](#handling-a-run)) (the newest 20 kept, each
 cut to 500 characters, code points: `MAX_RUN_NOTES`, `MAX_RUN_NOTE`).
 
 With `workflowFindings`:
@@ -2626,7 +2626,12 @@ as any run's do. Who acted is `by`: the client kind (`desktop` for a window, whi
 `{terminalId?, sessionTitle?, reason?, runId?}`, as `startedBy`'s). It is kept as `WorkflowRun.paused` `{by, at,
 agent?}` or a record's `StepRecord.manual` `{action, by, at, agent?}`, `action` `complete`, `fail`, `retry` or
 `runFrom`. A newer action on the same record replaces its `manual` (a Run from here point already marked by hand keeps
-only `runFrom`).
+only `runFrom`). Each action also adds one note to `run.notes` naming who did it: `by you` for a client, `by
+<sessionTitle> (agent)` over MCP (`by an agent` when the session has no title), and the agent's reason after a colon
+when one was given: `Paused by you`, `Resumed by Reviewer (agent): <reason>`, `Marked <nodeId> complete by you` (`Marked
+<nodeId> complete (by <port>) by you` when the node has more than one way out), `Marked <nodeId> failed by you`,
+`Retried <nodeId> by you`, and Run from here's note below with the same tail. A note made while the run's loop still
+holds an older copy of the run (a pause while a step runs) is kept when that copy is saved, as the pause is.
 
 - **Pause** (`workflowRun.pause`, a `running` or `waiting` run). The current step goes on and finishes; the run then
   holds before its next step: `status: 'waiting'`, `wait: {kind: 'paused'}`, no timer. A pause holds only before a new
@@ -2662,7 +2667,7 @@ only `runFrom`).
   it reached that isn't set aside (the failed one included). The run takes the workflow as saved now (a fix applies):
   `snapshot`, `workflowVersion` and `workflowName` are replaced. That record and every later one are set aside, and
   that record's `manual` is `{action: 'runFrom', …}`. `error`, `endedAt`, `cancelledBy` and `wait` are cleared, the
-  note `Ran again from <nodeId> (<kind label>) on version <n>` is added, and the run is `running`, making a new record for
+  note `Ran again from <nodeId> (<kind label>) on version <n> by you` (or `by <sessionTitle> (agent): <reason>`, as above) is added, and the run is `running`, making a new record for
   that node. Its `inputs` are kept as they were and aren't checked again against the new version (an input the new
   version added is `null` to templates); its `subject`, `stepApproval`, findings and earlier records stay. A run a Run
   workflow step started may run again; its parent already went on and isn't told again. A Work through findings step

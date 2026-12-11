@@ -607,7 +607,7 @@ test('Run from here: a failed run continues in place on the saved workflow, from
   now = await s.engine.settled('p1', r.id)
   assert.deepEqual(shape(now), ['succeeded', null, ['t:succeeded', 'a:succeeded', 'w:succeeded', 'b:failed:aside', 'b:succeeded', 'end:succeeded']])
   assert.deepEqual([now.steps[3].manual.action, now.steps[3].manual.by], ['runFrom', 'desktop'])
-  assert.ok(now.notes.some((n) => n === 'Ran again from b (Run command) on version 2'), now.notes.join('\n'))
+  assert.ok(now.notes.some((n) => n === 'Ran again from b (Run command) on version 2 by you'), now.notes.join('\n'))
   assert.equal(s.project().workflows[0].lastRun.status, 'succeeded')
 })
 
@@ -891,4 +891,95 @@ test("Run from here's concurrency refusal names the run's key: a worktree's, or 
   const busy = start(s, null)
   assert.equal(code(() => s.engine.runFrom('p1', free.id, 1, 'desktop')), 'CONFLICT: another Ship run is active in this project')
   s.engine.cancel('p1', busy.id)
+})
+
+// ——— run notes for hand actions ———
+
+const AGENT = { terminalId: 'term1', sessionTitle: 'Reviewer', reason: 'look first' }
+
+test('notes: pause and resume, by you and by an agent with its reason', async () => {
+  const s = setup([line()])
+  const r = start(s)
+  await s.engine.settled('p1', r.id)
+  s.engine.pause('p1', r.id, 'desktop')
+  s.engine.resumeRun('p1', r.id, 'phone')
+  s.engine.pause('p1', r.id, 'mcp', AGENT)
+  s.engine.resumeRun('p1', r.id, 'mcp', { terminalId: 'term2' })
+  s.engine.pause('p1', r.id, 'mcp')
+  assert.deepEqual(s.get(r.id).notes, ['Paused by you', 'Resumed by you', 'Paused by Reviewer (agent): look first', 'Resumed by an agent', 'Paused by an agent'])
+})
+
+test('notes: Mark complete, with its port only when the step has more than one way out', async () => {
+  let s = setup([line()])
+  let r = start(s)
+  await s.engine.settled('p1', r.id)
+  s.engine.completeStep('p1', r.id, 2, undefined, 'desktop')
+  assert.deepEqual((await s.engine.settled('p1', r.id)).notes, ['Marked w complete by you'])
+
+  s = setup([steps([ask()])])
+  r = start(s)
+  await s.engine.settled('p1', r.id)
+  s.engine.completeStep('p1', r.id, 1, 'no', 'mcp', AGENT)
+  assert.deepEqual((await s.engine.settled('p1', r.id)).notes, ['Marked ask complete (by no) by Reviewer (agent): look first'])
+})
+
+test('notes: Fail step and Retry step', async () => {
+  let s = setup([line()])
+  let r = start(s)
+  await s.engine.settled('p1', r.id)
+  s.engine.markStepFailed('p1', r.id, 2, 'desktop')
+  assert.deepEqual((await s.engine.settled('p1', r.id)).notes, ['Marked w failed by you'])
+
+  s = setup([line()])
+  r = start(s)
+  await s.engine.settled('p1', r.id)
+  s.engine.markStepFailed('p1', r.id, 2, 'mcp', AGENT)
+  assert.deepEqual((await s.engine.settled('p1', r.id)).notes, ['Marked w failed by Reviewer (agent): look first'])
+
+  s = setup([line()])
+  r = start(s)
+  await s.engine.settled('p1', r.id)
+  s.engine.retryStep('p1', r.id, 2, 'web')
+  s.engine.retryStep('p1', r.id, 3, 'mcp', AGENT)
+  assert.deepEqual((await s.engine.settled('p1', r.id)).notes, ['Retried w by you', 'Retried w by Reviewer (agent): look first'])
+})
+
+test('notes: Run from here names who ran it again', async () => {
+  const s = setup([line()])
+  const r = start(s)
+  await s.engine.settled('p1', r.id)
+  s.engine.markStepFailed('p1', r.id, 2, 'desktop')
+  await s.engine.settled('p1', r.id)
+  s.engine.runFrom('p1', r.id, 2, 'mcp', AGENT)
+  await s.engine.settled('p1', r.id)
+  assert.deepEqual(s.get(r.id).notes, ['Marked w failed by you', 'Ran again from w (Wait) on version 1 by Reviewer (agent): look first'])
+})
+
+test('notes: a pause and resume made while a step hangs survive the loop saving its older copy', async () => {
+  const hold = latch()
+  const s = setup([line()], { hang: { a: hold } })
+  const r = start(s)
+  await flush()
+  s.engine.pause('p1', r.id, 'desktop')
+  hold.open()
+  let now = await s.engine.settled('p1', r.id)
+  assert.deepEqual(shape(now), ['waiting', 'paused', ['t:succeeded', 'a:succeeded']])
+  assert.deepEqual(now.notes, ['Paused by you'])
+  s.engine.resumeRun('p1', r.id, 'mcp', AGENT)
+  // The loop that held its copy since before the pause keeps saving it; neither note is lost, nor written twice
+  const again = latch()
+  const t = setup([line()], { hang: { a: again } })
+  const r2 = start(t)
+  await flush()
+  t.engine.pause('p1', r2.id, 'desktop')
+  t.engine.resumeRun('p1', r2.id, 'phone')
+  again.open()
+  now = await t.engine.settled('p1', r2.id)
+  assert.deepEqual(shape(now), ['waiting', 'time', ['t:succeeded', 'a:succeeded', 'w:waiting']])
+  assert.deepEqual(now.notes, ['Paused by you', 'Resumed by you'])
+  await t.tick(5 * 60_000)
+  now = await t.engine.settled('p1', r2.id)
+  assert.deepEqual([now.status, now.notes], ['succeeded', ['Paused by you', 'Resumed by you']])
+  now = await s.engine.settled('p1', r.id)
+  assert.deepEqual(now.notes, ['Paused by you', 'Resumed by Reviewer (agent): look first'])
 })

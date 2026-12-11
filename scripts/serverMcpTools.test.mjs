@@ -2014,6 +2014,7 @@ test('run handling tools: pause, resume, complete/fail/retry a step, rerun from 
   assert.deepEqual(await s.call('resume_workflow_run', { runId: mine.runId }), { resumed: mine.runId })
   assert.equal((await s.call('list_workflow_runs', {})).find((x) => x.id === mine.runId).paused, undefined)
   assert.equal((await s.call('get_workflow_run', { runId: mine.runId })).paused, undefined)
+  assert.deepEqual((await s.call('get_workflow_run', { runId: mine.runId })).notes, ['Paused by an agent: checking', 'Resumed by an agent'], "each keeps its note, the reason in it")
   await assert.rejects(s.call('resume_workflow_run', { runId: mine.runId }), (e) => e.code === 'CONFLICT' && e.message === "the run isn't paused")
   await assert.rejects(s.call('complete_workflow_step', { runId: mine.runId }), (e) => e.code === 'BAD_REQUEST' && /step is required/.test(e.message))
   await assert.rejects(s.call('complete_workflow_step', { runId: mine.runId, step: -1 }), (e) => e.code === 'BAD_REQUEST' && /step must be a whole number from 0/.test(e.message))

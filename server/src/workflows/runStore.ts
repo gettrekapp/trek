@@ -170,6 +170,12 @@ export class WorkflowRunStore {
     return f && structuredClone(f)
   }
 
+  /** Run handling: a copy of one run's notes only; undefined when the run or its notes are missing */
+  notes(projectId: string, runId: string): string[] | undefined {
+    const n = this.load(projectId).find((x) => x.id === runId)?.notes
+    return n && [...n]
+  }
+
   /** Newest first; one workflow's, or the project's */
   list(projectId: string, workflowId?: string): WorkflowRun[] {
     return this.load(projectId).filter((r) => workflowId === undefined || r.workflowId === workflowId).map((r) => structuredClone(r))

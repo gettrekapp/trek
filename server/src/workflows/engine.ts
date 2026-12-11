@@ -171,6 +171,11 @@ export class WorkflowEngine {
    */
   private readonly pauses = new Map<string, NonNullable<WorkflowRun['paused']> | null>()
   /**
+   * Run handling: the notes hand actions added to each active run (each text once). save() adds back any a loop's older
+   * copy lacks, as `pauses` does for the pause; they go when the run ends
+   */
+  private readonly handNotes = new Map<string, string[]>()
+  /**
    * Run handling: runIds whose Start stack's stack.up runs now (from starting() until its release()): it can't be stopped
    * half-way, so hand actions wait, and a cancel keeps its stack slot turn until it returns (end)
    */
@@ -398,17 +403,17 @@ export class WorkflowEngine {
     if (this.isPaused(run)) throw codedError('CONFLICT', 'the run is already paused')
     const paused = actedBy(by, this.deps.env.now(), agent)
     this.pauses.set(run.id, paused)
+    this.addHandNote(run, 'Paused', by, agent)
     this.save(run)
     return structuredClone(run)
   }
 
   /** Run handling: resumes a paused run: one held before its next step goes on now; one not held yet just isn't paused any more */
   resumeRun(projectId: string, runId: string, by: string, agent?: RunCaller): WorkflowRun {
-    void by
-    void agent
     const run = this.handledRun(projectId, runId)
     if (!isActive(run) || !this.isPaused(run)) throw codedError('CONFLICT', "the run isn't paused")
     this.pauses.set(run.id, null)
+    this.addHandNote(run, 'Resumed', by, agent)
     if (run.status === 'waiting' && run.wait?.kind === 'paused') {
       delete run.wait
       run.status = 'running'
@@ -435,6 +440,7 @@ export class WorkflowEngine {
     if (chosen === undefined) throw bad(`choose how the step goes on: ${ports.join(', ')}`)
     if (!ports.includes(chosen)) throw bad(`${chosen} isn't one of the step's ways out: ${ports.join(', ')}`)
     const now = this.deps.env.now()
+    this.addHandNote(run, `Marked ${node.id} complete${ports.length > 1 ? ` (by ${chosen})` : ''}`, by, agent)
     const wait = this.takeStep(run, node)
     Object.assign(record, { status: 'succeeded', port: chosen, endedAt: now, outputs: record.outputs ?? {}, manual: { action: 'complete', ...actedBy(by, now, agent) } })
     this.save(run)
@@ -450,6 +456,7 @@ export class WorkflowEngine {
   markStepFailed(projectId: string, runId: string, step: number, by: string, agent?: RunCaller): WorkflowRun {
     const { run, record, node } = this.currentStep(projectId, runId, step)
     const now = this.deps.env.now()
+    this.addHandNote(run, `Marked ${node.id} failed`, by, agent)
     const wait = this.takeStep(run, node)
     record.manual = { action: 'fail', ...actedBy(by, now, agent) }
     // On error fail: failStep ends the run (end saves, notifies and releases); otherwise it saves the run with its port
@@ -467,6 +474,7 @@ export class WorkflowEngine {
   retryStep(projectId: string, runId: string, step: number, by: string, agent?: RunCaller): WorkflowRun {
     const { run, record, node } = this.currentStep(projectId, runId, step)
     const now = this.deps.env.now()
+    this.addHandNote(run, `Retried ${node.id}`, by, agent)
     const wait = this.takeStep(run, node)
     Object.assign(record, { status: 'cancelled', endedAt: now, setAside: true, manual: { action: 'retry', ...actedBy(by, now, agent) } })
     run.startAt = { nodeId: node.id }
@@ -529,7 +537,7 @@ export class WorkflowEngine {
     delete run.cancelledBy
     delete run.wait
     run.startAt = { nodeId: node.id }
-    addRunNote(run, `Ran again from ${node.id} (${NODE_DEFS[node.kind].label}) on version ${w.version}`)
+    this.addHandNote(run, `Ran again from ${node.id} (${NODE_DEFS[node.kind].label}) on version ${w.version}`, by, agent)
     run.status = 'running'
     this.save(run)
     this.kick(run)
@@ -580,6 +588,15 @@ export class WorkflowEngine {
   /** Run handling, after the run is saved: a run that left a queue (a main checkout's, stack slots) lets the next in line look */
   private leftWait(run: WorkflowRun, wait: WaitCondition | undefined): void {
     if (isQueueWait(wait)) void this.checkKey(waitKey(run.projectId, wait))
+  }
+
+  /** Run handling: notes what a hand action did and who did it ("Paused by you"), kept by save() against a loop's older copy */
+  private addHandNote(run: WorkflowRun, text: string, by: string, agent: RunCaller | undefined): void {
+    addRunNote(run, `${text} ${handByText(by, agent)}`)
+    const note = run.notes?.at(-1)
+    if (note === undefined) return
+    const kept = this.handNotes.get(run.id) ?? []
+    if (!kept.includes(note)) this.handNotes.set(run.id, [...kept, note])
   }
 
   /** Run handling: the stored run a hand action acts on */
@@ -861,6 +878,7 @@ export class WorkflowEngine {
       this.continuing.delete(run.id)
       this.approved.delete(run.id)
       this.pauses.delete(run.id)
+      this.handNotes.delete(run.id)
       // Run handling: a loop still moving the run drops its generation when it returns (kick)
       if (!this.moving.has(run.id)) this.loops.delete(run.id)
     }
@@ -2155,6 +2173,8 @@ export class WorkflowEngine {
     if (error) run.error = error
     run.endedAt = this.deps.env.now()
     this.save(run)
+    // Run handling: saved with any hand note its copy lacked; an ended run's copies are no longer saved by a loop
+    this.handNotes.delete(run.id)
     recordWorkflowRun(this.deps.history, run)
     // Stack slots: the stacks it started stop now, unless a Start or Stop stack still runs (its loop stops them when the
     // step returns: afterEndedMidStep)
@@ -2254,6 +2274,13 @@ export class WorkflowEngine {
       else delete run.paused
     }
     if (!isActive(run)) delete run.paused
+    // Run handling: a hand action's note made while this copy was out is kept (as many times as the stored run has it)
+    const hand = this.handNotes.get(run.id)
+    if (hand) {
+      const stored = this.deps.runs.notes(run.projectId, run.id) ?? []
+      const count = (list: string[], note: string): number => list.filter((n) => n === note).length
+      for (const note of hand) for (let i = count(run.notes ?? [], note); i < count(stored, note); i++) addRunNote(run, note)
+    }
     run.updatedAt = this.deps.env.now()
     this.deps.runs.save(run)
     const summary = summaryOf(run)
@@ -2386,6 +2413,15 @@ export function queuePosition(run: WorkflowRun, active: readonly WorkflowRun[]):
 /** Run handling: who acted by hand, as StepManual / WorkflowRun.paused keep it */
 function actedBy(by: string, at: number, agent: RunCaller | undefined): { by: string; at: number; agent?: RunCaller } {
   return { by, at, ...(agent ? { agent: structuredClone(agent) } : {}) }
+}
+
+/**
+ * Run handling: who acted by hand, for a run note: "by you" (a client: desktop, web, phone), "by <session> (agent)" or
+ * "by an agent" (MCP), and the agent's reason after a colon
+ */
+export function handByText(by: string, agent: RunCaller | undefined): string {
+  const who = agent ? (agent.sessionTitle ? `${agent.sessionTitle} (agent)` : 'an agent') : by === 'mcp' ? 'an agent' : 'you'
+  return `by ${who}${agent?.reason ? `: ${agent.reason}` : ''}`
 }
 
 /** W6b: adds a note to the run: each cut to MAX_RUN_NOTE characters (code points), at most MAX_RUN_NOTES (the newest kept) */
