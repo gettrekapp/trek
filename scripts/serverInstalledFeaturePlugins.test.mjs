@@ -4,14 +4,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { createInstalledPlugins } from '../server/src/plugins/installed.ts'
 import { checkPluginPackage, MAX_PLUGIN_CLIENT_BYTES, MAX_PLUGIN_SERVER_BYTES, MAX_PLUGIN_MANIFEST_BYTES } from '../src/shared/plugins/manifest.ts'
 import { readPluginSource, parsePluginPackageText, MAX_PACKAGE_BYTES } from '../server/src/plugins/source.ts'
-import { removeDir } from './testPlatform.mjs'
+import { posixOnly, removeDir } from './testPlatform.mjs'
 
 const sha = (text) => createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex')
 const MANIFEST = { id: 'prapps', version: '1.0.0', name: 'PR Apps', description: 'Test envs.', type: 'feature', contract: 1 }
@@ -171,4 +171,12 @@ test('a watched store hears an edit in a linked folder', async (t) => {
   for (let i = 0; i < 50 && heard.length === 0; i++) await sleep(100)
   assert.deepEqual(heard.at(-1), ['prapps'])
   assert.equal(store.list()[0].serverSha256, sha('module.exports = 2'))
+})
+
+test('a folder source whose server.js is a dangling link is refused, not read as absent', { skip: posixOnly('symlinks need no privilege') }, async (t) => {
+  const s = setup(t)
+  const folder = sourceFolder(s.root)
+  rmSync(join(folder, 'server.js'))
+  symlinkSync(join(s.root, 'nowhere.js'), join(folder, 'server.js'))
+  await assert.rejects(readPluginSource(folder, fetch), /cannot be read/)
 })

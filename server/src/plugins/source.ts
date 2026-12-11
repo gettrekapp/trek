@@ -7,7 +7,7 @@
 // reason is given). That the address may be one only this machine can reach is accepted, as for
 // `update.apply`: a token already holds shell-level power on this machine. A weaker kind of token,
 // if there ever is one, would need the addresses filtered: after DNS resolution, on every hop.
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { lstatSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { MAX_PLUGIN_CLIENT_BYTES, MAX_PLUGIN_MANIFEST_BYTES, MAX_PLUGIN_SERVER_BYTES, checkPluginPackage, type PluginPackage } from '../../../src/shared/plugins/manifest.ts'
 import { codedError } from '../errors.ts'
@@ -160,7 +160,7 @@ export async function readPluginSource(source: string, fetchFn: typeof fetch): P
     throw bad(`${join(source, 'manifest.json')} is not JSON`)
   }
   // A feature plugin may have either bundle: each is read when the folder has it.
-  const optional = (file: string, maxBytes: number): string | undefined => (existsSync(join(source, file)) ? text(join(source, file), maxBytes) : undefined)
+  const optional = (file: string, maxBytes: number): string | undefined => (lstatSync(join(source, file), { throwIfNoEntry: false }) !== undefined ? text(join(source, file), maxBytes) : undefined)
   const client = optional('client.js', MAX_PLUGIN_CLIENT_BYTES)
   const server = optional('server.js', MAX_PLUGIN_SERVER_BYTES)
   return checked({ manifest, ...(client !== undefined ? { client } : {}), ...(server !== undefined ? { server } : {}) })
