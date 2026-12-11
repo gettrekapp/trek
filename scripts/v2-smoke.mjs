@@ -1091,7 +1091,8 @@ try {
     ['Agents', 'Session types'],
     ['Session system prompt', 'Global system prompt'],
     // Dev stacks since the stack slot limit (fee1c7f6): the smoke's server lists `stackLimit` (off on Windows, as `stacks`).
-    ['Worktree tags', 'Custom tags', ...(process.platform === 'win32' ? [] : ['Dev stacks']), 'Linked directories'],
+    // Pull request tab (its background-load setting) since the PR chip change: Electron always has <webview>.
+    ['Worktree tags', 'Custom tags', ...(process.platform === 'win32' ? [] : ['Dev stacks']), 'Pull request tab', 'Linked directories'],
     ...(SERVER_HAS_ENVS ? [['Environments']] : []),
     // The agent plugins first (plugins A2); the selected first row is Claude Code, with its own section.
     // Plugins not available on the server's platform are grouped after those that are, in registration order
