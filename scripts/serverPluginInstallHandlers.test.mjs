@@ -343,7 +343,8 @@ test('on the wire: the welcome lists installed plugins after the built-ins, and 
   const late = await s.connect()
   assert.deepEqual(late.welcome.plugins.at(-1), res.result, 'a later welcome lists it')
   const bundle = await late.request('plugins.bundle', { id: 'solarized' })
-  assert.deepEqual(bundle.result, { sha256: res.result.sha256, client: 'export default {}' })
+  assert.deepEqual(bundle.result, { sha256: res.result.sha256, client: 'export default {}', manifest: bundle.result.manifest })
+  assert.equal(bundle.result.manifest.id, 'solarized')
 
   // The removal's own frames: only those after this point count (the install's would satisfy a search from the start).
   const from = new Map([a, b, late].map((c) => [c, c.frames.length]))
