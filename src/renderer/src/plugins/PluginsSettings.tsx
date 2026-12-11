@@ -4,7 +4,8 @@
 // The rules are pluginsTab.ts's; the selection is SettingsPanel's. The server's installed feature
 // plugins (installable feature plugins 0b) are listed too: a loaded one as a built-in is, the others
 // (not allowed in this app, updated, failed to load, or server only) in an Installed group with
-// their Allow, Retry or Reload button.
+// their Allow, Retry or Reload button and the project's switch (the server runs a feature's server
+// half by it, whether or not its UI runs in this app).
 import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useListDetail } from '../components/useListDetail'
 import { getBackend, subscribeBackend } from '../backend'
@@ -13,7 +14,7 @@ import { useAppStore } from '../store'
 import { useAppSettings } from '../useAppSettings'
 import { MAX_ALLOWED_PER_SERVER } from '../../../shared/appSettings'
 import { PluginScope, usePluginEntries, welcomeKey, type PluginEntry } from './PluginHost'
-import { pluginActive, type PluginStatus } from './presence'
+import { installedFeatureStatus, pluginActive, type PluginStatus } from './presence'
 import { allowConfirm, featureAllowance, installedFeatures, isInstalledPlugin, type InstalledFeature } from './installedFeatures'
 import { featureLoads } from './windowPlugins'
 import { ThemeInstallRow } from './ThemeInstallRow'
@@ -24,6 +25,8 @@ import {
   installedDetailActions,
   installedRow,
   installedServerSuffix,
+  installedSwitchNote,
+  installedSwitchRow,
   pluginDetailNote,
   pluginGroups,
   pluginSwitchLabel,
@@ -123,6 +126,7 @@ export function PluginsSettings({ chosen, onChoose }: Props): React.JSX.Element 
   const agentPlugins = new Set(catalog.agents.flatMap((a) => (a.plugin ? [a.plugin] : [])))
   const setPluginEnabled = useAppStore((s) => s.setPluginEnabled)
   const projectName = useAppStore((s) => s.project?.name ?? '')
+  const projectPlugins = useAppStore((s) => s.project?.plugins)
   const installed = useInstalledFeatures()
   const loadStates = useSyncExternalStore(featureLoads.subscribe, featureLoads.states)
   const { states: serverStates, retry } = useInstalledStatus()
@@ -182,17 +186,23 @@ export function PluginsSettings({ chosen, onChoose }: Props): React.JSX.Element 
   }
   const listed = new Set(groups.flatMap((g) => g.rows.map((r) => r.id)))
   // The installed features with no row above: not allowed, updated, not loaded (yet), or server only.
+  // Each with the project's switch: on, it runs the server half for this project (its UI also needs Allow).
   const installedRows = installed
     .filter((f) => !listed.has(f.id))
-    .map((feature) => ({
-      feature,
-      row: installedRow(feature, {
-        allowance: featureAllowance(feature, Object.hasOwn(allowed, feature.id) ? allowed[feature.id] : undefined),
-        serverName,
-        load: loadStates[feature.id],
-        server: serverStates[feature.id]
-      })
-    }))
+    .map((feature) => {
+      const allowance = featureAllowance(feature, Object.hasOwn(allowed, feature.id) ? allowed[feature.id] : undefined)
+      return {
+        feature,
+        allowance,
+        row: installedRow(feature, {
+          allowance,
+          serverName,
+          load: loadStates[feature.id],
+          server: serverStates[feature.id]
+        }),
+        switchRow: installedSwitchRow(feature, installedFeatureStatus(feature.id, welcome, projectPlugins))
+      }
+    })
   const selection = resolveSelection(
     groups,
     chosen,
@@ -311,7 +321,7 @@ export function PluginsSettings({ chosen, onChoose }: Props): React.JSX.Element 
         {installedRows.length > 0 && (
           <section className="plugins-group" aria-label={`Installed · ${installedRows.length}`}>
             <h4 className="plugins-group-head">Installed · {installedRows.length}</h4>
-            {installedRows.map(({ feature, row }) => (
+            {installedRows.map(({ feature, row, switchRow }) => (
               <div key={row.id} className={`plugins-row installed${row.id === selection?.id ? ' selected' : ''}${row.actions.length > 0 ? ' dim' : ''}`} data-plugin={row.id}>
                 <button type="button" className="plugins-row-main" aria-current={row.id === selection?.id ? 'true' : undefined} onClick={() => open(row.id)}>
                   <PluginIcon name={row.name} />
@@ -326,6 +336,7 @@ export function PluginsSettings({ chosen, onChoose }: Props): React.JSX.Element 
                   </span>
                 </button>
                 <InstalledActions name={row.name} actions={row.actions} busy={busy.has(row.id)} onAction={(action) => act(feature, action)} />
+                <PluginSwitch row={switchRow} onChange={(enabled) => setPluginEnabled(row.id, enabled)} />
                 <span className="list-detail-chevron plugins-chevron" aria-hidden="true">
                   ›
                 </span>
@@ -393,7 +404,11 @@ export function PluginsSettings({ chosen, onChoose }: Props): React.JSX.Element 
               </h3>
               {selectedInstalledOnly.feature.description && <p className="settings-desc">{selectedInstalledOnly.feature.description}</p>}
             </div>
+            <InstalledSwitch row={selectedInstalledOnly.switchRow} projectName={projectName} onChange={(enabled) => setPluginEnabled(selectedInstalledOnly.feature.id, enabled)} />
           </div>
+          {installedSwitchNote(selectedInstalledOnly.allowance, selectedInstalledOnly.switchRow.status) && (
+            <p className="settings-desc plugins-note">{installedSwitchNote(selectedInstalledOnly.allowance, selectedInstalledOnly.switchRow.status)}</p>
+          )}
           {/* The row's own line where it is about this app (allowing, loading); its server half has its own line below. */}
           {!(selectedInstalledOnly.row.actions.length === 1 && selectedInstalledOnly.row.actions[0] === 'retry') &&
             (selectedInstalledOnly.row.actions.length > 0 || loadStates[selectedInstalledOnly.feature.id] !== undefined) && (
@@ -410,6 +425,20 @@ export function PluginsSettings({ chosen, onChoose }: Props): React.JSX.Element 
         </section>
       )}
     </div>
+  )
+}
+
+/** An installed-only feature's switch in its detail, with its words: as a loaded plugin's (nothing before the welcome). */
+function InstalledSwitch({ row, projectName, onChange }: { row: PluginRow; projectName: string; onChange: (enabled: boolean) => void }): React.JSX.Element | null {
+  if (row.control === 'none') return null
+  const label = pluginSwitchLabel(row.status, projectName)
+  const working = row.control === 'switch'
+  const Wrap = working ? 'label' : 'div'
+  return (
+    <Wrap className={`plugins-detail-switch${working ? '' : ' static'}`}>
+      <span>{label}</span>
+      <PluginSwitch row={row} label={`${row.name}: ${label}`} onChange={onChange} />
+    </Wrap>
   )
 }
 

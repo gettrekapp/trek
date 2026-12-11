@@ -69,11 +69,19 @@ export function pluginStatus(manifest: PluginManifest, welcome: PluginWelcome | 
  * the server no longer lists it.
  */
 export function clientPluginStatus(plugin: Pick<ClientPlugin, 'manifest'>, welcome: PluginWelcome | undefined, settings: ProjectPluginSettings | undefined): PluginStatus {
-  if (!isInstalledPlugin(plugin)) return pluginStatus(plugin.manifest, welcome, settings)
+  return isInstalledPlugin(plugin) ? installedFeatureStatus(plugin.manifest.id, welcome, settings) : pluginStatus(plugin.manifest, welcome, settings)
+}
+
+/**
+ * An installed feature's status in the project, whether or not this app runs its UI (the server
+ * gates its handlers, tools and events by the same setting): on or off by the project's setting
+ * (off by default) while the server lists it as a `feature`, `missing` once it doesn't.
+ */
+export function installedFeatureStatus(id: string, welcome: PluginWelcome | undefined, settings: ProjectPluginSettings | undefined): PluginStatus {
   if (!welcome) return 'unknown'
-  const listed = welcome.plugins?.some((p) => p.id === plugin.manifest.id && p.type === 'feature') === true
+  const listed = welcome.plugins?.some((p) => p.id === id && p.type === 'feature') === true
   if (!listed) return 'missing'
-  return pluginEnabled(settings, { id: plugin.manifest.id, defaultEnabled: false }) ? 'on' : 'off'
+  return pluginEnabled(settings, { id, defaultEnabled: false }) ? 'on' : 'off'
 }
 
 /** The window mounts the plugin's Runtime and slots. */

@@ -198,3 +198,28 @@ export function installedDetail(feature: InstalledFeature, server: InstalledServ
     }
   return { version, server: null }
 }
+
+/**
+ * The project switch of an installed feature listed in the Installed group (no loaded entry: not
+ * allowed, updated, not loaded, or server only). It works whether or not the UI runs here: the
+ * server runs the feature's server half for the project by the same setting. Disabled once the
+ * server no longer lists it; none before its welcome.
+ */
+export function installedSwitchRow(feature: Pick<InstalledFeature, 'id' | 'name'>, status: PluginStatus): PluginRow {
+  return {
+    id: feature.id,
+    name: feature.name,
+    status,
+    line: null,
+    control: status === 'on' || status === 'off' ? 'switch' : status === 'missing' ? 'disabled' : 'none',
+    dim: status !== 'on'
+  }
+}
+
+/** What an installed-only feature's switch does, said in its detail (null: nothing to add). */
+export function installedSwitchNote(allowance: FeatureAllowance, status: PluginStatus): string | null {
+  if (status !== 'on' && status !== 'off') return null
+  if (allowance === 'noClient') return 'It runs on the server only: on or off here turns it on or off for this project.'
+  if (allowance === 'allowed') return 'On or off here turns its server half on or off for this project. Its UI shows here once it loads.'
+  return 'On or off here turns its server half on or off for this project. Its UI also needs Allow in this app.'
+}

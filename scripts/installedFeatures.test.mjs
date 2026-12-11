@@ -3,7 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { allowConfirm, featureAllowance, installedFeatures, isInstalledPlugin, markInstalled } from '../src/renderer/src/plugins/installedFeatures.ts'
-import { clientPluginStatus } from '../src/renderer/src/plugins/presence.ts'
+import { clientPluginStatus, installedFeatureStatus } from '../src/renderer/src/plugins/presence.ts'
 import { activePrProviders } from '../src/renderer/src/plugins/prProviders.ts'
 import { activeTicketProviders } from '../src/renderer/src/plugins/ticketProviders.ts'
 
@@ -85,4 +85,18 @@ test("an installed feature's PR and ticket providers count where it is on", () =
   assert.deepEqual(activePrProviders([plugin], welcome, undefined), [])
   assert.deepEqual(activePrProviders([plugin], welcome, { prapps: { enabled: true } }).map((p) => p.id), ['prapps'])
   assert.deepEqual(activeTicketProviders([plugin], welcome, { prapps: { enabled: true } }).map((p) => p.id), ['prapps'])
+})
+
+test('installedFeatureStatus: a listed feature is on or off by the project setting (default off); unlisted missing; no welcome unknown', () => {
+  const welcome = { plugins: [feature()], capabilities: [] }
+  assert.equal(installedFeatureStatus('prapps', welcome, undefined), 'off')
+  assert.equal(installedFeatureStatus('prapps', welcome, { prapps: { enabled: true } }), 'on')
+  assert.equal(installedFeatureStatus('prapps', welcome, { prapps: { enabled: false } }), 'off')
+  assert.equal(installedFeatureStatus('prapps', { plugins: [], capabilities: [] }, { prapps: { enabled: true } }), 'missing')
+  assert.equal(installedFeatureStatus('prapps', { capabilities: [] }, undefined), 'missing')
+  assert.equal(installedFeatureStatus('prapps', undefined, undefined), 'unknown')
+  // A built-in's entry of the same id is not a feature's.
+  assert.equal(installedFeatureStatus('prapps', { plugins: [{ id: 'prapps', version: '1', defaultEnabled: true }], capabilities: [] }, undefined), 'missing')
+  // A server-only feature (no client hash) has a status too.
+  assert.equal(installedFeatureStatus('srv', { plugins: [feature({ id: 'srv', sha256: undefined, clientSha256: undefined })] }, { srv: { enabled: true } }), 'on')
 })

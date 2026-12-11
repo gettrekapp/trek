@@ -187,3 +187,26 @@ test('installedDetailActions: Retry whenever the server half failed, no duplicat
   assert.deepEqual(installedDetailActions(['reload'], undefined), ['reload'])
   assert.deepEqual(installedDetailActions([], { state: 'running', linked: false }), [])
 })
+
+import { installedSwitchRow, installedSwitchNote } from '../src/renderer/src/plugins/pluginsTab.ts'
+
+test("installedSwitchRow: an installed-only feature's project switch: working while listed, disabled once missing, none before a welcome", () => {
+  const on = installedSwitchRow(feat, 'on')
+  assert.equal(on.id, feat.id)
+  assert.equal(on.name, feat.name)
+  assert.equal(on.status, 'on')
+  assert.equal(on.control, 'switch')
+  assert.equal(installedSwitchRow(feat, 'off').control, 'switch')
+  assert.equal(installedSwitchRow(feat, 'missing').control, 'disabled')
+  assert.equal(installedSwitchRow(feat, 'unknown').control, 'none')
+})
+
+test("installedSwitchNote: what the switch of an installed-only feature does, by whether its UI can run here", () => {
+  const ui = 'On or off here turns its server half on or off for this project. Its UI also needs Allow in this app.'
+  assert.equal(installedSwitchNote('notAllowed', 'off'), ui)
+  assert.equal(installedSwitchNote('updated', 'on'), ui)
+  assert.equal(installedSwitchNote('noClient', 'off'), 'It runs on the server only: on or off here turns it on or off for this project.')
+  assert.equal(installedSwitchNote('allowed', 'off'), 'On or off here turns its server half on or off for this project. Its UI shows here once it loads.')
+  assert.equal(installedSwitchNote('notAllowed', 'missing'), null)
+  assert.equal(installedSwitchNote('notAllowed', 'unknown'), null)
+})
