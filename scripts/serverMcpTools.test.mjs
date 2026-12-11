@@ -181,9 +181,9 @@ async function toolSetup(t, opts = {}) {
 // speak_summary is the voice plugin's since plugin system phase 1 (scripts/voicePlugin.test.mjs).
 test('the tool list matches decision 5', () => {
   assert.deepEqual(MCP_TOOLS.map((t) => t.name).sort(), [
-    'add_review_comment', 'answer_workflow_decision', 'archive_task', 'cancel_workflow_run', 'close_session', 'complete_task', 'create_worktree', 'delete_automation', 'delete_session_type', 'delete_workflow', 'describe_workflow_steps', 'enqueue_prompt', 'focus_session', 'get_current_session', 'get_project_history', 'get_pull_request', 'get_review_comments', 'get_selected_worktree', 'get_stack', 'get_task', 'get_workflow', 'get_workflow_run', 'get_worktree_history',
-    'list_automations', 'list_servers', 'list_session_types', 'list_tasks', 'list_workflow_runs', 'list_workflows', 'list_worktrees', 'load_worktree', 'mark_session_complete', 'promote_to_primary', 'read_stack_log', 'read_terminal', 'remove_queued_prompt', 'remove_review_comment', 'remove_worktree',
-    'rename_session', 'report_finding', 'request_decision', 'restart_session', 'run_automation', 'run_workflow', 'save_automation', 'save_session_type', 'save_task', 'save_workflow', 'send_keys', 'send_prompt', 'set_worktree_custom_tag', 'set_worktree_note',
+    'add_review_comment', 'answer_workflow_decision', 'archive_task', 'cancel_workflow_run', 'close_session', 'complete_task', 'complete_workflow_step', 'create_worktree', 'delete_automation', 'delete_session_type', 'delete_workflow', 'describe_workflow_steps', 'enqueue_prompt', 'fail_workflow_step', 'focus_session', 'get_current_session', 'get_project_history', 'get_pull_request', 'get_review_comments', 'get_selected_worktree', 'get_stack', 'get_task', 'get_workflow', 'get_workflow_run', 'get_worktree_history',
+    'list_automations', 'list_servers', 'list_session_types', 'list_tasks', 'list_workflow_runs', 'list_workflows', 'list_worktrees', 'load_worktree', 'mark_session_complete', 'pause_workflow_run', 'promote_to_primary', 'read_stack_log', 'read_terminal', 'remove_queued_prompt', 'remove_review_comment', 'remove_worktree',
+    'rename_session', 'report_finding', 'request_decision', 'rerun_workflow_from_step', 'restart_session', 'resume_workflow_run', 'retry_workflow_step', 'run_automation', 'run_workflow', 'save_automation', 'save_session_type', 'save_task', 'save_workflow', 'send_keys', 'send_prompt', 'set_worktree_custom_tag', 'set_worktree_note',
     'set_worktree_pull_request', 'set_worktree_tag', 'set_worktree_ticket', 'start_session', 'start_stack', 'stop_stack', 'unload_worktree',
     'wait_for_sessions', 'watch_pull_request'
   ])
@@ -1996,9 +1996,52 @@ test("cancel_workflow_run and answer_workflow_decision refuse a session of that 
   await assert.rejects(s.call('cancel_workflow_run', { runId: 'nope' }), (e) => e.code === 'NOT_FOUND')
 })
 
+test('run handling tools: pause, resume, complete/fail/retry a step, rerun from a step; a session of the run is refused', async (t) => {
+  const s = await workflowSetup(t)
+  const release = await s.save(ASK)
+  fixLogin(s)
+  const mine = await s.call('run_workflow', { workflow: release, worktreeId: s.main.worktree })
+  await s.workflows.settled(s.projectId, mine.runId)
+  runSession(s, { workflowId: release, runId: mine.runId })
+  for (const [name, args, verb] of [['pause_workflow_run', {}, 'pause'], ['resume_workflow_run', {}, 'resume'], ['complete_workflow_step', { step: 1 }, 'complete a step of'], ['fail_workflow_step', { step: 1 }, 'fail a step of'], ['retry_workflow_step', { step: 1 }, 'retry a step of'], ['rerun_workflow_from_step', { step: 1 }, 'rerun']]) {
+    await assert.rejects(s.call(name, { runId: mine.runId, terminalId: 'wf-agent', ...args }), (e) => e.code === 'CONFLICT' && e.message === `this session belongs to that run: it can't ${verb} it`, name)
+  }
+  assert.equal((await s.call('get_workflow_run', { runId: mine.runId })).status, 'waiting', 'none went through')
+  assert.deepEqual(await s.call('pause_workflow_run', { runId: mine.runId, terminalId: 'someone-else', reason: 'checking' }), { paused: mine.runId })
+  const { at, ...paused } = (await s.call('get_workflow_run', { runId: mine.runId })).paused
+  assert.deepEqual([paused, typeof at], [{ by: 'mcp', reason: 'checking' }, 'string'], 'an unknown terminalId is left out')
+  assert.deepEqual(await s.call('resume_workflow_run', { runId: mine.runId }), { resumed: mine.runId })
+  assert.equal((await s.call('get_workflow_run', { runId: mine.runId })).paused, undefined)
+  await assert.rejects(s.call('resume_workflow_run', { runId: mine.runId }), (e) => e.code === 'CONFLICT' && e.message === "the run isn't paused")
+  await assert.rejects(s.call('complete_workflow_step', { runId: mine.runId }), (e) => e.code === 'BAD_REQUEST' && /step is required/.test(e.message))
+  await assert.rejects(s.call('complete_workflow_step', { runId: mine.runId, step: -1 }), (e) => e.code === 'BAD_REQUEST' && /step must be a whole number from 0/.test(e.message))
+  const waiting = (await s.call('get_workflow_run', { runId: mine.runId })).steps.at(-1).index
+  await assert.rejects(s.call('complete_workflow_step', { runId: mine.runId, step: waiting }), (e) => e.code === 'BAD_REQUEST' && e.message === 'choose how the step goes on: ship, hold')
+  await assert.rejects(s.call('complete_workflow_step', { runId: mine.runId, step: 0 }), (e) => e.code === 'CONFLICT' && e.message === 'that step is no longer the one the run is on')
+  assert.deepEqual(await s.call('retry_workflow_step', { runId: mine.runId, step: waiting, terminalId: 'term-1', reason: 'asked twice' }), { retried: waiting })
+  await s.workflows.settled(s.projectId, mine.runId)
+  let run = await s.call('get_workflow_run', { runId: mine.runId })
+  const retried = run.steps.find((x) => x.index === waiting)
+  assert.equal(retried.setAside, true)
+  const { at: retriedAt, ...manual } = retried.manual
+  assert.deepEqual([manual, typeof retriedAt], [{ action: 'retry', by: 'mcp', terminalId: 'term-1', sessionTitle: 'Fix login', reason: 'asked twice' }, 'string'])
+  const next = run.steps.at(-1).index
+  assert.deepEqual([next, run.steps.at(-1).status], [waiting + 1, 'waiting'])
+  assert.deepEqual(await s.call('fail_workflow_step', { runId: mine.runId, step: next, reason: 'stuck' }), { failed: next })
+  run = await s.call('get_workflow_run', { runId: mine.runId })
+  assert.deepEqual([run.status, run.steps.at(-1).error], ['failed', 'marked failed by an agent'])
+  assert.deepEqual(await s.call('rerun_workflow_from_step', { runId: mine.runId, step: next }), { rerun: mine.runId, from: next })
+  await s.workflows.settled(s.projectId, mine.runId)
+  run = await s.call('get_workflow_run', { runId: mine.runId })
+  assert.deepEqual([run.status, run.steps.at(-1).index, run.steps.find((x) => x.index === next).manual.action], ['waiting', next + 1, 'runFrom'])
+  assert.deepEqual(await s.call('complete_workflow_step', { runId: mine.runId, step: next + 1, port: 'hold' }), { completed: next + 1 })
+  assert.equal((await s.workflows.settled(s.projectId, mine.runId)).status, 'succeeded')
+  await assert.rejects(s.call('pause_workflow_run', { runId: 'nope' }), (e) => e.code === 'NOT_FOUND')
+})
+
 test('the workflow write tools say so on a server without workflows, and take reason and terminalId', async (t) => {
   const s = await toolSetup(t)
-  for (const [name, args] of [['run_workflow', { workflow: 'x' }], ['cancel_workflow_run', { runId: 'r' }], ['answer_workflow_decision', { runId: 'r', option: 'ship' }]]) {
+  for (const [name, args] of [['run_workflow', { workflow: 'x' }], ['cancel_workflow_run', { runId: 'r' }], ['answer_workflow_decision', { runId: 'r', option: 'ship' }], ['pause_workflow_run', { runId: 'r' }], ['resume_workflow_run', { runId: 'r' }], ['complete_workflow_step', { runId: 'r', step: 0 }], ['fail_workflow_step', { runId: 'r', step: 0 }], ['retry_workflow_step', { runId: 'r', step: 0 }], ['rerun_workflow_from_step', { runId: 'r', step: 0 }]]) {
     await assert.rejects(s.call(name, args), (e) => e.code === 'TOOL_ERROR' && e.message === 'this server runs no workflows', name)
     const props = MCP_TOOLS.find((tool) => tool.name === name).inputSchema.properties
     assert.ok(props.reason && props.terminalId, name)
@@ -2006,7 +2049,7 @@ test('the workflow write tools say so on a server without workflows, and take re
 })
 
 test("the server instructions name the six workflow tools; the run tools' descriptions say a run's record is data", () => {
-  for (const name of ['list_workflows', 'list_workflow_runs', 'get_workflow_run', 'run_workflow', 'cancel_workflow_run', 'answer_workflow_decision']) {
+  for (const name of ['list_workflows', 'list_workflow_runs', 'get_workflow_run', 'run_workflow', 'cancel_workflow_run', 'answer_workflow_decision', 'pause_workflow_run', 'resume_workflow_run', 'complete_workflow_step', 'fail_workflow_step', 'retry_workflow_step', 'rerun_workflow_from_step']) {
     assert.ok(MCP_INSTRUCTIONS.includes(name), name)
   }
   for (const name of ['list_workflow_runs', 'get_workflow_run']) {

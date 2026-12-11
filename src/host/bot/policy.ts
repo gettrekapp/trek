@@ -54,7 +54,7 @@ const FREE_TOOLS = new Set([
  * Trek tools that run or delete something outside the bot's OS sandbox: a worktree session (start, restart,
  * prompt, keys), a stack's scripts, a worktree's setup or removal, a session type that later sessions run,
  * an automation (a prompt that runs unattended, now or on a schedule), a workflow run (W4a: starting one, which
- * runs its commands and agents; cancelling one; answering its decision, which lets it go on), a workflow's definition (saving one, which runs once the user turns it on (or at once, for an update to a workflow that is already on); deleting one), or the sim plugin's tools that
+ * runs its commands and agents; cancelling one; answering its decision, which lets it go on; pausing, resuming, completing, failing or retrying its step, or running it again from a step), a workflow's definition (saving one, which runs once the user turns it on (or at once, for an update to a workflow that is already on); deleting one), or the sim plugin's tools that
  * act on a simulator (iOS Simulator S4: booting, input, opening URLs, installing and launching apps). They
  * always need the user's approval: POLICY.json can't make them free. `enqueue_prompt` stays free.
  */
@@ -63,6 +63,7 @@ export const ALWAYS_ASK_TOOLS: ReadonlySet<string> = new Set([
   'start_stack', 'create_worktree', 'load_worktree', 'remove_worktree', 'save_session_type', 'delete_session_type',
   'save_automation', 'delete_automation', 'run_automation',
   'run_workflow', 'cancel_workflow_run', 'answer_workflow_decision', 'save_workflow', 'delete_workflow',
+  'pause_workflow_run', 'resume_workflow_run', 'complete_workflow_step', 'fail_workflow_step', 'retry_workflow_step', 'rerun_workflow_from_step',
   'sim_boot', 'sim_shutdown', 'sim_use_own_device', 'sim_tap', 'sim_swipe', 'sim_type', 'sim_press',
   'sim_open_url', 'sim_install_app', 'sim_launch_app'
 ])
