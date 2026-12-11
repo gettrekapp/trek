@@ -1,8 +1,10 @@
 // Generates @gettrek/plugin-sdk's dist/ from Trek's plugin contract (installable feature plugins
 // 0c): declarations (tsc's, relative .ts specifiers rewritten to .js, all inside dist/), the runtime
-// shims that read the window's and the server's globals, and contract.json (their names).
+// shims that read the window's and the server's globals, contract.json (their names) and check.js
+// (trek-server's own package checker, bundled, so build.mjs refuses what the server would refuse).
 // Run inside Trek's repository: npm run build:plugin-sdk → packages/plugin-sdk/dist
 import { execFileSync } from 'node:child_process'
+import { build } from 'esbuild'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -67,6 +69,18 @@ export async function buildSdk({ outDir = join(sdk, 'dist') } = {}) {
   writeFileSync(join(outDir, 'runtime/client.js'), shim('client', '__trekPlugin.client', contract.client))
   writeFileSync(join(outDir, 'runtime/server.js'), shim('server', '__trekServerPlugin', contract.server))
   writeFileSync(join(outDir, 'contract.json'), JSON.stringify(contract, null, 2) + '\n')
+  // The checker trek-server runs on an installed package (src/shared/plugins/manifest.ts), as one
+  // dependency-free ES module; absWorkingDir keeps its bytes the same wherever this runs.
+  await build({
+    stdin: { contents: "export { checkPluginPackage, PLUGIN_CONTRACT_VERSION } from './src/shared/plugins/manifest.ts'", resolveDir: repo, loader: 'js', sourcefile: 'check.js' },
+    absWorkingDir: repo,
+    bundle: true,
+    format: 'esm',
+    platform: 'neutral',
+    target: 'es2022',
+    outfile: join(outDir, 'check.js'),
+    logLevel: 'silent'
+  })
   return contract
 }
 
