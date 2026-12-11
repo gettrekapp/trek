@@ -129,3 +129,6 @@ jobs:
       - name: smoke:import
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: ${{ matrix.wrap }} node scripts/import-smoke.mjs
+      - name: smoke:installed-feature-plugin
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: ${{ matrix.wrap }} node scripts/installed-feature-plugin-smoke.mjs

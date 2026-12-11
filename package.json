@@ -61,6 +61,7 @@
     "smoke:import": "npm run build && node scripts/import-smoke.mjs",
     "smoke:local-window": "npm run build && node scripts/local-window-smoke.mjs",
     "smoke:theme": "npm run build && node scripts/theme-smoke.mjs",
+    "smoke:installed-feature-plugin": "npm run build && node scripts/installed-feature-plugin-smoke.mjs",
     "smoke:packaged": "node scripts/smoke-packaged.mjs",
     "rebuild": "electron-rebuild -f -w node-pty",
     "dist": "npm run build && electron-builder --mac --arm64 --publish never",
