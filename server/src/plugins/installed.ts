@@ -41,6 +41,8 @@ export interface InstalledPlugins {
   presence(): PluginPresence[]
   /** Installs a package, replacing a plugin of the same id. It is checked here (checkPluginPackage) and stored as cleaned: BAD_REQUEST for one that cannot be installed, or whose id is reserved. */
   add(pkg: PluginPackage): InstalledPlugin
+  /** Links a folder (`trek-server plugin link`): `<id>/link.json` names it, and the plugin is read from there. BAD_REQUEST when the folder is not a plugin of that id. */
+  link(id: string, folder: string): InstalledPlugin
   /** False when no plugin has the id */
   remove(id: string): boolean
   /** client.js as it is now, with its hash. One edited in place since the last scan is a change (the listeners are told); undefined when it can no longer be installed. */
@@ -141,11 +143,11 @@ export function createInstalledPlugins(options: InstalledPluginsOptions): Instal
     return { bytes }
   }
 
-  /** One folder's plugin, or why it is not one. */
-  const read = (name: string): InstalledPlugin | string => {
+  /** One folder's plugin, or why it is not one; `given`: read from there instead of what `<name>/` says (link() before it writes) */
+  const read = (name: string, given?: { dir: string; linked?: string }): InstalledPlugin | string => {
     if (!PLUGIN_ID_RE.test(name)) return 'its folder name is not a plugin id'
     if (options.reserved(name)) return 'its id is a built-in plugin or a core namespace'
-    const source = sourceOf(name)
+    const source = given ?? sourceOf(name)
     if (typeof source === 'string') return source
     const manifestBytes = regularFile(join(source.dir, 'manifest.json'), 'manifest.json', MAX_PLUGIN_MANIFEST_BYTES, 'its manifest is larger than 16 KB')
     if (typeof manifestBytes === 'string') return manifestBytes
@@ -164,7 +166,7 @@ export function createInstalledPlugins(options: InstalledPluginsOptions): Instal
       { serverVersion: options.serverVersion }
     )
     if (checked.problem !== undefined) return checked.problem
-    if (checked.package.manifest.id !== name) return `its manifest's id (${checked.package.manifest.id}) is not its folder's name`
+    if (checked.package.manifest.id !== name) return source.linked ? `its manifest's id (${checked.package.manifest.id}) is not ${name}` : `its manifest's id (${checked.package.manifest.id}) is not its folder's name`
     return {
       manifest: checked.package.manifest,
       ...(client.bytes ? { sha256: sha256Of(client.bytes) } : {}),
@@ -197,10 +199,43 @@ export function createInstalledPlugins(options: InstalledPluginsOptions): Instal
   const same = (a: InstalledPlugin | undefined, b: InstalledPlugin | undefined): boolean =>
     a === b || (!!a && !!b && JSON.stringify(presenceOf(a)) === JSON.stringify(presenceOf(b)))
 
+  /** One watch per linked folder (only once watch() was called): an edit there is a change. */
+  const linkWatchers = new Map<string, { folder: string; watcher: FSWatcher }>()
+  let linkTimer: NodeJS.Timeout | undefined
+  /** Starts and stops the linked folders' watches to match what is known. Never throws: the slow rescan still sees an edit. */
+  const syncLinkWatches = (): void => {
+    if (!poll || disposed) return
+    for (const [id, w] of linkWatchers) {
+      if (known.get(id)?.linked !== w.folder) {
+        w.watcher.close()
+        linkWatchers.delete(id)
+      }
+    }
+    for (const plugin of known.values()) {
+      const folder = plugin.linked
+      if (!folder || linkWatchers.has(plugin.manifest.id)) continue
+      try {
+        const w = watchDir(folder, {}, () => {
+          clearTimeout(linkTimer)
+          linkTimer = setTimeout(() => adopt(scan()), 300)
+        })
+        w.on('error', (err) => {
+          warn(`[plugins] cannot watch the linked folder ${folder}: ${err.message}`)
+          w.close()
+          if (linkWatchers.get(plugin.manifest.id)?.watcher === w) linkWatchers.delete(plugin.manifest.id)
+        })
+        linkWatchers.set(plugin.manifest.id, { folder, watcher: w })
+      } catch (err) {
+        warn(`[plugins] cannot watch the linked folder ${folder}: ${(err as Error).message}`)
+      }
+    }
+  }
+
   /** Takes `next` as what is known; tells the listeners the ids whose entry differs (a name or a description too). */
   const adopt = (next: Map<string, InstalledPlugin>): boolean => {
     const ids = [...new Set([...known.keys(), ...next.keys()])].filter((id) => !same(known.get(id), next.get(id))).sort()
     known = next
+    syncLinkWatches()
     if (ids.length === 0) return false
     for (const listener of [...listeners]) {
       // One that throws fails neither the install that was just made nor the listeners after it, and the watch's timer has nobody to throw to.
@@ -214,6 +249,48 @@ export function createInstalledPlugins(options: InstalledPluginsOptions): Instal
   }
 
   const scratch = (prefix: string, id: string): string => join(dir, `.${prefix}-${id}-${randomBytes(6).toString('hex')}`)
+
+  /** Puts a new `<id>` folder in place of any old one, written by `write` in a staging folder first. */
+  const place = (id: string, write: (staged: string) => void): void => {
+    mkdirSync(dir, { recursive: true })
+    const staged = scratch('tmp', id)
+    mkdirSync(staged)
+    let old: string | undefined
+    try {
+      write(staged)
+      const target = join(dir, id)
+      if (existsSync(target)) {
+        // A folder cannot be renamed onto one that has files: the old one steps aside first.
+        const aside = scratch('old', id)
+        renameSync(target, aside)
+        old = aside
+      }
+      try {
+        renameSync(staged, target)
+      } catch (err) {
+        // A failed upgrade is not an uninstall: the old one goes back.
+        if (old) {
+          try {
+            renameSync(old, target)
+          } catch (back) {
+            warn(`[plugins] ${id} could not be put back after its replacement failed; it was left in ${old}: ${(back as Error).message}`)
+          }
+        }
+        throw err
+      }
+    } catch (err) {
+      rmSync(staged, { recursive: true, force: true })
+      throw err
+    }
+    // The new one is in place whatever becomes of the old: a folder that stays is swept at a later start.
+    if (old) {
+      try {
+        rmSync(old, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+      } catch (err) {
+        warn(`[plugins] could not remove ${old}, the replaced ${id}: ${(err as Error).message}`)
+      }
+    }
+  }
 
   /** Removes what an install that died left behind. Best effort. */
   const sweep = (): void => {
@@ -300,6 +377,7 @@ export function createInstalledPlugins(options: InstalledPluginsOptions): Instal
     // The watch may become live only after it returns (macOS): what changed before that is read once it surely is.
     clearTimeout(settle)
     settle = setTimeout(() => adopt(scan()), options.settleMs ?? 2_000).unref()
+    syncLinkWatches()
   }
 
   sweep()
@@ -317,52 +395,29 @@ export function createInstalledPlugins(options: InstalledPluginsOptions): Instal
       const pkg = checked.package
       const id = pkg.manifest.id
       if (options.reserved(id)) throw codedError('BAD_REQUEST', `${id} is the id of a built-in plugin or a core namespace`)
-      mkdirSync(dir, { recursive: true })
-      const staged = scratch('tmp', id)
-      mkdirSync(staged)
-      let old: string | undefined
-      try {
+      place(id, (staged) => {
         // Compact, as checkPluginPackage measured it: what was accepted is never too large for the scan.
         writeFileSync(join(staged, 'manifest.json'), `${JSON.stringify(pkg.manifest)}\n`)
         if (pkg.client !== undefined) writeFileSync(join(staged, 'client.js'), pkg.client)
         if (pkg.server !== undefined) writeFileSync(join(staged, 'server.js'), pkg.server)
-        const target = join(dir, id)
-        if (existsSync(target)) {
-          // A folder cannot be renamed onto one that has files: the old one steps aside first.
-          const aside = scratch('old', id)
-          renameSync(target, aside)
-          old = aside
-        }
-        try {
-          renameSync(staged, target)
-        } catch (err) {
-          // A failed upgrade is not an uninstall: the old one goes back.
-          if (old) {
-            try {
-              renameSync(old, target)
-            } catch (back) {
-              warn(`[plugins] ${id} could not be put back after its replacement failed; it was left in ${old}: ${(back as Error).message}`)
-            }
-          }
-          throw err
-        }
-      } catch (err) {
-        rmSync(staged, { recursive: true, force: true })
-        throw err
-      }
-      // The new one is in place whatever becomes of the old: a folder that stays is swept at a later start.
-      if (old) {
-        try {
-          rmSync(old, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
-        } catch (err) {
-          warn(`[plugins] could not remove ${old}, the replaced ${id}: ${(err as Error).message}`)
-        }
-      }
+      })
       const plugin: InstalledPlugin = {
         manifest: pkg.manifest,
         ...(pkg.client !== undefined ? { sha256: sha256Of(Buffer.from(pkg.client, 'utf8')) } : {}),
         ...(pkg.server !== undefined ? { serverSha256: sha256Of(Buffer.from(pkg.server, 'utf8')) } : {})
       }
+      adopt(new Map(known).set(id, plugin))
+      return plugin
+    },
+    link(id, folder) {
+      if (!PLUGIN_ID_RE.test(id)) throw codedError('BAD_REQUEST', 'id is not a plugin id')
+      if (options.reserved(id)) throw codedError('BAD_REQUEST', `${id} is the id of a built-in plugin or a core namespace`)
+      if (!isAbsolute(folder)) throw codedError('BAD_REQUEST', `${folder} is not an absolute folder`)
+      // Read as a scan will read it, before anything is written: a folder that is not this plugin
+      // leaves nothing behind, and an install of the same id stays as it was.
+      const plugin = read(id, { dir: folder, linked: folder })
+      if (typeof plugin === 'string') throw codedError('BAD_REQUEST', `Not an installable plugin: ${plugin}`)
+      place(id, (staged) => writeFileSync(join(staged, LINK_FILE), `${JSON.stringify({ folder })}\n`))
       adopt(new Map(known).set(id, plugin))
       return plugin
     },
@@ -416,6 +471,9 @@ export function createInstalledPlugins(options: InstalledPluginsOptions): Instal
       poll = undefined
       watcher?.close()
       watcher = undefined
+      clearTimeout(linkTimer)
+      for (const w of linkWatchers.values()) w.watcher.close()
+      linkWatchers.clear()
       listeners.clear()
     }
   }

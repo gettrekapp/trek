@@ -118,3 +118,57 @@ test('a .trekplugin text with a server bundle; the package limit allows both bun
   assert.equal(parsed.server, 'module.exports = 1')
   assert.equal(MAX_PACKAGE_BYTES, 6 * (MAX_PLUGIN_CLIENT_BYTES + MAX_PLUGIN_SERVER_BYTES) + MAX_PLUGIN_MANIFEST_BYTES + 1024)
 })
+
+/** A plugin's source folder, as a developer keeps it. */
+function sourceFolder(root, manifest = MANIFEST, server = 'module.exports = 1') {
+  const folder = join(root, `src-${Math.random().toString(36).slice(2)}`)
+  mkdirSync(folder)
+  writeFileSync(join(folder, 'manifest.json'), JSON.stringify(manifest))
+  writeFileSync(join(folder, 'server.js'), server)
+  return folder
+}
+
+test('link records the folder; the plugin is read from there and marked linked', (t) => {
+  const s = setup(t)
+  const store = s.make()
+  const folder = sourceFolder(s.root)
+  const linked = store.link('prapps', folder)
+  assert.equal(linked.linked, folder)
+  assert.deepEqual(JSON.parse(readFileSync(join(s.dir, 'prapps', 'link.json'), 'utf8')), { folder })
+  assert.equal(existsSync(join(s.dir, 'prapps', 'server.js')), false, 'nothing copied')
+  assert.deepEqual(store.serverCode('prapps'), { sha256: sha('module.exports = 1'), code: 'module.exports = 1' })
+  assert.equal(s.make().list()[0].linked, folder, 'read back at start')
+})
+
+test('link refuses a folder that is not a plugin of that id, and a relative folder', (t) => {
+  const s = setup(t)
+  const store = s.make()
+  assert.throws(() => store.link('other', sourceFolder(s.root)), /manifest's id \(prapps\) is not other/)
+  assert.throws(() => store.link('prapps', 'relative/path'), /not an absolute folder/)
+  assert.deepEqual(store.list(), [])
+  assert.equal(existsSync(join(s.dir, 'other')), false, 'nothing left behind')
+})
+
+test('removing a linked plugin leaves its folder', (t) => {
+  const s = setup(t)
+  const store = s.make()
+  const folder = sourceFolder(s.root)
+  store.link('prapps', folder)
+  assert.equal(store.remove('prapps'), true)
+  assert.ok(existsSync(join(folder, 'server.js')))
+})
+
+test('a watched store hears an edit in a linked folder', async (t) => {
+  const s = setup(t, { settleMs: 50 })
+  const store = s.make()
+  const folder = sourceFolder(s.root)
+  store.link('prapps', folder)
+  store.watch()
+  const heard = []
+  store.onChange((ids) => heard.push(ids))
+  await sleep(200)
+  writeFileSync(join(folder, 'server.js'), 'module.exports = 2')
+  for (let i = 0; i < 50 && heard.length === 0; i++) await sleep(100)
+  assert.deepEqual(heard.at(-1), ['prapps'])
+  assert.equal(store.list()[0].serverSha256, sha('module.exports = 2'))
+})
