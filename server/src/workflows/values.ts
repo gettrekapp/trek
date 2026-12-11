@@ -51,9 +51,10 @@ export function runValues(project: Project, run: Pick<WorkflowRun, 'subject' | '
   const steps: Record<string, unknown> = {}
   // W8: how many of each step's records have finished (a loop's passes), counted now
   const passes = new Map<string, number>()
-  for (const s of run.steps) if (s.status !== 'running' && s.status !== 'waiting') passes.set(s.nodeId, (passes.get(s.nodeId) ?? 0) + 1)
+  for (const s of run.steps) if (!s.setAside && s.status !== 'running' && s.status !== 'waiting') passes.set(s.nodeId, (passes.get(s.nodeId) ?? 0) + 1)
   run.steps.forEach((s, i) => {
-    if (s.status === 'running' || s.status === 'waiting') return
+    // Run handling: a set-aside record (retried, or before a Run from here) no longer counts
+    if (s.setAside || s.status === 'running' || s.status === 'waiting') return
     // W7b: a Start agent's or Start agents' findings: its record's pass, counted now (late reports count)
     const findings = FINDING_STEPS.includes(s.kind) ? { findings: findingsAt(run, i) } : {}
     steps[s.nodeId] = { error: s.error ?? null, ...(s.outputs ?? {}), ...findings, passes: passes.get(s.nodeId) ?? 0 }
