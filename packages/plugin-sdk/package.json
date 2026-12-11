@@ -4,6 +4,9 @@
   "description": "Types and a build helper for Trek feature plugins (plugin contract 1).",
   "license": "MIT",
   "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
   "exports": {
     "./client": {
       "types": "./dist/types/packages/plugin-sdk/src/client.d.ts",
@@ -24,12 +27,18 @@
     "build.d.mts",
     "README.md"
   ],
+  "scripts": {
+    "prepublishOnly": "node scripts/build-sdk.mjs"
+  },
   "peerDependencies": {
     "react": "^19",
     "esbuild": ">=0.25",
     "@types/node": "*"
   },
   "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    },
     "esbuild": {
       "optional": true
     },
