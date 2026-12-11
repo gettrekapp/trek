@@ -394,7 +394,6 @@ try {
   const mainId = (await wt('main')).id
   const featureId = (await wt('feature-x')).id
   const featureYId = (await wt('feature-y')).id
-  const featurePath = (await wt('feature-x')).path
   const branchData = async (branch) => (await project()).repositories[0].branchData?.[branch] ?? null
   check('both worktrees link ENG-7', [(await branchData('feature-x'))?.ticket ?? null, (await branchData('feature-y'))?.ticket ?? null], ['ENG-7', 'ENG-7'])
 
@@ -607,7 +606,7 @@ try {
     await dialog.locator('select[aria-label="Changed to"]').inputValue().catch(() => null)
   ], ['In Progress', 'In Code Review'])
   check("…From offers Linear's statuses (any status)", await until(() => dialog.locator('select[aria-label="Changed from"] option').evaluateAll((els) => els.map((e) => e.value)).catch(() => null), ['Backlog', 'Todo', 'In Progress', 'In Code Review', 'Done', 'Canceled']), ['Backlog', 'Todo', 'In Progress', 'In Code Review', 'Done', 'Canceled'])
-  await dialog.locator(`select:has(option[value="${featurePath}"])`).selectOption(featurePath)
+  await dialog.locator(`select:has(option[value="${featureId}"])`).selectOption(featureId)
   await dialog.locator('button[type="submit"]').click()
   check('the dialog closes on the run', await until(() => dialog.count(), 0), 0)
   check('…a second "Code review" run', await until(() => runCount(codeReview.id), 2), 2)

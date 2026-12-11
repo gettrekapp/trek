@@ -510,7 +510,7 @@ try {
   const dialog = win.locator('.workflow-run-dialog')
   check('the Run dialog has a Test event section', await until(() => dialog.locator('.workflow-test-event').count(), 1), 1)
   // The test run goes on main, so its note can't be mistaken for the event run's on feature-x
-  await dialog.locator(`select:has(option[value="${repo}"])`).selectOption(repo)
+  await dialog.locator(`select:has(option[value="${mainId}"])`).selectOption(mainId)
   check('…and its button reads Run test', await dialog.locator('button[type="submit"]').textContent(), 'Run test')
   await dialog.locator('button[type="submit"]').click()
   check('the dialog closes on the run', await until(() => dialog.count(), 0), 0)
@@ -572,8 +572,9 @@ try {
 
   // ---- 10. The end -----------------------------------------------------------------------------------------
 
-  const ghLines = readFileSync(ghCalls, 'utf8').trim().split('\n')
-  check('every gh call was the sign-in check or the PR query on the linked PR', [...new Set(ghLines)].sort(), ['auth status --hostname github.com', `api graphql -f query=${PR_QUERY} -f owner=acme -f name=app -F number=12`].sort())
+  // `gh --version` is the GitHub plugin's server-labels probe (plugins/github/server/labels.ts), not a PR call
+  const ghLines = readFileSync(ghCalls, 'utf8').trim().split('\n').filter((l) => l !== '--version')
+  check('every gh call was the sign-in check or the PR query on the linked PR (beside the labels probe)', [...new Set(ghLines)].sort(), ['auth status --hostname github.com', `api graphql -f query=${PR_QUERY} -f owner=acme -f name=app -F number=12`].sort())
   const held = await win.evaluate(() => [JSON.stringify(window.__store.getState()), document.documentElement.outerHTML].join('\n'))
   check("the renderer's store and page never hold the server token", held.includes(token), false)
   check('no error dialogs', (await app.evaluate(() => globalThis.__dialogs)).filter((d) => d.type === 'error'), [])
