@@ -3,6 +3,11 @@
   "version": "1.0.0",
   "description": "Types and a build helper for Trek feature plugins (plugin contract 1).",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gettrekapp/trek.git",
+    "directory": "packages/plugin-sdk"
+  },
   "type": "module",
   "engines": {
     "node": ">=22.18"

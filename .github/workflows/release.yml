@@ -38,11 +38,12 @@
 #                unpacking it quarantined as a browser download is (--notarized); darwin-arm64
 #                also carries trek-sim in bin/ (--sim, and the smoke's --expect-sim), darwin-x64 none
 #   relay        trek-relay-X.Y.Z.cjs (+ .sha256)
-#   plugin-sdk   @gettrek/plugin-sdk (packages/plugin-sdk) built and, after the CI gate, published
-#                to npm with NPM_TOKEN when its version (its own, not the product's: its major is
-#                the plugin contract) is not on the registry yet; skipped without the secret. Not
-#                part of the draft release, and the first publish (creating the @gettrek scope) is
-#                done by hand
+#   plugin-sdk   @gettrek/plugin-sdk (packages/plugin-sdk) built and, after the gate (ci and
+#                macos-smokes), published to npm with provenance, with the `release` environment's
+#                NPM_TOKEN, when its version (its own, not the product's: its major is the plugin
+#                contract) is not on the registry yet; skipped without the secret and on a
+#                prerelease tag (vX.Y.Z-…). Not part of the draft release, and the first publish
+#                (creating the @gettrek scope) is done by hand (docs/RELEASING.md)
 #   release      SHA256SUMS over everything, SHA256SUMS.sig (its signature, for trek-server update)
 #                when the signing key is set up, then `gh release create --draft` (a re-run that
 #                finds the draft already there uploads into it with --clobber instead)
@@ -765,28 +766,34 @@ jobs:
 
   plugin-sdk:
     name: '@gettrek/plugin-sdk'
-    # After the gate: an npm version, unlike the draft release, can't be taken back.
-    needs: [version, ci]
+    # After the whole gate: an npm version, unlike the draft release, can't be taken back.
+    needs: [version, ci, macos-smokes]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # NPM_TOKEN is the `release` environment's (limited to v* tags), like the other publishing secrets.
+    environment: release
     permissions:
       contents: read
+      # npm publish --provenance: the package's provenance statement is signed with this job's OIDC token.
+      id-token: write
     env:
       # secrets can't be read in a step's if:, so the job says whether there is a token.
       HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
+      PRERELEASE: ${{ needs.version.outputs.prerelease }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # No npm cache: nothing restored from a cache another workflow could write runs in this
+      # job, which holds the publish token.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           registry-url: https://registry.npmjs.org
-          cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npm run build:plugin-sdk
       - name: Publish @gettrek/plugin-sdk (when this version is new)
-        if: env.HAS_NPM_TOKEN == 'true'
+        if: env.HAS_NPM_TOKEN == 'true' && env.PRERELEASE != 'true'
         working-directory: packages/plugin-sdk
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -795,10 +802,14 @@ jobs:
           if npm view "@gettrek/plugin-sdk@$version" version >/dev/null 2>&1; then
             echo "@gettrek/plugin-sdk@$version is already published"
           else
-            npm publish --access public
+            npm publish --provenance --access public
           fi
+      - name: Prerelease
+        if: env.PRERELEASE == 'true'
+        run: |
+          echo "::notice::A prerelease tag: @gettrek/plugin-sdk was built, not published"
       - name: No NPM_TOKEN
-        if: env.HAS_NPM_TOKEN != 'true'
+        if: env.HAS_NPM_TOKEN != 'true' && env.PRERELEASE != 'true'
         run: |
           echo "::warning::NPM_TOKEN is not set: @gettrek/plugin-sdk was built, not published"
 
