@@ -3755,9 +3755,9 @@ body.resizing-col {
 
 /* ─── History panel ───────────────────────────────────────────────────── */
 
-/* ─── Pull request tab: the linked PR's page in a <webview> ─────────────── */
+/* ─── Pull request and ticket tabs: the linked page in a <webview> ─────────── */
 
-.pr-panel {
+.web-panel {
   position: absolute;
   inset: 0;
   flex-direction: column;
