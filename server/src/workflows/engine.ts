@@ -170,6 +170,8 @@ export class WorkflowEngine {
    * copy it saves (the paused value, or null: resumed) until the run ends
    */
   private readonly pauses = new Map<string, NonNullable<WorkflowRun['paused']> | null>()
+  /** Run handling: the last loop generation handed out (engine-wide, so a cleared `loops` entry never matches a stale loop) */
+  private gen = 0
   private stopped = false
 
   constructor(deps: EngineDeps) {
@@ -378,6 +380,53 @@ export class WorkflowEngine {
     }
     if (!wait.options.some((o) => o.key === key)) throw bad(`${key} isn't one of the options`)
     this.resume(run, { kind: 'decision', key, by, ...(answeredBy ? { answeredBy: structuredClone(answeredBy) } : {}) })
+  }
+
+  /**
+   * Run handling: pauses a running or waiting run. Its current step goes on; the run holds before its next step (a
+   * `paused` wait) until resumeRun(). `by`: the client kind or `mcp`; `agent`: the MCP caller
+   */
+  pause(projectId: string, runId: string, by: string, agent?: RunCaller): WorkflowRun {
+    const run = this.handledRun(projectId, runId)
+    if (run.status === 'queued') throw codedError('CONFLICT', "a queued run hasn't started: cancel it instead")
+    if (!isActive(run)) throw codedError('CONFLICT', `the run already ${run.status}`)
+    if (this.isPaused(run)) throw codedError('CONFLICT', 'the run is already paused')
+    const paused = actedBy(by, this.deps.env.now(), agent)
+    this.pauses.set(run.id, paused)
+    this.save(run)
+    return structuredClone(run)
+  }
+
+  /** Run handling: resumes a paused run: one held before its next step goes on now; one not held yet just isn't paused any more */
+  resumeRun(projectId: string, runId: string, by: string, agent?: RunCaller): WorkflowRun {
+    void by
+    void agent
+    const run = this.handledRun(projectId, runId)
+    if (!isActive(run) || !this.isPaused(run)) throw codedError('CONFLICT', "the run isn't paused")
+    this.pauses.set(run.id, null)
+    if (run.status === 'waiting' && run.wait?.kind === 'paused') {
+      delete run.wait
+      run.status = 'running'
+      this.save(run)
+      this.kick(run)
+    } else {
+      this.save(run)
+    }
+    return structuredClone(run)
+  }
+
+  /** Run handling: the stored run a hand action acts on */
+  private handledRun(projectId: string, runId: string): WorkflowRun {
+    if (this.stopped) throw codedError('TOOL_ERROR', 'the workflow engine is stopped')
+    const run = this.deps.runs.get(projectId, runId)
+    if (!run) throw codedError('NOT_FOUND', `No workflow run with id "${runId}"`)
+    return run
+  }
+
+  /** Run handling: paused now: a pause or resume made since the run was read wins over its copy's */
+  private isPaused(run: WorkflowRun): boolean {
+    const p = this.pauses.get(run.id)
+    return p === undefined ? run.paused !== undefined : p !== null
   }
 
   /**
@@ -641,6 +690,9 @@ export class WorkflowEngine {
       this.disarm(run.id)
       this.continuing.delete(run.id)
       this.approved.delete(run.id)
+      this.pauses.delete(run.id)
+      // Run handling: a loop still moving the run drops its generation when it returns (kick)
+      if (!this.moving.has(run.id)) this.loops.delete(run.id)
     }
     for (const [runId, c] of [...this.readCache]) if (c.projectId === projectId) this.readCache.delete(runId)
     for (const [key] of [...this.taking]) if (key.startsWith(`${projectId}\n`)) this.taking.delete(key)
@@ -667,7 +719,7 @@ export class WorkflowEngine {
       return
     }
     this.moving.add(run.id)
-    const gen = (this.loops.get(run.id) ?? 0) + 1
+    const gen = ++this.gen
     this.loops.set(run.id, gen)
     this.advance(run, gen)
       .catch((err) => {
@@ -677,6 +729,9 @@ export class WorkflowEngine {
         // Run handling: a detached loop leaves the run to the loop that replaced it
         if (this.loops.get(run.id) !== gen) return
         this.moving.delete(run.id)
+        // Run handling: an ended run's generation goes with its loop (gens are engine-wide, so a stale loop never matches a later one)
+        const stored = this.deps.runs.get(run.projectId, run.id)
+        if (!stored || !isActive(stored)) this.loops.delete(run.id)
         if (this.again.delete(run.id)) {
           const fresh = this.deps.runs.get(run.projectId, run.id)
           if (fresh?.status === 'running' && !this.stopped) return this.kick(fresh)
@@ -691,7 +746,7 @@ export class WorkflowEngine {
    * Its timer, flags and in-flight mark go too. The caller saves the run and kicks it
    */
   private detach(runId: string): void {
-    this.loops.set(runId, (this.loops.get(runId) ?? 0) + 1)
+    this.loops.set(runId, ++this.gen)
     this.moving.delete(runId)
     this.again.delete(runId)
     this.abortStep(runId)
@@ -754,6 +809,13 @@ export class WorkflowEngine {
           if (!last || !node) return this.end(run, 'failed', 'internal error: the waiting step is missing')
           step = last
         } else {
+          // Run handling: a paused run holds before its next record (a woken, continuing or approved record belongs to the current step)
+          if (this.isPaused(run)) {
+            run.status = 'waiting'
+            run.wait = { kind: 'paused' }
+            this.save(run)
+            return
+          }
           node = this.nextNode(run)
           const from = run.steps.findLast((s) => !s.setAside)
           if (!node) return this.end(run, 'failed', run.startAt ? `${run.startAt.nodeId} is no longer in the workflow` : `${from?.nodeId}: nothing is connected to ${from?.port}`)
@@ -1022,7 +1084,7 @@ export class WorkflowEngine {
     const wait = run.wait
     // After stop() the run stays waiting in the store; recover() arms it on the next start
     if (!wait || this.stopped) return
-    // Run handling: a pause has no timer and nothing to look at; resume() moves it on
+    // Run handling: a pause has no timer and nothing to look at; resumeRun() moves it on
     if (wait.kind === 'paused') return
     const at = wait.kind === 'time' ? wait.at : wait.timeoutAt
     const event: WaitEvent = wait.kind === 'time' ? { kind: 'time' } : { kind: 'timeout' }
@@ -1876,6 +1938,10 @@ export class WorkflowEngine {
     this.woken.delete(run.id)
     this.continuing.delete(run.id)
     this.approved.delete(run.id)
+    this.pauses.delete(run.id)
+    // Run handling: a loop moving the run drops its generation when it returns (kick), as it still checks it until then
+    if (!this.moving.has(run.id)) this.loops.delete(run.id)
+    delete run.startAt
     if (!keepTurn) this.releaseTakes(run.id, undefined, keepStackTurn ? this.stackTurnOf(run) : undefined)
     const wait = run.wait
     run.status = status
@@ -1975,6 +2041,13 @@ export class WorkflowEngine {
   }
 
   private save(run: WorkflowRun): void {
+    // Run handling: a pause or resume made while this copy was out wins (a loop's copy may be older than the action)
+    const p = this.pauses.get(run.id)
+    if (p !== undefined) {
+      if (p) run.paused = structuredClone(p)
+      else delete run.paused
+    }
+    if (!isActive(run)) delete run.paused
     run.updatedAt = this.deps.env.now()
     this.deps.runs.save(run)
     const summary = summaryOf(run)
@@ -2018,7 +2091,7 @@ export function summaryOf(r: WorkflowRun): WorkflowRunSummary {
   return {
     id: r.id, workflowId: r.workflowId, status: shownRunStatus(r), subject: r.subject, by: r.trigger.by, startedAt: r.startedAt, updatedAt: r.updatedAt,
     ...(r.endedAt !== undefined ? { endedAt: r.endedAt } : {}), ...(nodeId ? { nodeId } : {}), ...(r.error ? { error: r.error } : {}),
-    ...(r.trigger.test === true ? { test: true as const } : {})
+    ...(r.trigger.test === true ? { test: true as const } : {}), ...(r.paused ? { paused: true as const } : {})
   }
 }
 
@@ -2097,6 +2170,11 @@ export function queuePosition(run: WorkflowRun, active: readonly WorkflowRun[]):
   if (key === undefined) return undefined
   const q = queuedOf(run)
   return active.filter((r) => r.id !== run.id && queueKeyOf(r) === key && aheadOf(r, q, run.id)).length + 1
+}
+
+/** Run handling: who acted by hand, as StepManual / WorkflowRun.paused keep it */
+function actedBy(by: string, at: number, agent: RunCaller | undefined): { by: string; at: number; agent?: RunCaller } {
+  return { by, at, ...(agent ? { agent: structuredClone(agent) } : {}) }
 }
 
 /** W6b: adds a note to the run: each cut to MAX_RUN_NOTE characters (code points), at most MAX_RUN_NOTES (the newest kept) */
