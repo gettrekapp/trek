@@ -979,6 +979,8 @@ export class WorkflowEngine {
     const wait = run.wait
     // After stop() the run stays waiting in the store; recover() arms it on the next start
     if (!wait || this.stopped) return
+    // Run handling: a pause has no timer and nothing to look at; resume() moves it on
+    if (wait.kind === 'paused') return
     const at = wait.kind === 'time' ? wait.at : wait.timeoutAt
     const event: WaitEvent = wait.kind === 'time' ? { kind: 'time' } : { kind: 'timeout' }
     this.disarm(run.id)

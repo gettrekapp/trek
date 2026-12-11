@@ -290,6 +290,8 @@ export interface WorkflowRunSummary {
   by: RunBy
   /** W3a: present (true) when the run was a hand run with a test event */
   test?: true
+  /** Run handling: present (true) while the run is paused */
+  paused?: true
   startedAt: number
   /** Bumped by every change to the run */
   updatedAt: number
@@ -470,6 +472,11 @@ export type WaitCondition =
       /** Worker servers 2c-2b: the worker whose stack slots this waits for, its id; absent: home */
       server?: string
     }
+  /**
+   * Run handling: the run is paused before its next step (`WorkflowRun.paused`) until someone resumes it
+   * (workflowRun.resume). No timer
+   */
+  | { kind: 'paused' }
 
 export type StepStatus = 'running' | 'waiting' | 'succeeded' | 'failed' | 'interrupted' | 'cancelled'
 
@@ -516,6 +523,18 @@ export interface StepServer {
   name: string
 }
 
+/**
+ * Run handling: someone acted on a step by hand. `by` is the client kind (desktop, web, phone) or `mcp`; `agent` is the MCP
+ * caller. `complete`: marked complete; `fail`: marked failed; `retry`: stopped and run again in a new record; `runFrom`:
+ * an ended run ran again from this step (this record and every later one are set aside)
+ */
+export interface StepManual {
+  action: 'complete' | 'fail' | 'retry' | 'runFrom'
+  by: string
+  at: number
+  agent?: RunCaller
+}
+
 export interface StepRecord {
   nodeId: string
   kind: NodeKind
@@ -535,6 +554,13 @@ export interface StepRecord {
   answeredBy?: { kind: 'mcp' } & RunCaller
   /** Approve each step: who let this step run (`rest`: and the rest of the run), and when; `by` as a decision's (client kind or `mcp`) */
   approval?: { key: 'run' | 'rest'; by: string; at: number }
+  /** Run handling: who acted on this step by hand, and how */
+  manual?: StepManual
+  /**
+   * Run handling: kept in the run's history but no longer counts. It's left out of steps.<id>.* values and passes, and
+   * the run never goes on from it (a retried record; every record from a Run from here point on)
+   */
+  setAside?: true
   /** W5: when this step read its ticket or PR (ms; a cached read keeps the read's own time) */
   reads?: { ticket?: number; pr?: number }
   /**
@@ -600,6 +626,13 @@ export interface WorkflowRun {
   workerSessions?: Record<string, { nodeId: string; workerId: string; name: string }>
   /** Approve each step: fixed at start (the workflow's setting or the hand run's choice); cleared by a Run the rest answer */
   stepApproval?: true
+  /** Run handling: paused (workflowRun.pause); the run holds before its next step until resumed. `by` as StepManual's */
+  paused?: { by: string; at: number; agent?: RunCaller }
+  /**
+   * Run handling: the next record the run makes is this node's, not the one the last live record's port leads to (Retry
+   * step, Run from here). Cleared in the save that adds that record
+   */
+  startAt?: { nodeId: string }
   startedAt: number
   updatedAt: number
   endedAt?: number
