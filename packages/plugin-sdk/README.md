@@ -42,22 +42,30 @@ my-plugin/
 
 **One manifest module, imported by both halves and passed to `buildFeaturePlugin`.** Each bundle
 carries the manifest it imports, and Trek refuses a bundle whose id or version is not the package's,
-so the build fails when they differ (it runs each bundle's top-level code once in Node to read it).
+so the build fails when they differ. To read it, the build runs each bundle's top-level code once,
+at build time, in a separate Node worker (with stand-ins for React, the contract and the window's
+globals such as `window` and `document`), then ends the worker; top-level code that hasn't finished
+in 10 s fails the build.
 
 ## Build
 
 ```js
 // build.mjs (Node 22.18 or newer, which imports manifest.ts directly)
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { buildFeaturePlugin } from '@gettrek/plugin-sdk/build'
 import { manifest } from './manifest.ts'
 
-await buildFeaturePlugin({ manifest, client: 'client/index.tsx', server: 'server/index.ts', outDir: 'dist' })
+const here = dirname(fileURLToPath(import.meta.url))
+await buildFeaturePlugin({ manifest, client: join(here, 'client/index.tsx'), server: join(here, 'server/index.ts'), outDir: join(here, 'dist') })
 ```
 
 `buildFeaturePlugin` checks the manifest with trek-server's own checker, bundles `client.js` (an ES
 module for the window) and `server.js` (one CommonJS file for Node; only Node's built-ins stay
 `require`s), and writes `dist/manifest.json`, `dist/client.js`, `dist/server.js` and
 `dist/<id>.trekplugin`. Either half may be left out. npm packages you import are bundled in.
+It needs `esbuild` installed in your project (a peer dependency), and `react` for a client half.
+The same sources and the same `tsconfig.json` give the same bytes on any machine.
 
 ## Install it on a server
 

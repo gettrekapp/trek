@@ -201,6 +201,50 @@ test("a bundle whose own manifest is another id or version than the package's fa
   }
 })
 
+test('top-level code runs once in a separate worker: timers, browser globals and a top-level await that never settles', { timeout: 120_000 }, async () => {
+  const dir = fixture()
+  try {
+    const header = (sdk) => [`import { ${sdk} } from '@gettrek/plugin-sdk/${sdk === 'defineClientPlugin' ? 'client' : 'server'}'`, `const manifest = ${JSON.stringify(manifest)}`]
+    writeFileSync(join(dir, 'client/timer.tsx'), [...header('defineClientPlugin'), 'setInterval(() => {}, 1000)', 'export default defineClientPlugin({ manifest, slots: {} })'].join('\n'))
+    writeFileSync(join(dir, 'server/timer.ts'), [...header('defineServerPlugin'), 'setInterval(() => {}, 1000)', 'export default defineServerPlugin({ manifest, setup: () => ({}) })'].join('\n'))
+    // A top-level setInterval in either half neither hangs the build nor keeps its process alive.
+    writeFileSync(join(dir, 'run.mjs'), [
+      `import { buildFeaturePlugin } from ${JSON.stringify(pathToFileURL(join(root, 'packages/plugin-sdk/build.mjs')).href)}`,
+      `const pkg = await buildFeaturePlugin({ manifest: ${JSON.stringify(manifest)}, client: ${JSON.stringify(join(dir, 'client/timer.tsx'))}, server: ${JSON.stringify(join(dir, 'server/timer.ts'))} })`,
+      'console.log(pkg.manifest.version)'
+    ].join('\n'))
+    const out = execFileSync(process.execPath, [join(dir, 'run.mjs')], { cwd: root, timeout: 30_000, encoding: 'utf8' })
+    assert.equal(out.trim(), '1.0.0')
+
+    // Bare browser globals at the top level of client.js have stand-ins, and they never leak here.
+    writeFileSync(join(dir, 'client/window.tsx'), [
+      ...header('defineClientPlugin'),
+      'window.foo = 1',
+      'document.title = navigator.userAgent + String(self.location)',
+      'const [first] = window.matchMedia("(x)")',
+      'const spread = [...document.querySelectorAll("a")]',
+      'export const used = [first, spread]',
+      'export default defineClientPlugin({ manifest, slots: {} })'
+    ].join('\n'))
+    const pkg = await buildFeaturePlugin({ manifest, client: join(dir, 'client/window.tsx') })
+    assert.equal(pkg.manifest.id, 'fixture-feature')
+    assert.equal(typeof globalThis.window, 'undefined')
+    assert.equal(typeof globalThis.document, 'undefined')
+
+    // A top-level await that never settles fails with the time it was given.
+    writeFileSync(join(dir, 'client/await.tsx'), [...header('defineClientPlugin'), 'await new Promise(() => {})', 'export default defineClientPlugin({ manifest, slots: {} })'].join('\n'))
+    await assert.rejects(buildFeaturePlugin({ manifest, client: join(dir, 'client/await.tsx'), checkTimeoutMs: 500 }), { message: 'client.js did not finish its top-level code in 0.5 s' })
+    // server.js likewise (a loop that never ends).
+    writeFileSync(join(dir, 'server/loop.ts'), [...header('defineServerPlugin'), 'while (Date.now() > 0) {}', 'export default defineServerPlugin({ manifest, setup: () => ({}) })'].join('\n'))
+    await assert.rejects(buildFeaturePlugin({ manifest, server: join(dir, 'server/loop.ts'), checkTimeoutMs: 500 }), { message: 'server.js did not finish its top-level code in 0.5 s' })
+    // A top-level throw names the bundle.
+    writeFileSync(join(dir, 'server/throw.ts'), [...header('defineServerPlugin'), "throw new Error('boom')", 'export default defineServerPlugin({ manifest, setup: () => ({}) })'].join('\n'))
+    await assert.rejects(buildFeaturePlugin({ manifest, server: join(dir, 'server/throw.ts') }), /^Error: server\.js failed when read to check its manifest: boom$/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("esbuild's warnings and an ignored defaultEnabled go to onWarning; the shipped manifest is the checker's", async () => {
   const dir = fixture()
   try {
@@ -244,11 +288,13 @@ test('the installed form: node_modules/@gettrek/plugin-sdk with its generated di
     cpSync(join(root, 'packages/plugin-sdk/build.mjs'), join(pkgDir, 'build.mjs'))
     cpSync(join(root, 'packages/plugin-sdk/build.d.mts'), join(pkgDir, 'build.d.mts'))
     const link = (peer) => symlinkSync(join(root, 'node_modules', peer), join(project, 'node_modules', peer), 'dir')
-    link('esbuild')
+    // build.mjs loads without esbuild (a peer); a build says it is missing.
     const { buildFeaturePlugin: installed } = await import(pathToFileURL(join(pkgDir, 'build.mjs')).href)
     // Without dist/ it says what to do.
     await assert.rejects(installed({ manifest, server: join(dir, 'server/index.ts') }), /npm run build:plugin-sdk/)
     await buildSdk({ outDir: join(pkgDir, 'dist') })
+    await assert.rejects(installed({ manifest, server: join(dir, 'server/index.ts') }), /needs esbuild installed in your project \(a peer dependency of @gettrek\/plugin-sdk\)/)
+    link('esbuild')
     // Without react (a peer), a client build says so.
     await assert.rejects(installed({ manifest, client: join(dir, 'client/index.tsx') }), /client\.js needs react installed in your project \(a peer dependency of @gettrek\/plugin-sdk\)/)
     link('react')
