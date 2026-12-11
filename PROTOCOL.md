@@ -124,7 +124,9 @@ version, and the server closes a client with a version it does not support (`400
 `labels` (`{detected, custom}`, capability `serverLabels`) is the server's labels (see [Server labels](#server-labels)); a server older than server labels sends none.
 An installed plugin's entry (see [Installed plugins](#installed-plugins)) also carries `type`,
 `name`, `description`, `contract` and `sha256` (a theme's bundle, or a feature plugin's client bundle);
-a feature plugin's entry also has `serverSha256` and, with a client bundle, `clientSha256`.
+a feature plugin's entry also has `serverSha256` and, with a client bundle, `clientSha256`, and always
+`manifestSha256` (SHA-256 hex of `JSON.stringify` of its checked manifest as stored), which changes when only its manifest
+does (same version and bundles): a client reloads the plugin when it changes.
 Installed plugins come after the built-in ones.
 
 `serverId` is a UUID generated on the server's first start and never changes.
@@ -1277,7 +1279,7 @@ naming its folder instead. Theme plugins (`"type": "theme"`) and feature plugins
 (`"type": "feature"`, below) can be installed. The server stores them and hands them to clients;
 it never runs `client.js`.
 
-A **feature** plugin (`"type": "feature"`) has a `server.js` (one bundled CommonJS file of at most 5 MB, which may `require` Node's built-in modules only), a `client.js`, or both. The server runs its `server.js` inside the server's own process (not sandboxed, not a child process) with the plugin contract the built-in plugins get. A `server.js` that fails to load is listed by `plugins.status` with its `reason`; `plugins.retry` loads it again. Installing one is consent to that, so a client should say so before it sends `plugins.install`. It may declare `secrets` (each its id or `<id>-…`), `projectSettings` (of the kind `"string"`) and `requiresServer` (the oldest trek-server it runs on). Its secrets are kept apart from the built-in plugins' keys in `secrets.json`, so one never reads or writes a built-in's key of the same name. It is off in every project until the project's `plugins` setting turns it on. Its welcome entry has `type: "feature"`, `serverSha256` and, with a client bundle, `clientSha256` (also in `sha256`). An installed plugin cannot offer agents.
+A **feature** plugin (`"type": "feature"`) has a `server.js` (one bundled CommonJS file of at most 5 MB, which may `require` Node's built-in modules only), a `client.js`, or both. The server runs its `server.js` inside the server's own process (not sandboxed, not a child process) with the plugin contract the built-in plugins get. A `server.js` that fails to load is listed by `plugins.status` with its `reason`; `plugins.retry` loads it again. Installing one is consent to that, so a client should say so before it sends `plugins.install`. It may declare `secrets` (each its id or `<id>-…`), `projectSettings` (of the kind `"string"`) and `requiresServer` (the oldest trek-server it runs on). Its secrets are kept apart from the built-in plugins' keys in `secrets.json`, so one never reads or writes a built-in's key of the same name. It is off in every project until the project's `plugins` setting turns it on. Its welcome entry has `type: "feature"`, `serverSha256` and, with a client bundle, `clientSha256` (also in `sha256`), and `manifestSha256` (of its stored manifest, so a manifest-only change reaches clients). An installed plugin cannot offer agents.
 
 A package (a `.trekplugin` file) is its files as one JSON document: the manifest, and `client` and/or `server` (a theme: `client`). A theme's:
 

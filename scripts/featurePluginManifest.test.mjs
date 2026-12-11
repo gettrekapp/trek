@@ -75,6 +75,14 @@ test('unknown manifest fields are dropped', () => {
   assert.equal(check({ manifest: { ...MANIFEST, defaultEnabled: true }, server: 's' }).package.manifest.defaultEnabled, false)
 })
 
+test('presence: a feature entry keeps its manifestSha256 only as 64 lowercase hex', () => {
+  const m = 'd'.repeat(64)
+  assert.equal(parsePluginPresence([{ id: 'prapps', version: '1.0.0', defaultEnabled: false, type: 'feature', manifestSha256: m }])[0].manifestSha256, m)
+  for (const bad of ['D'.repeat(64), 'd'.repeat(63), 42]) {
+    assert.equal(parsePluginPresence([{ id: 'prapps', version: '1.0.0', defaultEnabled: false, type: 'feature', manifestSha256: bad }])[0].manifestSha256, undefined)
+  }
+})
+
 test('presence: a feature entry keeps its type and both hashes', () => {
   const a = 'a'.repeat(64)
   const b = 'b'.repeat(64)

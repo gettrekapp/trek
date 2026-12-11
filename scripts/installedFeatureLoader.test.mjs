@@ -64,6 +64,20 @@ test('the same bundle as a theme and as a feature is cached apart', async () => 
   assert.ok([...deps.cache.keys()].every((k) => k.startsWith('feature:')))
 })
 
+test('the same bundle with another manifest hash builds a new copy', async () => {
+  const { feature, sha256, deps } = await fixture()
+  const one = await loadInstalledFeature({ ...feature, manifestSha256: '1'.repeat(64) }, sha256, deps)
+  const oneAgain = await loadInstalledFeature({ ...feature, manifestSha256: '1'.repeat(64) }, sha256, deps)
+  assert.equal(one.plugin, oneAgain.plugin, 'cached under its manifest hash')
+  deps.request = async () => ({ sha256, client: bundleOf(), manifest: { ...SERVER_MANIFEST, projectSettings: { other: 'string' } } })
+  const two = await loadInstalledFeature({ ...feature, manifestSha256: '2'.repeat(64) }, sha256, deps)
+  assert.notEqual(two.plugin, one.plugin)
+  assert.deepEqual(two.plugin.manifest.projectSettings, { other: 'string' })
+  const none = await loadInstalledFeature(feature, sha256, deps)
+  assert.notEqual(none.plugin, two.plugin, 'no manifest hash is a key of its own')
+  assert.ok(deps.cache.has(`feature:${sha256}:${'1'.repeat(64)}`) && deps.cache.has(`feature:${sha256}:-`))
+})
+
 test('NOT_FOUND from the server is stale, not a failure', async () => {
   const { feature, sha256, deps } = await fixture()
   deps.request = async () => {

@@ -286,15 +286,17 @@ async function loadFeature(feature: InstalledFeature, allowed: string, deps: Loa
   if (feature.clientSha256 !== allowed) return failed('its bundle is not the one allowed in this app')
   if (feature.contract !== PLUGIN_CONTRACT_VERSION) return failed("it was built for another version of Trek's plugin contract")
   // By hash under `feature:`, never a theme's copy of the same bytes; and only as the plugin listed.
-  const kept = cache.get(`feature:${feature.clientSha256}`)
+  // The manifest's hash too: a new manifest with the same bytes builds a new copy (so a new host).
+  const cacheKey = `feature:${feature.clientSha256}:${feature.manifestSha256 ?? '-'}`
+  const kept = cache.get(cacheKey)
   if (kept && kept.manifest.id === feature.id && kept.manifest.version === feature.version) return { kind: 'loaded', plugin: kept }
 
   // One fetch and one import for loads of the same feature at the same time, as for themes.
   const pending = deps.pending ?? pendingLoads
-  const key = `feature\n${feature.clientSha256}\n${feature.id}\n${feature.version}`
+  const key = `feature\n${feature.clientSha256}\n${feature.manifestSha256 ?? '-'}\n${feature.id}\n${feature.version}`
   const running = pending.get(key)
   if (running) return running
-  const work = fetchAndImportFeature(feature, feature.clientSha256, deps, cache).finally(() => {
+  const work = fetchAndImportFeature(feature, feature.clientSha256, cacheKey, deps, cache).finally(() => {
     if (pending.get(key) === work) pending.delete(key)
   })
   pending.set(key, work)
@@ -305,7 +307,7 @@ async function loadFeature(feature: InstalledFeature, allowed: string, deps: Loa
  * The client bundle of `feature` from its server, checked against its hash, with the server's
  * checked manifest; imported, and its default export checked; kept in `cache` when it loads.
  */
-async function fetchAndImportFeature(feature: InstalledFeature, clientSha256: string, deps: LoaderDeps, cache: Map<string, ClientPlugin>): Promise<LoadResult> {
+async function fetchAndImportFeature(feature: InstalledFeature, clientSha256: string, cacheKey: string, deps: LoaderDeps, cache: Map<string, ClientPlugin>): Promise<LoadResult> {
   let answer: unknown
   try {
     answer = await deps.request('plugins.bundle', { id: feature.id })
@@ -353,7 +355,7 @@ async function fetchAndImportFeature(feature: InstalledFeature, clientSha256: st
     // The server's checked manifest, never the bundle's own.
     const copy = plainFeature(plugin as Record<string, unknown>, manifest as unknown as PluginManifest)
     if (typeof copy === 'string') return failed(copy)
-    cache.set(`feature:${clientSha256}`, copy)
+    cache.set(cacheKey, copy)
     return { kind: 'loaded', plugin: copy }
   } catch (err) {
     return failed(`its bundle could not be read (${messageOf(err)})`)

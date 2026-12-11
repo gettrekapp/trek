@@ -181,6 +181,11 @@ export interface PluginPresence {
   clientSha256?: string
   /** An installed feature plugin's server bundle's hash */
   serverSha256?: string
+  /**
+   * An installed feature plugin's: of its checked manifest as the server stores it (JSON.stringify's
+   * UTF-8), lowercase hex. A manifest-only change (same version and bundles) changes it, so an app reloads the plugin.
+   */
+  manifestSha256?: string
 }
 
 /** A project's `plugins` setting: each plugin's on/off there. A plugin it doesn't name uses its `defaultEnabled`. */
@@ -210,6 +215,7 @@ export function parsePluginPresence(raw: unknown): PluginPresence[] | undefined 
     if (typeof e.contract === 'number') presence.contract = e.contract
     if (typeof e.sha256 === 'string' && /^[0-9a-f]{64}$/.test(e.sha256)) presence.sha256 = e.sha256
     if (typeof e.clientSha256 === 'string' && /^[0-9a-f]{64}$/.test(e.clientSha256)) presence.clientSha256 = e.clientSha256
+    if (typeof e.manifestSha256 === 'string' && /^[0-9a-f]{64}$/.test(e.manifestSha256)) presence.manifestSha256 = e.manifestSha256
     if (typeof e.serverSha256 === 'string' && /^[0-9a-f]{64}$/.test(e.serverSha256)) presence.serverSha256 = e.serverSha256
     out.push(presence)
   }

@@ -16,6 +16,8 @@ export interface InstalledFeature {
   clientSha256?: string
   /** Its server.js's hash; absent when it has none */
   serverSha256?: string
+  /** Its stored manifest's hash (a manifest-only change reloads it); absent from a server older than it */
+  manifestSha256?: string
 }
 
 const MAX_NAME_CHARS = 64
@@ -35,7 +37,8 @@ export function installedFeatures(presence: readonly PluginPresence[] | undefine
       description: clamp(p.description?.trim() ?? '', MAX_DESCRIPTION_CHARS),
       contract: p.contract,
       ...(client !== undefined ? { clientSha256: client } : {}),
-      ...(p.serverSha256 !== undefined ? { serverSha256: p.serverSha256 } : {})
+      ...(p.serverSha256 !== undefined ? { serverSha256: p.serverSha256 } : {}),
+      ...(p.manifestSha256 !== undefined ? { manifestSha256: p.manifestSha256 } : {})
     })
   }
   return out

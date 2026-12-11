@@ -27,6 +27,14 @@ test('installedFeatures: the listed feature plugins, in order; themes and built-
   assert.deepEqual(installedFeatures(undefined), [])
 })
 
+test('installedFeatures: a feature keeps its manifestSha256 from presence', () => {
+  const M = 'd'.repeat(64)
+  const [withHash, without] = installedFeatures([feature({ manifestSha256: M }), feature({ id: 'old' })])
+  assert.equal(withHash.manifestSha256, M)
+  assert.equal(without.manifestSha256, undefined)
+  assert.equal('manifestSha256' in without, false)
+})
+
 test('featureAllowance: no client needs none; allowed by its exact hash; another stored hash is updated', () => {
   const [f] = installedFeatures([feature()])
   const [serverOnly] = installedFeatures([feature({ sha256: undefined, clientSha256: undefined })])

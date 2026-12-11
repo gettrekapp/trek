@@ -40,10 +40,28 @@ test('add writes server.js, lists both hashes, and serverCode hands the text out
   assert.equal(added.sha256, sha('export default {}'))
   assert.equal(readFileSync(join(s.dir, 'prapps', 'server.js'), 'utf8'), 'module.exports = 1')
   assert.deepEqual(store.presence(), [
-    { id: 'prapps', version: '1.0.0', defaultEnabled: false, type: 'feature', name: 'PR Apps', description: 'Test envs.', contract: 1, sha256: added.sha256, clientSha256: added.sha256, serverSha256: added.serverSha256 }
+    { id: 'prapps', version: '1.0.0', defaultEnabled: false, type: 'feature', name: 'PR Apps', description: 'Test envs.', contract: 1, sha256: added.sha256, clientSha256: added.sha256, serverSha256: added.serverSha256, manifestSha256: sha(JSON.stringify(added.manifest)) }
   ])
   assert.deepEqual(store.serverCode('prapps'), { sha256: added.serverSha256, code: 'module.exports = 1' })
   assert.deepEqual(s.make().presence(), store.presence(), 'read back at start')
+})
+
+test('a feature presence carries its stored manifest\'s hash: a manifest-only change lists another; a theme has none', (t) => {
+  const a = setup(t).make()
+  const b = setup(t).make()
+  const bundles = { server: 'module.exports = 1', client: 'export default {}' }
+  const one = a.add(pkg({ projectSettings: { region: 'string' } }, bundles))
+  b.add(pkg({ projectSettings: { zone: 'string' } }, bundles))
+  const [pa] = a.presence()
+  const [pb] = b.presence()
+  assert.match(pa.manifestSha256, /^[0-9a-f]{64}$/)
+  assert.equal(pa.manifestSha256, sha(JSON.stringify(one.manifest)))
+  assert.equal(pa.clientSha256, pb.clientSha256)
+  assert.equal(pa.serverSha256, pb.serverSha256)
+  assert.notEqual(pa.manifestSha256, pb.manifestSha256)
+  const themes = setup(t).make()
+  themes.add(checkPluginPackage({ manifest: { ...MANIFEST, id: 'dusk', type: 'theme' }, client: 'export default {}' }).package)
+  assert.equal(themes.presence()[0].manifestSha256, undefined)
 })
 
 test('a server-only plugin has no client bundle and no sha256', (t) => {

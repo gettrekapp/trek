@@ -70,7 +70,12 @@ export const presenceOf = (p: InstalledPlugin): PluginPresence => ({
   contract: p.manifest.contract,
   ...(p.sha256 !== undefined ? { sha256: p.sha256 } : {}),
   ...(p.manifest.type === 'feature'
-    ? { ...(p.sha256 !== undefined ? { clientSha256: p.sha256 } : {}), ...(p.serverSha256 !== undefined ? { serverSha256: p.serverSha256 } : {}) }
+    ? {
+        ...(p.sha256 !== undefined ? { clientSha256: p.sha256 } : {}),
+        ...(p.serverSha256 !== undefined ? { serverSha256: p.serverSha256 } : {}),
+        // Of the checked manifest as stored: a manifest-only change (same version and bundles) still reaches the app
+        manifestSha256: sha256Of(Buffer.from(JSON.stringify(p.manifest), 'utf8'))
+      }
     : {})
 })
 

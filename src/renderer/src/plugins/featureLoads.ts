@@ -23,6 +23,8 @@ interface Slot {
   /** `${clientSha256}` the load is for */
   sha: string
   version: string
+  /** The listed manifest hash the load is for: a manifest-only change loads again */
+  manifestSha256: string | undefined
   result: { kind: 'loaded'; plugin: ClientPlugin } | FeatureLoadState
   /** Bumped on each load start: a settle for an older one is dropped */
   generation: number
@@ -62,7 +64,7 @@ export function createFeatureLoads(deps: { load(feature: InstalledFeature, allow
 
   const start = (feature: InstalledFeature, sha: string): void => {
     const mine = ++generation
-    slots.set(feature.id, { sha, version: feature.version, result: { kind: 'loading' }, generation: mine })
+    slots.set(feature.id, { sha, version: feature.version, manifestSha256: feature.manifestSha256, result: { kind: 'loading' }, generation: mine })
     const owner = backend
     void deps
       .load(feature, sha)
@@ -91,7 +93,7 @@ export function createFeatureLoads(deps: { load(feature: InstalledFeature, allow
         const f = wanted.get(id)
         const slot = slots.get(id)!
         // A stale slot goes too, so this list's sync loads it again.
-        if (!f || slot.sha !== f.clientSha256 || slot.version !== f.version || slot.result.kind === 'stale') slots.delete(id)
+        if (!f || slot.sha !== f.clientSha256 || slot.version !== f.version || slot.manifestSha256 !== f.manifestSha256 || slot.result.kind === 'stale') slots.delete(id)
       }
       for (const [id, f] of wanted) if (!slots.has(id)) start(f, f.clientSha256!)
       publish()

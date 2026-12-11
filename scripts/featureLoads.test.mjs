@@ -63,6 +63,23 @@ test('another hash, a disallowed or removed feature, or another backend drops wh
   assert.deepEqual(loads.states(), {})
 })
 
+test('a manifest-only change (same bundle hash and version) loads again', async () => {
+  const { loads, calls } = harness()
+  const backend = {}
+  const M1 = '1'.repeat(64)
+  const M2 = '2'.repeat(64)
+  loads.sync(backend, [{ ...f('one'), manifestSha256: M1 }], { one: A })
+  await settle()
+  const first = loads.plugins()[0]
+  loads.sync(backend, [{ ...f('one'), manifestSha256: M1 }], { one: A })
+  await settle()
+  assert.equal(calls.length, 1, 'the same manifest hash: no reload')
+  loads.sync(backend, [{ ...f('one'), manifestSha256: M2 }], { one: A })
+  await settle()
+  assert.equal(calls.length, 2)
+  assert.notEqual(loads.plugins()[0], first)
+})
+
 test('a load that settles after its inputs changed is dropped', async () => {
   let release
   const loads = createFeatureLoads({ load: () => new Promise((r) => (release = r)) })
