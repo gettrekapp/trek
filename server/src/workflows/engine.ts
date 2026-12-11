@@ -415,6 +415,72 @@ export class WorkflowEngine {
     return structuredClone(run)
   }
 
+  /**
+   * Run handling: Mark complete. The run's current step (`step`, its index: the last record, running or waiting) ends
+   * succeeded by `port` (required when the node has more than one way out, `error` aside), with the outputs it has
+   * (none: {}). What it was doing stops: its handler is aborted and its late result dropped, its wait goes (a Request
+   * decision unanswered, an approval gate's step never runs, a child run keeps running), and the run leaves any queue.
+   * The run then goes on. Refused while a Promote or Start stack is mid-change
+   */
+  completeStep(projectId: string, runId: string, step: number, port: string | undefined, by: string, agent?: RunCaller): WorkflowRun {
+    const { run, record, node } = this.currentStep(projectId, runId, step)
+    const ports = portsOf(node).filter((p) => p !== 'error')
+    if (ports.length === 0) throw bad('this step has no way out to go on by')
+    const chosen = port ?? (ports.length === 1 ? ports[0] : undefined)
+    if (chosen === undefined) throw bad(`choose how the step goes on: ${ports.join(', ')}`)
+    if (!ports.includes(chosen)) throw bad(`${chosen} isn't one of the step's ways out: ${ports.join(', ')}`)
+    const now = this.deps.env.now()
+    const wait = this.takeStep(run, node)
+    Object.assign(record, { status: 'succeeded', port: chosen, endedAt: now, outputs: record.outputs ?? {}, manual: { action: 'complete', ...actedBy(by, now, agent) } })
+    this.save(run)
+    this.leftWait(run, wait)
+    this.kick(run)
+    return structuredClone(run)
+  }
+
+  /**
+   * Run handling: the run's current step for a hand action. Refuses a run that isn't going, one held by a pause, a step
+   * index that isn't its last running or waiting record, and a Promote or Start stack whose change is in flight
+   */
+  private currentStep(projectId: string, runId: string, step: number): { run: WorkflowRun; record: StepRecord; node: WorkflowNode } {
+    const run = this.handledRun(projectId, runId)
+    if (run.status === 'queued') throw codedError('CONFLICT', "a queued run hasn't started: cancel it instead")
+    if (!isActive(run)) throw codedError('CONFLICT', `the run already ${run.status}`)
+    if (run.wait?.kind === 'paused') throw codedError('CONFLICT', 'the run is paused before its next step: resume it first')
+    const record = run.steps[step]
+    if (!Number.isInteger(step) || step !== run.steps.length - 1 || !record || (record.status !== 'running' && record.status !== 'waiting')) {
+      throw codedError('CONFLICT', 'that step is no longer the one the run is on')
+    }
+    const stepping = this.stepping.has(run.id)
+    if (stepping && record.promotingAt !== undefined) throw codedError('CONFLICT', "the step is moving a branch into the main checkout and can't be stopped half-way: wait for it")
+    if (stepping && record.stackStartingAt !== undefined) throw codedError('CONFLICT', "the step is starting a dev stack and can't be stopped half-way: wait for it")
+    const node = this.nodeOf(run, record.nodeId)
+    if (!node) throw codedError('TOOL_ERROR', 'internal error: the step is missing from the run')
+    return { run, record, node }
+  }
+
+  /**
+   * Run handling: takes the current step from whatever moves it: its loop is detached (handler aborted, late result
+   * dropped) and its wait cleared. The run is `running` again. Returns the wait it had, for leftWait once saved
+   */
+  private takeStep(run: WorkflowRun, node: WorkflowNode): WaitCondition | undefined {
+    const wait = run.wait
+    this.detach(run.id)
+    this.releaseTakes(run.id)
+    delete run.wait
+    run.status = 'running'
+    const record = run.steps.at(-1)
+    if (record) delete record.offline
+    // Run workflow: the child is its own run; it keeps going and the parent no longer waits on it
+    if (wait?.kind === 'run') addRunNote(run, `Left the run ${wait.runId} going: ${node.id} no longer waits on it`)
+    return wait
+  }
+
+  /** Run handling, after the run is saved: a run that left a queue (a main checkout's, stack slots) lets the next in line look */
+  private leftWait(run: WorkflowRun, wait: WaitCondition | undefined): void {
+    if (isQueueWait(wait)) void this.checkKey(waitKey(run.projectId, wait))
+  }
+
   /** Run handling: the stored run a hand action acts on */
   private handledRun(projectId: string, runId: string): WorkflowRun {
     if (this.stopped) throw codedError('TOOL_ERROR', 'the workflow engine is stopped')
@@ -857,7 +923,7 @@ export class WorkflowEngine {
           if (findings) run.findings = findings
           this.inFlight.set(run.id, node.kind)
           try {
-            result = await this.handlers[node.kind].run(this.contextFor(run, node, controller.signal, remote, woken))
+            result = await this.handlers[node.kind].run(this.contextFor(run, node, controller.signal, remote, woken, mine))
           } finally {
             if (mine()) this.inFlight.delete(run.id)
           }
@@ -894,17 +960,26 @@ export class WorkflowEngine {
    * handler renders the run's values (its texts were rendered when the step started). W6b: a running step
    * may claim a main checkout's turn (a resume can't: it passes no signal); `woken`, a Promote woken from its wait.
    * Stack slots: a running step may also claim a stack slot's turn and change the run's stacks; `woken`, a Start stack woken.
+   * Run handling: `mine`, whether the loop running the step still moves the run. Once a hand action detached it, `run` is
+   * a stale copy: the callbacks write nothing (no save, no queue turn, no child run), and those whose work must not go on
+   * throw instead (a promote or stack.up never begins)
    */
-  private contextFor(run: WorkflowRun, node: WorkflowNode, signal?: AbortSignal, remote: RemoteValues = {}, woken?: PrimaryTurn): NodeRunContext {
+  private contextFor(run: WorkflowRun, node: WorkflowNode, signal?: AbortSignal, remote: RemoteValues = {}, woken?: PrimaryTurn, mine: () => boolean = () => true): NodeRunContext {
     const project = this.view(run.projectId)
+    const held = (): void => {
+      if (!mine()) throw new Error(TAKEN_BY_HAND)
+    }
     return {
       project, run, node, values: runValues(project, run, remote), env: this.deps.env,
       ...(signal
         ? {
             signal,
-            primary: { claim: (repositoryId: string, queuedAt: number, server?: string) => this.claim(run, primaryKey(run.projectId, repositoryId, server), queuedAt), promoting: (provisional: RunPrimary) => this.promoting(run, provisional) },
-            stacks: this.stackSlotsFor(run),
-            subruns: { start: (workflowId: string, inputs: Record<string, unknown>) => this.startChild(run, node, workflowId, inputs) }
+            primary: {
+              claim: (repositoryId: string, queuedAt: number, server?: string) => (held(), this.claim(run, primaryKey(run.projectId, repositoryId, server), queuedAt)),
+              promoting: (provisional: RunPrimary) => (held(), this.promoting(run, provisional))
+            },
+            stacks: this.stackSlotsFor(run, mine),
+            subruns: { start: (workflowId: string, inputs: Record<string, unknown>) => (held(), this.startChild(run, node, workflowId, inputs)) }
           }
         : {}),
       ...(woken ? { woken } : {})
@@ -1522,30 +1597,41 @@ export class WorkflowEngine {
    * is running, the stacks change on it (the loop saves it later); once it has ended (a cancel while the step ran), on
    * the stored ended run, so the stale running copy is never saved over it
    */
-  private stackSlotsFor(run: WorkflowRun): StackSlots {
+  private stackSlotsFor(run: WorkflowRun, mine: () => boolean = () => true): StackSlots {
     // 2c-2b: each server's slots have their own queue
     const key = (server?: string): string => stackKey(run.projectId, server)
+    // Run handling: a loop a hand action detached holds a stale copy (see contextFor): nothing is written, no turn taken
+    const held = (): void => {
+      if (!mine()) throw new Error(TAKEN_BY_HAND)
+    }
     return {
-      claim: (queuedAt, server) => this.claim(run, key(server), queuedAt),
+      claim: (queuedAt, server) => (held(), this.claim(run, key(server), queuedAt)),
       starting: () => {
+        held()
         const step = run.steps.at(-1)
         if (!step) return
         step.stackStartingAt = this.deps.env.now()
         this.save(run)
       },
-      record: (stack: RunStack) => this.editStacks(run, (list) => [...list.filter((s) => s.worktreeId !== stack.worktreeId), stack]),
+      record: (stack: RunStack) => {
+        if (mine()) this.editStacks(run, (list) => [...list.filter((s) => s.worktreeId !== stack.worktreeId), stack])
+      },
       release: (server) => {
+        // Run handling: the detach released its turns; a turn under its key now is another loop's
+        if (!mine()) return
         const k = key(server)
         if (this.taking.get(k) !== run.id) return
         this.taking.delete(k)
         void this.checkKey(k)
       },
       forget: (worktreeId, server) => {
-        this.editStacks(run, (list) => list.filter((s) => s.worktreeId !== worktreeId))
+        if (mine()) this.editStacks(run, (list) => list.filter((s) => s.worktreeId !== worktreeId))
         void this.checkKey(key(server))
       },
       // 2c-2b: Start stack polling a stack on a worker that is offline (the loop's copy: the run is running)
-      offline: (on) => this.markOffline(run, on),
+      offline: (on) => {
+        if (mine()) this.markOffline(run, on)
+      },
       stopLeft: (worktreeId, server) =>
         server !== undefined && (this.pending.get(`${run.projectId}\n${server}`) ?? []).some((w) => w.kind === 'stop' && w.stack.worktreeId === worktreeId)
     }
@@ -2143,6 +2229,8 @@ function stackKey(projectId: string, server?: string): string {
 type QueueWait = Extract<WaitCondition, { kind: 'primary' | 'stackSlot' }>
 
 /** Whether the wait is in one of the engine's queues: a main checkout's (Promote) or the project's stack slots (Start stack) */
+/** Run handling: what a detached step's callbacks throw (contextFor) */
+const TAKEN_BY_HAND = 'the step was taken by hand'
 const isQueueWait = (w: WaitCondition | undefined): w is QueueWait => w?.kind === 'primary' || w?.kind === 'stackSlot'
 
 /** The key of the queue a wait is in */

@@ -139,3 +139,136 @@ test('a pause survives a restart, held or not yet held', async () => {
   now = await third.engine.settled('p1', r.id)
   assert.equal(now.status, 'succeeded')
 })
+
+test('Mark complete on a waiting step: its one way out, outputs {}, the run goes on', async () => {
+  const s = setup([line()])
+  const r = start(s)
+  await s.engine.settled('p1', r.id)
+  const done = s.engine.completeStep('p1', r.id, 2, undefined, 'desktop')
+  const w = done.steps[2]
+  assert.deepEqual([w.status, w.port, w.outputs, w.manual.action, w.manual.by], ['succeeded', 'next', {}, 'complete', 'desktop'])
+  assert.ok(s.timers.every((t) => t.cleared || t.fired), 'its timer is cleared')
+  const now = await s.engine.settled('p1', r.id)
+  assert.deepEqual([now.status, s.ran], ['succeeded', ['a', 'b']])
+})
+
+test('Mark complete on a stuck running step: its late result is dropped', async () => {
+  const hold = latch()
+  const s = setup([line()], { hang: { a: hold } })
+  const r = start(s)
+  await flush()
+  s.engine.completeStep('p1', r.id, 1, undefined, 'mcp', { terminalId: 'term2' })
+  let now = await s.engine.settled('p1', r.id)
+  assert.deepEqual(shape(now), ['waiting', 'time', ['t:succeeded', 'a:succeeded', 'w:waiting']])
+  assert.deepEqual(now.steps[1].outputs, {})
+  assert.deepEqual(now.steps[1].manual.agent, { terminalId: 'term2' })
+  hold.open()
+  await flush()
+  now = s.get(r.id)
+  assert.deepEqual(shape(now), ['waiting', 'time', ['t:succeeded', 'a:succeeded', 'w:waiting']], 'the old loop wrote nothing')
+  assert.deepEqual(now.steps[1].outputs, {})
+})
+
+test('Mark complete needs a port on a step with several ways out; a Request decision goes by it', async () => {
+  const w = workflow(
+    [node('t', 'trigger.manual'), node('q', 'decide.request', { question: 'Ship?', options: [{ key: 'yes', label: 'Yes' }, { key: 'no', label: 'No' }] }), node('ok', 'logic.end'), node('stop', 'logic.end', { outcome: 'failed' })],
+    [edge('t', 'next', 'q'), edge('q', 'yes', 'ok'), edge('q', 'no', 'stop')]
+  )
+  const s = setup([w])
+  const r = start(s)
+  await s.engine.settled('p1', r.id)
+  assert.equal(s.project().pendingDecisions.length, 1)
+  assert.equal(code(() => s.engine.completeStep('p1', r.id, 1, undefined, 'desktop')), 'BAD_REQUEST: choose how the step goes on: yes, no')
+  assert.equal(code(() => s.engine.completeStep('p1', r.id, 1, 'maybe', 'desktop')), "BAD_REQUEST: maybe isn't one of the step's ways out: yes, no")
+  s.engine.completeStep('p1', r.id, 1, 'no', 'desktop')
+  const now = await s.engine.settled('p1', r.id)
+  assert.deepEqual([now.status, now.steps[1].port, now.steps[1].answeredBy], ['failed', 'no', undefined])
+  assert.equal(s.project().pendingDecisions, undefined)
+})
+
+test('Mark complete on an approval gate skips the step without running it', async () => {
+  const s = setup([line({ settings: { concurrency: 'skip', stepApproval: true } })])
+  const r = start(s)
+  await s.engine.settled('p1', r.id)
+  assert.equal(s.get(r.id).wait.gate, true)
+  s.engine.completeStep('p1', r.id, 1, undefined, 'desktop')
+  await s.engine.settled('p1', r.id)
+  assert.deepEqual(s.ran, [])
+  assert.deepEqual(shape(s.get(r.id)).at(2).slice(0, 3), ['t:succeeded', 'a:succeeded', 'w:waiting'])
+})
+
+test('step action refusals: wrong step, ended run, held pause, a promote in flight', async () => {
+  const s = setup([line()])
+  const r = start(s)
+  await s.engine.settled('p1', r.id)
+  assert.equal(code(() => s.engine.completeStep('p1', r.id, 1, undefined, 'desktop')), 'CONFLICT: that step is no longer the one the run is on')
+  assert.equal(code(() => s.engine.completeStep('p1', r.id, 9, undefined, 'desktop')), 'CONFLICT: that step is no longer the one the run is on')
+  s.engine.pause('p1', r.id, 'desktop')
+  await s.tick(5 * 60_000)
+  await s.engine.settled('p1', r.id)
+  assert.equal(code(() => s.engine.completeStep('p1', r.id, 2, undefined, 'desktop')), 'CONFLICT: the run is paused before its next step: resume it first')
+  s.engine.cancel('p1', r.id)
+  assert.equal(code(() => s.engine.completeStep('p1', r.id, 2, undefined, 'desktop')), 'CONFLICT: the run already cancelled')
+
+  const hold = latch()
+  const p = setup([line()], { hang: { a: hold } })
+  // A step that began a promote can't be stopped half-way
+  p.engine['handlers']['action.shell'] = { run: async (ctx) => { ctx.primary.promoting({ repositoryId: 'r1', branch: 'x', mainWorktreeId: 'm', at: 1 }); await hold.p; return { port: 'next' } } }
+  const pr = start(p)
+  await flush()
+  assert.equal(code(() => p.engine.completeStep('p1', pr.id, 1, undefined, 'desktop')), "CONFLICT: the step is moving a branch into the main checkout and can't be stopped half-way: wait for it")
+  hold.open()
+  await p.engine.settled('p1', pr.id)
+})
+
+test('a handler detached by a hand action writes nothing through its callbacks', async () => {
+  const hold = latch()
+  const s = setup([line()])
+  const caught = []
+  s.engine['handlers']['action.shell'] = {
+    run: async (ctx) => {
+      await hold.p
+      for (const call of [() => ctx.stacks.starting(), () => ctx.primary.promoting({ repositoryId: 'r1', branch: 'x', mainWorktreeId: 'm', at: 1 }), () => ctx.stacks.record({ worktreeId: 'wt1', branch: 'x', at: 1 }), () => ctx.primary.claim('r1', 1)]) {
+        try { call() } catch (err) { caught.push(err.message) }
+      }
+      return { port: 'next' }
+    }
+  }
+  const r = start(s)
+  await flush()
+  s.engine.completeStep('p1', r.id, 1, undefined, 'desktop')
+  await s.engine.settled('p1', r.id)
+  hold.open()
+  await flush()
+  await flush()
+  const now = s.get(r.id)
+  assert.deepEqual(shape(now), ['waiting', 'time', ['t:succeeded', 'a:succeeded', 'w:waiting']])
+  assert.equal(now.steps[1].manual.action, 'complete')
+  assert.deepEqual([now.steps[1].promotingAt, now.steps[1].stackStartingAt, now.primary, now.stacks], [undefined, undefined, undefined, undefined])
+  assert.deepEqual(caught, ['the step was taken by hand', 'the step was taken by hand', 'the step was taken by hand'])
+})
+
+test('pause while an approval gate waits: Run step runs the gated step, then the run holds', async () => {
+  const s = setup([line({ settings: { concurrency: 'skip', stepApproval: true } })])
+  const r = start(s)
+  await s.engine.settled('p1', r.id)
+  assert.equal(s.get(r.id).wait.gate, true)
+  s.engine.pause('p1', r.id, 'desktop')
+  s.engine.answer('p1', r.id, 'a', 1, 'run', 'desktop')
+  const now = await s.engine.settled('p1', r.id)
+  assert.deepEqual(s.ran, ['a'])
+  assert.deepEqual(shape(now), ['waiting', 'paused', ['t:succeeded', 'a:succeeded']])
+})
+
+test('a pause and resume made while a step hangs: the run goes on, not paused', async () => {
+  const hold = latch()
+  const s = setup([line()], { hang: { a: hold } })
+  const r = start(s)
+  await flush()
+  s.engine.pause('p1', r.id, 'desktop')
+  s.engine.resumeRun('p1', r.id, 'desktop')
+  hold.open()
+  const now = await s.engine.settled('p1', r.id)
+  assert.deepEqual(shape(now), ['waiting', 'time', ['t:succeeded', 'a:succeeded', 'w:waiting']])
+  assert.equal(now.paused, undefined)
+})
