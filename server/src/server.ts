@@ -700,6 +700,12 @@ export function startServer(
         })
       : undefined
   installedRuntime?.start()
+  // The first labels pass (above) read the plugins' label hooks before the installed ones were set
+  // up. A pass in flight is shared, so a second one waits for it to end, then runs with the full list.
+  if (installedRuntime?.status().some((s) => s.state === 'running')) {
+    const again = (): void => void labels.detect()
+    void labels.detect().then(again, again)
+  }
   // An installed plugin added, replaced or removed, here or by `trek-server plugin` on this machine:
   // the list (a welcome is sent once), then each one's plugins.changed.
   installedPlugins?.onChange((ids) => {

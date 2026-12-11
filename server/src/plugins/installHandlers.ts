@@ -1,8 +1,9 @@
 // The plugins.* protocol methods of installed plugins (theme plugins phase 1): a client reads a
 // plugin's bundle, installs or removes one, and reads their state (`plugins.status`) or loads a
 // failed one again (`plugins.retry`). Any signed-in connection may ask, as for
-// `update.apply`: a token already holds shell-level power on this machine, and the server never
-// runs what is installed (a client does, once its user picks the theme). `plugins.remoteInstall:
+// `update.apply`: a token already holds shell-level power on this machine. The server runs a
+// feature plugin's server.js once it is installed; a client runs a client.js once its user allows
+// it. `plugins.remoteInstall:
 // false` in the config leaves installing to the command on the machine.
 import { PLUGIN_ID_RE } from '../../../src/shared/plugins/manifest.ts'
 import { codedError } from '../errors.ts'

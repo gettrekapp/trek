@@ -96,6 +96,9 @@ const isUtf8Text = (bytes: Buffer): boolean => Buffer.from(bytes.toString('utf8'
 
 export function createInstalledPlugins(options: InstalledPluginsOptions): InstalledPlugins {
   const { dir } = options
+  // "0.0.0" is what a build that cannot read its own version reports: a plugin's requiresServer
+  // is then left unchecked, rather than every such plugin being refused.
+  const serverVersion = options.serverVersion === '0.0.0' ? undefined : options.serverVersion
   const warn = options.warn ?? ((message: string) => console.warn(message))
   const listeners = new Set<(ids: string[]) => void>()
   let known = new Map<string, InstalledPlugin>()
@@ -164,7 +167,7 @@ export function createInstalledPlugins(options: InstalledPluginsOptions): Instal
     if (typeof server === 'string') return server
     const checked = checkPluginPackage(
       { manifest, ...(client.bytes ? { client: client.bytes.toString('utf8') } : {}), ...(server.bytes ? { server: server.bytes.toString('utf8') } : {}) },
-      { serverVersion: options.serverVersion }
+      { serverVersion }
     )
     if (checked.problem !== undefined) return checked.problem
     if (checked.package.manifest.id !== name) return source.linked ? `its manifest's id (${checked.package.manifest.id}) is not ${name}` : `its manifest's id (${checked.package.manifest.id}) is not its folder's name`
@@ -400,7 +403,7 @@ export function createInstalledPlugins(options: InstalledPluginsOptions): Instal
     },
     add(given) {
       // Whoever calls: nothing unchecked is stored.
-      const checked = checkPluginPackage(given, { serverVersion: options.serverVersion })
+      const checked = checkPluginPackage(given, { serverVersion })
       if (checked.problem !== undefined) throw codedError('BAD_REQUEST', `Not an installable plugin: ${checked.problem}`)
       const pkg = checked.package
       const id = pkg.manifest.id

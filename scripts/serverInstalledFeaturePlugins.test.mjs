@@ -88,6 +88,15 @@ test('requiresServer is held to the store\'s serverVersion: refused on add, skip
   assert.ok(s.warnings.some((w) => /prapps not listed: it needs trek-server 0\.23\.0/.test(w)), JSON.stringify(s.warnings))
 })
 
+test('a serverVersion of 0.0.0 (a build that cannot tell its version) leaves requiresServer unchecked', (t) => {
+  const s = setup(t, { serverVersion: '0.0.0' })
+  const store = s.make()
+  store.add(pkg({ requiresServer: '9.0.0' }))
+  assert.deepEqual(store.list().map((p) => p.manifest.id), ['prapps'])
+  store.rescan()
+  assert.deepEqual(store.list().map((p) => p.manifest.id), ['prapps'])
+})
+
 test('a changed server.js is a change the listeners hear', (t) => {
   const s = setup(t)
   const store = s.make()
