@@ -39,9 +39,9 @@ manifest module both halves import: it refuses bundles that declare another id o
 - devDependencies: `@gettrek/plugin-sdk`, `react`, `@types/react`, `esbuild`, and `@types/node`
   for a server half (the contract names Node types);
 - a Node that strips TypeScript types (22.18 or newer), because `build.mjs` imports `manifest.ts`;
-- a `tsconfig.json` with `"jsx": "react-jsx"`, `"allowImportingTsExtensions": true`, `"noEmit": true`
-  and `"moduleResolution": "bundler"` (or `"NodeNext"` with `"module": "NodeNext"`); type-check with
-  `tsc --noEmit`, since esbuild does not.
+- a `tsconfig.json` like this folder's (`"jsx": "react-jsx"`, `"allowImportingTsExtensions": true`,
+  `"noEmit": true`, `"moduleResolution": "bundler"`); type-check with `npx tsc -p .`, since esbuild
+  does not.
 
 ## Install
 
@@ -72,6 +72,10 @@ edit. **Each change to `client.js` changes its hash, so the app asks to Allow it
   SDK and React come from Trek at run time (globals), never from your bundle. In `client.js`,
   `react-dom` fails, and so does a `node:` import; a bare built-in name (`events`, `buffer`) works
   only if a browser package of that name is installed. Native addons (`.node`) fail anywhere.
+- `client.js` is JavaScript only: CSS and asset imports (`import './x.css'`, images, fonts) aren't
+  supported. Style with inline styles or the host's components.
+- Each bundle's top-level code runs once at build time, in a separate Node worker, to read its
+  manifest: keep it to definitions (no work that needs the window or the server).
 - Sizes: `manifest.json` at most 16 KB, `client.js` at most 1 MB, `server.js` at most 5 MB; a whole
   `.trekplugin` at most 36 MB, and a file installed from the app (Settings → Plugins) under 16 MB.
 - `id`: lowercase letters, digits and `-`, starting with a letter, at most 32. Secret names are the id
@@ -92,3 +96,5 @@ edit. **Each change to `client.js` changes its hash, so the app asks to Allow it
 - `client/index.tsx`: the chip and the settings page.
 - `client/greet.ts`: the greet request (with the project id).
 - `build.mjs`: the build (`buildExampleFeature({ outDir?, onWarning? })`).
+- `tsconfig.json`: the compiler options for a copy of this folder (inside Trek's repository the
+  root `tsconfig.json` type-checks it).

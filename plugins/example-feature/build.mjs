@@ -1,7 +1,8 @@
 // Builds the example feature plugin with the SDK's build helper.
 // Run: npm run build:example-feature → plugins/example-feature/dist/ (manifest.json, client.js,
 // server.js, example-feature.trekplugin). Outside Trek's repository, import the helper as
-// '@gettrek/plugin-sdk/build' instead.
+// '@gettrek/plugin-sdk/build' instead. The same sources and tsconfig.json give the same bytes on
+// any machine (esbuild reads jsx and the like from the nearest tsconfig.json).
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { buildFeaturePlugin } from '../../packages/plugin-sdk/build.mjs'

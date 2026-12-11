@@ -106,6 +106,14 @@ test('the generated SDK: self-contained declarations, runtime shims with the con
         'export const client = defineClientPlugin({ manifest, slots: { settings: Chip } })',
         'export const server = defineServerPlugin({ manifest, setup: (host: ServerPluginHost) => ({ handlers: { ping: () => host.id } }) })'
       ])
+      // plugins/example-feature copied out as a project of its own type-checks with its tsconfig.json.
+      const copy = join(consumer, 'example-feature')
+      cpSync(join(root, 'plugins/example-feature'), copy, { recursive: true, filter: (src) => !src.includes(`${join('example-feature', 'dist')}`) })
+      try {
+        execFileSync(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'), '-p', copy], { stdio: 'pipe' })
+      } catch (err) {
+        assert.fail(`plugins/example-feature, copied out, doesn't type-check with its tsconfig.json:\n${err.stdout}${err.stderr}`)
+      }
     } finally {
       rmSync(consumer, { recursive: true, force: true })
     }
