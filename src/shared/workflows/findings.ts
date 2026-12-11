@@ -78,9 +78,9 @@ export function findingsAt(run: Partial<Pick<WorkflowRun, 'findings'>> & Pick<Wo
   return summary(runFindings(run).filter((f) => f.pass === index && f.nodeId === nodeId))
 }
 
-/** A node's latest pass: its last record's index, -1 when it has none */
+/** A node's latest pass: its last live record's index (run handling: a set-aside record no longer counts), -1 when it has none */
 function latestPass(run: Pick<WorkflowRun, 'steps'>, nodeId: string): number {
-  for (let i = run.steps.length - 1; i >= 0; i--) if (run.steps[i].nodeId === nodeId) return i
+  for (let i = run.steps.length - 1; i >= 0; i--) if (run.steps[i].nodeId === nodeId && !run.steps[i].setAside) return i
   return -1
 }
 

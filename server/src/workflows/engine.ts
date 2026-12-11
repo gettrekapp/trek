@@ -477,6 +477,62 @@ export class WorkflowEngine {
   }
 
   /**
+   * Run handling: Run from here. A failed or cancelled run goes on again, in place, from record `step` (one that isn't
+   * set aside): the run takes the workflow as saved now (its snapshot, version and name), that record and every later
+   * one are set aside, and the run makes a new record for that step's node. Its inputs, subject, findings and earlier
+   * records stay. Refuses a run still going (or still stopping its last step, giving back its main checkout or stopping
+   * its dev stacks), a workflow that is off or has problems, a node no longer in it, a worktree gone or without a branch
+   * (or on an offline worker), another active run of the workflow on the same key when its concurrency isn't parallel,
+   * and a run at its step limit
+   */
+  runFrom(projectId: string, runId: string, step: number, by: string, agent?: RunCaller): WorkflowRun {
+    const run = this.handledRun(projectId, runId)
+    if (isActive(run)) throw codedError('CONFLICT', 'the run is still going')
+    if (run.status !== 'failed' && run.status !== 'cancelled') throw codedError('CONFLICT', 'only a failed or cancelled run can run again')
+    // A cancel mid-step: its loop still waits on a handler that ignores the abort (it may yet write through it)
+    if (this.moving.has(run.id)) throw codedError('CONFLICT', 'the run is still stopping its last step: try again in a moment')
+    if (this.returning.has(run.id) || this.stoppingStacks.has(run.id)) {
+      throw codedError('CONFLICT', 'the run is still giving back its main checkout or stopping its dev stacks: try again in a moment')
+    }
+    const record = run.steps[step]
+    if (!Number.isInteger(step) || !record || record.setAside) throw bad('choose a step the run reached that is not set aside')
+    if (run.steps.length >= MAX_RUN_STEPS) throw bad(`the run has reached its step limit (${MAX_RUN_STEPS})`)
+    const w = findWorkflow(this.deps.projects.require(projectId).workflows ?? [], run.workflowId)
+    if (!w.enabled) throw bad('the workflow is off: turn it on first')
+    const problems = validateWorkflow(w).filter((p) => p.severity === 'error')
+    if (problems.length) throw bad(`the workflow has problems: ${problems[0].message}`)
+    const node = w.nodes.find((n) => n.id === record.nodeId)
+    if (!node) throw bad(`${record.nodeId} is no longer in the workflow`)
+    if (run.subject) {
+      const found = subjectWorktree(this.view(projectId), run.subject)
+      if (!found) throw codedError('NOT_FOUND', "the run's worktree is gone")
+      if (!found.worktree.branch) throw bad('the worktree has no branch checked out')
+      const server = found.worktree.server
+      if (server && this.deps.env.workerState?.(projectId, server.id) !== 'online') throw codedError('NOT_CONNECTED', `${server.name} is offline`)
+    }
+    if (w.settings.concurrency !== 'parallel') {
+      const busy = this.deps.runs.active().some((r) => r.projectId === projectId && r.workflowId === w.id && keyOf(r) === keyOf(run))
+      if (busy) throw codedError('CONFLICT', `another ${w.name} run is active ${run.subject ? 'on this worktree' : 'in this project'}`)
+    }
+    const now = this.deps.env.now()
+    run.snapshot = structuredClone({ inputs: w.inputs, nodes: w.nodes, edges: w.edges })
+    run.workflowVersion = w.version
+    run.workflowName = w.name
+    for (const s of run.steps.slice(step)) s.setAside = true
+    record.manual = { action: 'runFrom', ...actedBy(by, now, agent) }
+    delete run.error
+    delete run.endedAt
+    delete run.cancelledBy
+    delete run.wait
+    run.startAt = { nodeId: node.id }
+    addRunNote(run, `Ran again from ${node.id} (${NODE_DEFS[node.kind].label}) on version ${w.version}`)
+    run.status = 'running'
+    this.save(run)
+    this.kick(run)
+    return structuredClone(run)
+  }
+
+  /**
    * Run handling: the run's current step for a hand action. Refuses a run that isn't going, one held by a pause, a step
    * index that isn't its last running or waiting record, and a Promote or Start stack whose change is in flight
    */

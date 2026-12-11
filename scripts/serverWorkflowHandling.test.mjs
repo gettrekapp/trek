@@ -586,3 +586,133 @@ test('Fail step with On error route goes by the error port', async () => {
   const now = await s.engine.settled('p1', r.id)
   assert.deepEqual([now.status, now.steps[1].status, now.steps[1].port, s.ran], ['succeeded', 'failed', 'error', ['x']])
 })
+
+test('Run from here: a failed run continues in place on the saved workflow, from a step it reached', async () => {
+  const fail = { b: true }
+  const s = setup([line()], { fail })
+  const r = start(s)
+  await s.engine.settled('p1', r.id)
+  await s.tick(5 * 60_000)
+  let now = await s.engine.settled('p1', r.id)
+  assert.deepEqual([now.status, now.error], ['failed', 'b: b broke'])
+  // The user fixes the workflow (version 2) and runs it again from b
+  delete fail.b
+  s.projects.apply('p1', (d) => { d.workflows[0].version = 2; d.workflows[0].nodes[3].config.command = 'fixed' })
+  const again = s.engine.runFrom('p1', r.id, 3, 'desktop')
+  assert.deepEqual([again.status, again.error, again.endedAt, again.workflowVersion], ['running', undefined, undefined, 2])
+  assert.equal(again.snapshot.nodes[3].config.command, 'fixed')
+  now = await s.engine.settled('p1', r.id)
+  assert.deepEqual(shape(now), ['succeeded', null, ['t:succeeded', 'a:succeeded', 'w:succeeded', 'b:failed:aside', 'b:succeeded', 'end:succeeded']])
+  assert.deepEqual([now.steps[3].manual.action, now.steps[3].manual.by], ['runFrom', 'desktop'])
+  assert.ok(now.notes.some((n) => n === 'Ran again from b (Run command) on version 2'), now.notes.join('\n'))
+  assert.equal(s.project().workflows[0].lastRun.status, 'succeeded')
+})
+
+test('Run from here from an earlier step sets aside every later record; values come from the live ones', async () => {
+  const s = setup([line()], { fail: { b: true } })
+  const r = start(s)
+  await s.engine.settled('p1', r.id)
+  await s.tick(5 * 60_000)
+  await s.engine.settled('p1', r.id)
+  s.engine.runFrom('p1', r.id, 1, 'desktop')
+  const now = await s.engine.settled('p1', r.id)
+  assert.deepEqual(shape(now), ['waiting', 'time', ['t:succeeded', 'a:succeeded:aside', 'w:succeeded:aside', 'b:failed:aside', 'a:succeeded', 'w:waiting']])
+})
+
+test('Run from here refusals', async () => {
+  const s = setup([line({ settings: { concurrency: 'skip' } })], { fail: { b: true } })
+  const r = start(s)
+  await s.engine.settled('p1', r.id)
+  assert.equal(code(() => s.engine.runFrom('p1', r.id, 1, 'desktop')), 'CONFLICT: the run is still going')
+  await s.tick(5 * 60_000)
+  await s.engine.settled('p1', r.id)
+  assert.equal(code(() => s.engine.runFrom('p1', r.id, 7, 'desktop')), 'BAD_REQUEST: choose a step the run reached that is not set aside')
+  // Another run of the workflow on the same worktree
+  const other = start(s)
+  assert.equal(code(() => s.engine.runFrom('p1', r.id, 3, 'desktop')), 'CONFLICT: another Ship run is active on this worktree')
+  s.engine.cancel('p1', other.id)
+  // The step's node was removed from the saved workflow
+  s.projects.apply('p1', (d) => {
+    const w = d.workflows[0]
+    w.nodes = w.nodes.filter((n) => n.id !== 'b')
+    w.edges = [...w.edges.filter((e) => e.from.node !== 'b' && e.to.node !== 'b'), edge('w', 'next', 'end')]
+  })
+  assert.equal(code(() => s.engine.runFrom('p1', r.id, 3, 'desktop')), 'BAD_REQUEST: b is no longer in the workflow')
+  s.projects.apply('p1', (d) => { d.workflows[0].enabled = false })
+  assert.equal(code(() => s.engine.runFrom('p1', r.id, 1, 'desktop')), 'BAD_REQUEST: the workflow is off: turn it on first')
+  s.projects.apply('p1', (d) => { d.workflows[0].enabled = true; d.repositories[0].worktrees = [] })
+  assert.equal(code(() => s.engine.runFrom('p1', r.id, 1, 'desktop')), "NOT_FOUND: the run's worktree is gone")
+  // A succeeded run can't run again
+  const ok = setup([line()])
+  const done = start(ok)
+  await ok.engine.settled('p1', done.id)
+  await ok.tick(5 * 60_000)
+  await ok.engine.settled('p1', done.id)
+  assert.equal(code(() => ok.engine.runFrom('p1', done.id, 1, 'desktop')), 'CONFLICT: only a failed or cancelled run can run again')
+})
+
+test('Run from here on a cancelled run', async () => {
+  const s = setup([line()])
+  const r = start(s)
+  await s.engine.settled('p1', r.id)
+  s.engine.cancel('p1', r.id, { terminalId: 'x' })
+  s.engine.runFrom('p1', r.id, 2, 'phone')
+  const now = await s.engine.settled('p1', r.id)
+  assert.deepEqual([now.status, now.cancelledBy], ['waiting', undefined])
+  assert.deepEqual(shape(now)[2], ['t:succeeded', 'a:succeeded', 'w:cancelled:aside', 'w:waiting'])
+})
+
+test('Run from here is refused while a cancelled step\'s loop is still winding down', async () => {
+  const hold = latch()
+  const s = setup([line()], { hang: { a: hold } })
+  const r = start(s)
+  await flush()
+  s.engine.cancel('p1', r.id)
+  assert.equal(code(() => s.engine.runFrom('p1', r.id, 1, 'desktop')), 'CONFLICT: the run is still stopping its last step: try again in a moment')
+  hold.open()
+  await s.engine.settled('p1', r.id)
+  s.engine.runFrom('p1', r.id, 1, 'desktop')
+  const now = await s.engine.settled('p1', r.id)
+  assert.deepEqual(shape(now), ['waiting', 'time', ['t:succeeded', 'a:cancelled:aside', 'a:succeeded', 'w:waiting']])
+})
+
+test('Run from here at an earlier fixer works the findings of the live reviewer pass, not a set-aside one', async () => {
+  const m = machine()
+  let checks = 0
+  const check = { run: async () => { if (++checks >= 2) throw new Error('still broken'); return { port: 'next', outputs: {} } } }
+  // t → rev (Start agent) → fix (Work through findings of rev) → chk → w (Wait) → back to rev
+  const w = workflow(
+    [node('t', 'trigger.manual'), node('rev', 'action.startAgent', { prompt: 'Review', wait: true }), node('fix', 'action.workFindings', { from: ['rev'], where: 'new', prompt: 'Fix {{ finding.title }}' }), node('chk', 'action.shell', { command: 'check' }), node('w', 'logic.wait', { minutes: 1 })],
+    [edge('t', 'next', 'rev'), edge('rev', 'next', 'fix'), edge('fix', 'next', 'chk'), edge('chk', 'next', 'w'), edge('w', 'next', 'rev')]
+  )
+  const s = setup([w], { env: m.env, handlers: { 'action.shell': check } })
+  const r = start(s)
+  const done = (id) => s.engine.onSessionStatus('p1', id, 'done')
+  // First pass: rev (record 1, s1) reports A; fix (record 2, s2) works A
+  await s.engine.settled('p1', r.id)
+  s.engine.reportFinding('p1', r.id, 'rev', 's1', { severity: 'critical', title: 'A' })
+  done('s1')
+  await s.engine.settled('p1', r.id)
+  done('s2')
+  // chk and w go back to rev (record 5, s3) reports B; fix (record 6, s4) works B; chk fails the run
+  await s.engine.settled('p1', r.id)
+  await s.tick(60_000)
+  await s.engine.settled('p1', r.id)
+  s.engine.reportFinding('p1', r.id, 'rev', 's3', { severity: 'critical', title: 'B' })
+  done('s3')
+  await s.engine.settled('p1', r.id)
+  done('s4')
+  let now = await s.engine.settled('p1', r.id)
+  // settled() resolves as end() notifies, before the failing loop has returned (runFrom refuses until it has)
+  await settle()
+  assert.deepEqual(shape(now), ['failed', null, ['t:succeeded', 'rev:succeeded', 'fix:succeeded', 'chk:succeeded', 'w:succeeded', 'rev:succeeded', 'fix:succeeded', 'chk:failed']])
+  const [a, b] = now.findings
+  assert.deepEqual([a.title, a.pass, b.title, b.pass], ['A', 1, 'B', 5])
+  // Run from the first fix: rev's live pass is record 1, so the fixer works A again (not B, of the set-aside record 5)
+  s.engine.runFrom('p1', r.id, 2, 'desktop')
+  now = await s.engine.settled('p1', r.id)
+  assert.deepEqual(shape(now)[2].slice(2), ['fix:succeeded:aside', 'chk:succeeded:aside', 'w:succeeded:aside', 'rev:succeeded:aside', 'fix:succeeded:aside', 'chk:failed:aside', 'fix:waiting'])
+  assert.deepEqual(now.steps.at(-1).progress.ids, [a.id])
+  assert.equal(m.started.at(-1).prompt, 'Fix A')
+  assert.equal(now.findings.length, 2, 'the old findings stay')
+})
