@@ -441,6 +441,7 @@ try {
   await (await pluginSwitch(settings, 'linear')).click()
   check("Linear off: the project's plugins setting says so", await until(pluginsSetting, { voice: { enabled: true }, linear: { enabled: false } }), { voice: { enabled: true }, linear: { enabled: false } })
   check("off: the chip is the bare id, no issue; the header's says so", [await until(chipTitle, null), await until(chipText, 'TOW-7'), await until(() => headerChip.textContent().catch(() => null), 'Ticket TOW-7')], [null, 'TOW-7', 'Ticket TOW-7'])
+  check('off: the Linear tab is gone (the ticket has no link)', await until(() => detail.locator('.panel-btn', { hasText: /^Linear$/ }).count(), 0), 0)
   check("off: the Linear section is gone", [await until(() => settings.locator('.plugin-settings').count(), 0), await until(() => settings.locator('.plugins-note', { hasText: 'Turn it on to set it up for this project.' }).count(), 1)], [0, 1])
   const workspaceBefore = await linearWorkspace()
   const offTicket = await tool('set_worktree_ticket', { worktree: 'feature-x', ticket: 'https://linear.app/x/issue/TOW-8' })
@@ -456,6 +457,33 @@ try {
   await (await pluginSwitch(settings, 'linear')).click()
   check('on again: the chip shows the issue again', await until(chipTitle, 'TOW-7 · In Progress — Ship the integrations'), 'TOW-7 · In Progress — Ship the integrations')
   await win.locator('.server-window .sidebar button[title="App settings"]').click()
+
+  // ---- 5d. The ticket tab: the linked issue's page in a <webview>, named for its tracker ------------
+  // Its partition (the Pull request tab's) answers https itself with a stub page: nothing reaches
+  // linear.app. Links opened in the browser are recorded where main hands them over.
+
+  const TICKET_URL = 'https://linear.app/x/issue/TOW-7'
+  await app.evaluate(({ session, shell }, partition) => {
+    globalThis.__ticketLoads = []
+    globalThis.__opened = []
+    shell.openExternal = async (u) => void globalThis.__opened.push(u)
+    session.fromPartition(partition).protocol.handle('https', (req) => {
+      globalThis.__ticketLoads.push(req.url)
+      return new Response('<!doctype html><title>Stub issue</title><p>stub</p>', { headers: { 'content-type': 'text/html' } })
+    })
+  }, 'persist:trek-pr')
+  const ticketTabBtn = detail.locator('.panel-btn', { hasText: /^Linear$/ })
+  check('the tab bar has a Linear tab beside Notes', await until(() => detail.locator('.session-row .panel-btn').allTextContents().then((t) => t.filter((x) => ['Notes', 'Linear'].includes(x))), ['Notes', 'Linear']), ['Notes', 'Linear'])
+  check('no ticket webview until the tab is first opened', await detail.locator('.ticket-panel webview').count(), 0)
+  await headerChip.click()
+  const ticketView = detail.locator('.ticket-panel webview')
+  check('the ticket chip shows the Linear tab', [(await ticketTabBtn.getAttribute('class')).trim(), await detail.locator('.ticket-panel').isVisible()], ['panel-btn active', true])
+  check('its webview is on the shared partition, at the issue, titled by its tracker', [await ticketView.getAttribute('partition'), await ticketView.getAttribute('src'), await until(() => app.evaluate(() => globalThis.__ticketLoads), [TICKET_URL]), (await detail.locator('.ticket-panel .pr-toolbar-title').innerText()).startsWith('Linear TOW-7')], ['persist:trek-pr', TICKET_URL, [TICKET_URL], true])
+  await ticketTabBtn.click()
+  check('pressed again: back to the sessions; the page stays loaded', [(await ticketTabBtn.getAttribute('class')).trim(), await detail.locator('.ticket-panel').isVisible(), await ticketView.count()], ['panel-btn', false, 1])
+  await headerChip.click({ modifiers: ['ControlOrMeta'] })
+  check('Ctrl/Cmd-click on the chip opens the issue in the browser, the tab stays shut', [await until(() => app.evaluate(() => globalThis.__opened), [TICKET_URL]), (await ticketTabBtn.getAttribute('class')).trim()], [[TICKET_URL], 'panel-btn'])
+  await app.evaluate(({ session }, partition) => session.fromPartition(partition).protocol.unhandle('https'), 'persist:trek-pr')
 
   // ---- 6. A session's skill menu: the worktree's skill and the server user's command -----------------
 

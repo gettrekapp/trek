@@ -3,8 +3,8 @@ import { useFeatures } from '../../useFeatures'
 import { MAX_STACK_LIMIT } from '../../../../shared/stacks'
 import { SettingText } from '../SettingText'
 import { WorktreeTagsEditor } from './WorktreeTagsEditor'
-import { webviewSupported } from '../PullRequestPanel'
-import { setPrTabPreload, usePrTabPreload } from '../../prTabPreload'
+import { webviewSupported } from '../WebPagePanel'
+import { PR_TAB_PRELOAD, TICKET_TAB_PRELOAD, setTabPreload, useTabPreload } from '../../tabPreload'
 import type { Repository } from '../../../../shared/types'
 
 const parseDirs = (text: string): string[] =>
@@ -33,7 +33,8 @@ export function WorktreesTab({ repo, repoSelector }: Props): React.JSX.Element {
   const stackLimitOn = useFeatures().stackLimit
   const maxRunningStacks = useAppStore((s) => s.project?.maxRunningStacks)
   const setMaxRunningStacks = useAppStore((s) => s.setMaxRunningStacks)
-  const prTabPreload = usePrTabPreload()
+  const prTabPreload = useTabPreload(PR_TAB_PRELOAD)
+  const ticketTabPreload = useTabPreload(TICKET_TAB_PRELOAD)
 
   return (
     <>
@@ -85,14 +86,24 @@ export function WorktreesTab({ repo, repoSelector }: Props): React.JSX.Element {
       )}
       {webviewSupported() && (
         <>
-          <h3>Pull request tab</h3>
+          <h3>Pull request and ticket tabs</h3>
           <label className="settings-row">
-            <input type="checkbox" checked={prTabPreload} onChange={(e) => setPrTabPreload(e.target.checked)} />
+            <input type="checkbox" checked={prTabPreload} onChange={(e) => setTabPreload(PR_TAB_PRELOAD, e.target.checked)} />
             <span className="settings-label">
-              <span className="settings-name">Load in the background</span>
+              <span className="settings-name">Load the pull request in the background</span>
               <span className="settings-desc">
                 Load a worktree&apos;s pull request page as soon as you select the worktree (fresh each time), so the
                 Pull request tab is ready when you open it. A setting of this computer, for every project.
+              </span>
+            </span>
+          </label>
+          <label className="settings-row">
+            <input type="checkbox" checked={ticketTabPreload} onChange={(e) => setTabPreload(TICKET_TAB_PRELOAD, e.target.checked)} />
+            <span className="settings-label">
+              <span className="settings-name">Load the ticket in the background</span>
+              <span className="settings-desc">
+                The same for a worktree&apos;s linked ticket (its Linear issue, its Azure DevOps work item): its tab is
+                ready when you open it. A setting of this computer, for every project.
               </span>
             </span>
           </label>

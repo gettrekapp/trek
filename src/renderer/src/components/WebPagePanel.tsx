@@ -16,10 +16,12 @@ export function webviewSupported(): boolean {
 
 interface Props {
   visible: boolean
-  /** The worktree's linked pull request (https) */
+  /** The page (https): the worktree's linked pull request or ticket */
   url: string
-  /** Its short label, e.g. #12 */
-  label: string
+  /** The toolbar's title, e.g. "Pull request #12" or "Linear TOW-123" */
+  title: string
+  /** The panel's own class, beside the shared look: 'pr-panel' or 'ticket-panel' */
+  className: string
   /** Load the page now, before the tab is shown (Settings → Worktrees: load in the background) */
   preload?: boolean
 }
@@ -28,11 +30,12 @@ interface Props {
 const ERR_ABORTED = -3
 
 /**
- * The worktree's pull request page in the window. The page loads the first time the tab is shown
+ * A worktree's linked page in the window: its pull request (the Pull request tab) or its ticket
+ * (the ticket tab, named for its tracker: Linear, Azure DevOps). The page loads the first time the tab is shown
  * (or at once, with preload: each time the worktree is selected) and stays while the worktree is selected; it signs in to its host on a partition of its own
- * (PR_TAB_PARTITION), so a sign-in lasts. Links that open a new window go to the browser (main).
+ * (PR_TAB_PARTITION, shared by both tabs), so a sign-in lasts. Links that open a new window go to the browser (main).
  */
-export function PullRequestPanel({ visible, url, label, preload = false }: Props): React.JSX.Element {
+export function WebPagePanel({ visible, url, title, className, preload = false }: Props): React.JSX.Element {
   const host = useRef<HTMLDivElement>(null)
   const view = useRef<WebviewElement | null>(null)
   const [opened, setOpened] = useState(visible || preload)
@@ -112,7 +115,7 @@ export function PullRequestPanel({ visible, url, label, preload = false }: Props
   }
 
   return (
-    <div className="pr-panel" style={{ display: visible ? 'flex' : 'none' }}>
+    <div className={`web-panel ${className}`} style={{ display: visible ? 'flex' : 'none' }}>
       <div className="pr-toolbar">
         <button className="btn btn-ghost" disabled={!canBack} title="Back" onClick={() => view.current?.goBack()}>
           ←
@@ -121,7 +124,7 @@ export function PullRequestPanel({ visible, url, label, preload = false }: Props
           ↻
         </button>
         <span className="pr-toolbar-title" title={url}>
-          Pull request {label}
+          {title}
           {loading && <span className="muted"> · loading…</span>}
           {failed && <span className="pr-toolbar-error"> · couldn't load: {failed}</span>}
         </span>

@@ -9,7 +9,7 @@ import {
   useAppStore
 } from '../store'
 import { repoById } from '../worktreeSelection'
-import { useTicketViews } from '../plugins/useTickets'
+import { ticketTrackerName, useTicketViews } from '../plugins/useTickets'
 import { usePrProviders } from '../plugins/usePrProviders'
 import { prLabel, prOwner } from '../../../shared/plugins/pullRequests.ts'
 import { cycleTab, focusInGlobalPanel, focusTerminal, tabCycleStep } from '../terminals'
@@ -34,9 +34,9 @@ import { DEFAULT_SOURCE } from '../../../shared/review'
 import type { ChangesSource } from '../../../shared/types'
 import { changesTabLabel } from '../../../shared/changes'
 import { HistoryPanel } from './HistoryPanel'
-import { PullRequestPanel, webviewSupported } from './PullRequestPanel'
+import { WebPagePanel, webviewSupported } from './WebPagePanel'
 import { prTabUrl } from '../../../shared/prTab'
-import { usePrTabPreload } from '../prTabPreload'
+import { PR_TAB_PRELOAD, TICKET_TAB_PRELOAD, useTabPreload } from '../tabPreload'
 import { TerminalPane } from './TerminalPane'
 import { TicketModal } from './TicketModal'
 import { PullRequestModal } from './PullRequestModal'
@@ -69,6 +69,7 @@ type Panel =
   | 'notes'
   | 'history'
   | 'pr'
+  | 'ticket'
   | 'docker'
   | 'stack'
   | `plugin:${string}`
@@ -132,7 +133,8 @@ export function WorktreeDetail({
   const catalog = useAgentCatalog()
 
   const [panel, setPanel] = useState<Panel>('sessions')
-  const prTabPreload = usePrTabPreload()
+  const prTabPreload = useTabPreload(PR_TAB_PRELOAD)
+  const ticketTabPreload = useTabPreload(TICKET_TAB_PRELOAD)
   const [menuOpen, setMenuOpen] = useState(false)
   // "Run workflow ▸" folded open inside the menu; the picked workflow's run (or its Run dialog, which holds its own row).
   const [workflowsOpen, setWorkflowsOpen] = useState(false)
@@ -224,6 +226,12 @@ export function WorktreeDetail({
   useEffect(() => {
     if (panel === 'pr' && !(webviewSupported() && prTabUrl(prLink))) setPanel('sessions')
   }, [panel, prLink])
+  // So does the ticket tab when the ticket's link goes (unlinked, its tracker turned off, a setting cleared).
+  const ticketId = info?.branch ? repoById(project, info.repoId)?.branchTickets?.[info.branch] : undefined
+  const ticketLink = ticketId ? ticketViewOf(ticketId).url : null
+  useEffect(() => {
+    if (panel === 'ticket' && !(webviewSupported() && prTabUrl(ticketLink ?? undefined))) setPanel('sessions')
+  }, [panel, ticketLink])
 
   useEffect(() => {
     // A server window lost its link: what is open could only fail now, and an edit
@@ -352,15 +360,22 @@ export function WorktreeDetail({
   const ticketInfo = ticket ? ticketViewOf(ticket) : undefined
   const issue = ticketInfo?.info
   const linkedTicketUrl = ticketInfo?.url ?? null
+  // The ticket tab: the linked ticket's page in the window, named for its tracker (desktop only, as the Pull request tab)
+  const ticketTab = webviewSupported() ? prTabUrl(linkedTicketUrl ?? undefined) : null
+  const ticketTabName = ticketTrackerName(ticketInfo?.providerId)
   /** The PR chip (or the notice's Open PR), clicked: the Pull request tab, or the browser with Ctrl/Cmd held or where the window has no tab. */
   const openPrChip = (e: React.MouseEvent): void => {
     if (!pullRequest) return
     if (prTab && !(e.metaKey || e.ctrlKey)) setPanel('pr')
     else window.open(pullRequest)
   }
-  /** The header's ticket chip, clicked or keyed: its link, else (no link yet: its tracker's setting is missing, or no tracker on owns it) the dialog that says what it needs. */
-  const openTicketChip = (): void => {
-    if (linkedTicketUrl) window.open(linkedTicketUrl)
+  /**
+   * The header's ticket chip, clicked or keyed: its tab (its link in the browser with Ctrl/Cmd held, or where the window
+   * has no tab), else (no link yet: its tracker's setting is missing, or no tracker on owns it) the dialog that says what it needs.
+   */
+  const openTicketChip = (e: React.MouseEvent | React.KeyboardEvent): void => {
+    if (ticketTab && !(e.metaKey || e.ctrlKey)) setPanel('ticket')
+    else if (linkedTicketUrl) window.open(linkedTicketUrl)
     else if (info.branch) setShowTicket(true)
   }
 
@@ -591,14 +606,14 @@ export function WorktreeDetail({
                 tabIndex={0}
                 title={
                   linkedTicketUrl
-                    ? `Open ticket ${ticketInfo!.label}${issue ? ` · ${issue.status} — ${issue.title}` : ''}`
+                    ? `${ticketTab ? `Show the ${ticketTabName} tab (Ctrl/⌘-click: open in the browser)` : 'Open ticket'} ${ticketInfo!.label}${issue ? ` · ${issue.status} — ${issue.title}` : ''}`
                     : `Ticket ${ticketInfo!.label}: click to add what its link needs`
                 }
                 onClick={openTicketChip}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault()
-                    openTicketChip()
+                    openTicketChip(e)
                   }
                 }}
               >
@@ -1114,6 +1129,15 @@ export function WorktreeDetail({
             History
           </button>
         )}
+        {ticketTab && (
+          <button
+            className={`panel-btn ${panel === 'ticket' ? 'active' : ''}`}
+            title={`The ticket's page, here in the window — ${ticketTab}`}
+            onClick={() => setPanel(panel === 'ticket' ? 'sessions' : 'ticket')}
+          >
+            {ticketTabName}
+          </button>
+        )}
         {prTab && (
           <button
             className={`panel-btn ${panel === 'pr' ? 'active' : ''}`}
@@ -1213,12 +1237,23 @@ export function WorktreeDetail({
           />
           <NotesPanel visible={panel === 'notes'} repoId={repo.id} noteKey={noteKey} />
           {features.history && info.branch && !onWorker && <HistoryPanel visible={panel === 'history'} repoId={repo.id} branch={info.branch} />}
+          {ticketTab && (
+            <WebPagePanel
+              key={`${info.worktreeId}:${ticketTab}`}
+              visible={panel === 'ticket'}
+              url={ticketTab}
+              title={`${ticketTabName} ${ticketInfo!.label}`}
+              className="ticket-panel"
+              preload={ticketTabPreload}
+            />
+          )}
           {prTab && (
-            <PullRequestPanel
+            <WebPagePanel
               key={`${info.worktreeId}:${prTab}`}
               visible={panel === 'pr'}
               url={prTab}
-              label={prLabel(prProviders, prTab)}
+              title={`Pull request ${prLabel(prProviders, prTab)}`}
+              className="pr-panel"
               preload={prTabPreload}
             />
           )}

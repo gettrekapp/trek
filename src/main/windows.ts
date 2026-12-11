@@ -290,7 +290,7 @@ function guardNavigation(contents: WebContents): void {
 }
 
 /**
- * The window's one kind of <webview>: the worktree's pull request tab. It attaches only on its
+ * The window's one kind of <webview>: the worktree's pull request and ticket tabs. It attaches only on its
  * partition at an https page, as a plain sandboxed page with no preload. Inside it, the page may
  * move between http(s) pages (sign-in redirects, the PR's own tabs); a link opening a new window
  * goes to the browser, and the page gets no permission prompts (camera, notifications…).

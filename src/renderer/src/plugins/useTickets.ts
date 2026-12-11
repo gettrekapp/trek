@@ -46,3 +46,8 @@ export function currentTicketView(ticketId: string): TicketView {
   const providers = activeTicketProviders(BUILTIN_CLIENT_PLUGINS, welcome, project?.plugins)
   return windowTicketView(providers, (project ?? {}) as Readonly<Record<string, unknown>>, ticketId, ticketInfoStore, backend)
 }
+
+/** A ticket provider's tracker as people name it ('Linear', 'Azure DevOps'): its plugin's name; 'Ticket' when none is known. */
+export function ticketTrackerName(providerId: string | undefined): string {
+  return (providerId && BUILTIN_CLIENT_PLUGINS.find((p) => p.manifest.id === providerId)?.manifest.name) || 'Ticket'
+}
