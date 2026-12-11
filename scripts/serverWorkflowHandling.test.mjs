@@ -843,6 +843,9 @@ test('v2: the workflowRunHandling capability and its methods', async () => {
   assert.throws(() => call('workflowRun.completeStep', { step: 2, port: 'x'.repeat(31) }), (e) => e.code === 'BAD_REQUEST' && e.message === 'port is longer than 30 characters')
   assert.throws(() => call('workflowRun.retryStep', { step: 1.5 }), (e) => e.code === 'BAD_REQUEST')
   assert.throws(() => call('workflowRun.pause', { runId: 'nope' }), (e) => e.code === 'NOT_FOUND')
+  for (const m of ['workflowRun.pause', 'workflowRun.resume', 'workflowRun.completeStep', 'workflowRun.failStep', 'workflowRun.retryStep', 'workflowRun.runFrom']) {
+    assert.throws(() => call(m, { projectId: 'nope', step: 0 }), (e) => e.code === 'NOT_FOUND', m)
+  }
   // Retry w: record 2 set aside, w waits again in record 3
   assert.equal(call('workflowRun.retryStep', { step: 2 }).run.steps[2].setAside, true)
   let now = await s.engine.settled('p1', r.id)
@@ -864,4 +867,28 @@ test('v2: the workflowRunHandling capability and its methods', async () => {
   const r2 = start(s)
   await s.engine.settled('p1', r2.id)
   assert.equal(workflowHandlers['workflowRun.pause']({ projectId: 'p1', runId: r2.id }, { ...ctx, clientKind: undefined }).run.paused.by, 'desktop')
+})
+
+test("Run from here's concurrency refusal names the run's key: a worktree's, or the project's", async () => {
+  // t → w (Wait) → end, runs with or without a worktree; a run fails by Fail step on w
+  const w = workflow([node('t', 'trigger.manual', { allowNoWorktree: true }), node('w', 'logic.wait', { minutes: 5 }), node('end', 'logic.end')], [edge('t', 'next', 'w'), edge('w', 'next', 'end')])
+  const s = setup([w])
+  const failed = async (subject) => {
+    const r = start(s, subject)
+    await s.engine.settled('p1', r.id)
+    s.engine.markStepFailed('p1', r.id, 1, 'desktop')
+    assert.equal((await s.engine.settled('p1', r.id)).status, 'failed')
+    return r
+  }
+  const r = await failed(SUBJECT)
+  // Its subject gone (a dropped hold), its key still the worktree it started on
+  s.runs.save({ ...s.get(r.id), subject: null })
+  const other = start(s)
+  assert.equal(code(() => s.engine.runFrom('p1', r.id, 1, 'desktop')), 'CONFLICT: another Ship run is active on this worktree')
+  s.engine.cancel('p1', other.id)
+  // A run with no worktree at all
+  const free = await failed(null)
+  const busy = start(s, null)
+  assert.equal(code(() => s.engine.runFrom('p1', free.id, 1, 'desktop')), 'CONFLICT: another Ship run is active in this project')
+  s.engine.cancel('p1', busy.id)
 })

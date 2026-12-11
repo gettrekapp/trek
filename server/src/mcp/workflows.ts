@@ -105,7 +105,9 @@ export function runSummary(project: Project, run: WorkflowRun) {
     startedAt: iso(run.startedAt),
     ...(run.endedAt !== undefined ? { endedAt: iso(run.endedAt) } : {}),
     ...(waiting ? { waiting: waiting.question } : {}),
-    ...(run.error ? { error: cutText(run.error) } : {})
+    ...(run.error ? { error: cutText(run.error) } : {}),
+    // Run handling: paused (get_workflow_run has who paused it)
+    ...(run.paused ? { paused: true } : {})
   }
 }
 

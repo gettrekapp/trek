@@ -2010,7 +2010,9 @@ test('run handling tools: pause, resume, complete/fail/retry a step, rerun from 
   assert.deepEqual(await s.call('pause_workflow_run', { runId: mine.runId, terminalId: 'someone-else', reason: 'checking' }), { paused: mine.runId })
   const { at, ...paused } = (await s.call('get_workflow_run', { runId: mine.runId })).paused
   assert.deepEqual([paused, typeof at], [{ by: 'mcp', reason: 'checking' }, 'string'], 'an unknown terminalId is left out')
+  assert.equal((await s.call('list_workflow_runs', {})).find((x) => x.id === mine.runId).paused, true)
   assert.deepEqual(await s.call('resume_workflow_run', { runId: mine.runId }), { resumed: mine.runId })
+  assert.equal((await s.call('list_workflow_runs', {})).find((x) => x.id === mine.runId).paused, undefined)
   assert.equal((await s.call('get_workflow_run', { runId: mine.runId })).paused, undefined)
   await assert.rejects(s.call('resume_workflow_run', { runId: mine.runId }), (e) => e.code === 'CONFLICT' && e.message === "the run isn't paused")
   await assert.rejects(s.call('complete_workflow_step', { runId: mine.runId }), (e) => e.code === 'BAD_REQUEST' && /step is required/.test(e.message))
@@ -2037,6 +2039,29 @@ test('run handling tools: pause, resume, complete/fail/retry a step, rerun from 
   assert.deepEqual(await s.call('complete_workflow_step', { runId: mine.runId, step: next + 1, port: 'hold' }), { completed: next + 1 })
   assert.equal((await s.workflows.settled(s.projectId, mine.runId)).status, 'succeeded')
   await assert.rejects(s.call('pause_workflow_run', { runId: 'nope' }), (e) => e.code === 'NOT_FOUND')
+})
+
+test("run handling tools refuse a session of a run the target started (Run workflow, or an agent's run_workflow); the parent's session may act on the child", async (t) => {
+  const s = await workflowSetup(t)
+  const a = await s.save({ ...HAND, name: 'A' })
+  const b = await s.save({ ...HAND, name: 'B' })
+  const c = await s.save({ ...HAND, name: 'C' })
+  const waiting = { status: 'waiting', endedAt: undefined }
+  s.workflowRuns.save(storedRun(s.projectId, 'rA', [], { ...waiting, workflowId: a, workflowName: 'A' }))
+  s.workflowRuns.save(storedRun(s.projectId, 'rB', [], { ...waiting, workflowId: b, workflowName: 'B', startedByRun: { runId: 'rA', nodeId: 'sub', workflowId: a, workflowName: 'A' } }))
+  s.workflowRuns.save(storedRun(s.projectId, 'rC', [], { ...waiting, workflowId: c, workflowName: 'C', startedBy: { terminalId: 'b-agent', runId: 'rB' } }))
+  runSession(s, { workflowId: a, runId: 'rA', id: 'a-agent' })
+  runSession(s, { workflowId: b, runId: 'rB', id: 'b-agent' })
+  runSession(s, { workflowId: c, runId: 'rC', id: 'c-agent' })
+  for (const [name, args, verb] of [['pause_workflow_run', {}, 'pause'], ['resume_workflow_run', {}, 'resume'], ['complete_workflow_step', { step: 0 }, 'complete a step of'], ['fail_workflow_step', { step: 0 }, 'fail a step of'], ['retry_workflow_step', { step: 0 }, 'retry a step of'], ['rerun_workflow_from_step', { step: 0 }, 'rerun']]) {
+    await assert.rejects(s.call(name, { runId: 'rA', terminalId: 'b-agent', ...args }), (e) => e.code === 'CONFLICT' && e.message === `this session comes from that run (through B): it can't ${verb} it`, name)
+    await assert.rejects(s.call(name, { runId: 'rA', terminalId: 'c-agent', ...args }), (e) => e.code === 'CONFLICT' && e.message === `this session comes from that run (through B, C): it can't ${verb} it`, name)
+    await assert.rejects(s.call(name, { runId: 'rB', terminalId: 'c-agent', ...args }), (e) => e.code === 'CONFLICT' && e.message === `this session comes from that run (through C): it can't ${verb} it`, name)
+  }
+  // Downwards is allowed: A's session pauses B; C's session pauses an unrelated run
+  assert.deepEqual(await s.call('pause_workflow_run', { runId: 'rB', terminalId: 'a-agent' }), { paused: 'rB' })
+  s.workflowRuns.save(storedRun(s.projectId, 'rD', [], { ...waiting }))
+  assert.deepEqual(await s.call('pause_workflow_run', { runId: 'rD', terminalId: 'c-agent' }), { paused: 'rD' })
 })
 
 test('the workflow write tools say so on a server without workflows, and take reason and terminalId', async (t) => {

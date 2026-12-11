@@ -515,7 +515,7 @@ export class WorkflowEngine {
     }
     if (w.settings.concurrency !== 'parallel') {
       const busy = this.deps.runs.active().some((r) => r.projectId === projectId && r.workflowId === w.id && keyOf(r) === keyOf(run))
-      if (busy) throw codedError('CONFLICT', `another ${w.name} run is active ${run.subject ? 'on this worktree' : 'in this project'}`)
+      if (busy) throw codedError('CONFLICT', `another ${w.name} run is active ${keyOf(run) !== null ? 'on this worktree' : 'in this project'}`)
     }
     if (this.moving.has(run.id)) this.detach(run.id)
     const now = this.deps.env.now()
