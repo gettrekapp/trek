@@ -113,3 +113,8 @@ test('the generated SDK: self-contained declarations, runtime shims with the con
     rmSync(out, { recursive: true, force: true })
   }
 })
+
+test('the SDK README names the install, build and link steps and the re-allow note', () => {
+  const readme = readFileSync(join(root, 'packages/plugin-sdk/README.md'), 'utf8')
+  for (const needle of ['npm install --save-dev @gettrek/plugin-sdk', 'buildFeaturePlugin', 'trek-server plugin link', 'Allow again', 'plugins/example-feature']) assert.ok(readme.includes(needle), needle)
+})

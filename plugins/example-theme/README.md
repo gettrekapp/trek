@@ -3,6 +3,8 @@
 The reference theme plugin, and the fixture Trek's tests install. It is not built into Trek: it is
 installed on a server like any other theme.
 
+Writing a feature plugin (a server half, slots, handlers, MCP tools)? Start from `plugins/example-feature` instead.
+
 ## What a theme is
 
 A theme is a client plugin whose manifest says `"type": "theme"`. Its bundle's default export is a
