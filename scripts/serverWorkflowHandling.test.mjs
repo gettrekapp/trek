@@ -272,3 +272,83 @@ test('a pause and resume made while a step hangs: the run goes on, not paused', 
   assert.deepEqual(shape(now), ['waiting', 'time', ['t:succeeded', 'a:succeeded', 'w:waiting']])
   assert.equal(now.paused, undefined)
 })
+
+test('Fail step: On error applies (fail ends the run; continue goes on)', async () => {
+  let s = setup([line()])
+  let r = start(s)
+  await s.engine.settled('p1', r.id)
+  const failed = s.engine.markStepFailed('p1', r.id, 2, 'desktop')
+  assert.deepEqual([failed.status, failed.error, failed.steps[2].status, failed.steps[2].error, failed.steps[2].manual.action], ['failed', 'w: marked failed by you', 'failed', 'marked failed by you', 'fail'])
+  assert.equal((await s.engine.settled('p1', r.id)).status, 'failed')
+  assert.ok(s.timers.every((t) => t.cleared || t.fired), 'its timer is cleared')
+
+  const cont = line()
+  cont.nodes[2] = node('w', 'logic.wait', { minutes: 5 }, { onError: 'continue' })
+  s = setup([cont])
+  r = start(s)
+  await s.engine.settled('p1', r.id)
+  s.engine.markStepFailed('p1', r.id, 2, 'mcp', { terminalId: 't9' })
+  const now = await s.engine.settled('p1', r.id)
+  assert.deepEqual([now.status, now.steps[2].error, s.ran], ['succeeded', 'marked failed by an agent', ['a', 'b']])
+  assert.deepEqual(now.steps[2].manual.agent, { terminalId: 't9' })
+})
+
+test('Fail step on a stuck running step: its late result is dropped', async () => {
+  const hold = latch()
+  const s = setup([line()], { hang: { a: hold } })
+  const r = start(s)
+  await flush()
+  s.engine.markStepFailed('p1', r.id, 1, 'desktop')
+  let now = await s.engine.settled('p1', r.id)
+  assert.deepEqual(shape(now), ['failed', null, ['t:succeeded', 'a:failed']])
+  hold.open()
+  await flush()
+  now = s.get(r.id)
+  assert.deepEqual([shape(now), now.error], [['failed', null, ['t:succeeded', 'a:failed']], 'a: marked failed by you'], 'the old loop wrote nothing')
+})
+
+test('Retry step: the record is set aside and the step runs again in a new one', async () => {
+  const hold = latch()
+  const s = setup([line()], { hang: { a: hold } })
+  const r = start(s)
+  await flush()
+  s.engine.retryStep('p1', r.id, 1, 'desktop')
+  // The new record's handler waits on the same latch; opening it lets both return, and only the new one counts
+  hold.open()
+  const now = await s.engine.settled('p1', r.id)
+  assert.deepEqual(shape(now), ['waiting', 'time', ['t:succeeded', 'a:cancelled:aside', 'a:succeeded', 'w:waiting']])
+  assert.equal(now.steps[1].manual.action, 'retry')
+  assert.equal(now.startAt, undefined)
+  assert.deepEqual(s.ran, ['a', 'a'], 'a ran once more')
+})
+
+test('Retry step on a waiting step: a fresh wait in a new record; refused once the run ended', async () => {
+  const s = setup([line()])
+  const r = start(s)
+  await s.engine.settled('p1', r.id)
+  s.engine.retryStep('p1', r.id, 2, 'desktop')
+  const now = await s.engine.settled('p1', r.id)
+  assert.deepEqual(shape(now), ['waiting', 'time', ['t:succeeded', 'a:succeeded', 'w:cancelled:aside', 'w:waiting']])
+  assert.equal(s.timers.filter((t) => !t.cleared && !t.fired).length, 1, 'one timer: the new wait')
+  s.engine.cancel('p1', r.id)
+  assert.equal(code(() => s.engine.retryStep('p1', r.id, 3, 'desktop')), 'CONFLICT: the run already cancelled')
+  assert.equal(code(() => s.engine.markStepFailed('p1', r.id, 3, 'desktop')), 'CONFLICT: the run already cancelled')
+})
+
+test('Retry step survives a restart before its new record', async () => {
+  const s = setup([line()])
+  const r = start(s)
+  await s.engine.settled('p1', r.id)
+  // Stop before the retry's loop can make its record: store startAt by hand as retryStep would
+  s.engine.stop()
+  const stored = s.get(r.id)
+  Object.assign(stored.steps[2], { status: 'cancelled', setAside: true, endedAt: 1 })
+  stored.status = 'running'
+  delete stored.wait
+  stored.startAt = { nodeId: 'w' }
+  s.runs.save(stored)
+  const again = setup([line()], { runsDir: s.runsDir, projects: s.projects })
+  again.engine.recover()
+  const now = await again.engine.settled('p1', r.id)
+  assert.deepEqual(shape(now), ['waiting', 'time', ['t:succeeded', 'a:succeeded', 'w:cancelled:aside', 'w:waiting']])
+})

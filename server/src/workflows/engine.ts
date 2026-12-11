@@ -439,6 +439,39 @@ export class WorkflowEngine {
   }
 
   /**
+   * Run handling: Fail step. The current step stops (as completeStep's) and fails "marked failed by you" (`by` mcp: "by an
+   * agent"); its node's On error applies: the run fails, or goes on by its first way out or its error port
+   */
+  markStepFailed(projectId: string, runId: string, step: number, by: string, agent?: RunCaller): WorkflowRun {
+    const { run, record, node } = this.currentStep(projectId, runId, step)
+    const now = this.deps.env.now()
+    const wait = this.takeStep(run, node)
+    record.manual = { action: 'fail', ...actedBy(by, now, agent) }
+    // On error fail: failStep ends the run (end saves, notifies and releases); otherwise it saves the run with its port
+    this.failStep(run, node, record, new Error(by === 'mcp' ? 'marked failed by an agent' : 'marked failed by you'))
+    this.leftWait(run, wait)
+    if (run.status === 'running') this.kick(run)
+    return structuredClone(run)
+  }
+
+  /**
+   * Run handling: Retry step. The current step stops (as completeStep's); its record ends cancelled and set aside, and
+   * the step runs again from the beginning in a new record (an approval gate first, with Approve each step). Sessions it
+   * started stay open; a child run keeps going
+   */
+  retryStep(projectId: string, runId: string, step: number, by: string, agent?: RunCaller): WorkflowRun {
+    const { run, record, node } = this.currentStep(projectId, runId, step)
+    const now = this.deps.env.now()
+    const wait = this.takeStep(run, node)
+    Object.assign(record, { status: 'cancelled', endedAt: now, setAside: true, manual: { action: 'retry', ...actedBy(by, now, agent) } })
+    run.startAt = { nodeId: node.id }
+    this.save(run)
+    this.leftWait(run, wait)
+    this.kick(run)
+    return structuredClone(run)
+  }
+
+  /**
    * Run handling: the run's current step for a hand action. Refuses a run that isn't going, one held by a pause, a step
    * index that isn't its last running or waiting record, and a Promote or Start stack whose change is in flight
    */
