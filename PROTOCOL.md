@@ -1298,8 +1298,8 @@ A package (a `.trekplugin` file) is its files as one JSON document: the manifest
 | `type` | `"theme"` or `"feature"` |
 | `contract` | `1`: the plugin contract's version the bundle was built for |
 
-A theme's manifest that declares `secrets`, `projectSettings`, `requiresServer`, `legacyCapability` or `legacyBuiltIn` is
-refused. A feature's may declare `secrets` (each its id or `<id>-…`), `projectSettings` (names to `"string"`) and `requiresServer` (semver; refused when this server is older, unless it cannot tell its own version, `0.0.0`, as a build from source may not); it is refused for `legacyCapability`, `legacyBuiltIn` and the other built-in-only fields. Any other field is dropped: the `manifest.json` the server
+A theme's manifest that declares `secrets`, `projectSettings`, `legacyCapability` or `legacyBuiltIn` is
+refused; a theme's `requiresServer` is dropped (a theme runs no server code). A feature's may declare `secrets` (each its id or `<id>-…`), `projectSettings` (names to `"string"`) and `requiresServer` (semver; refused when this server is older, unless it cannot tell its own version, `0.0.0`, as a build from source may not); it is refused for `legacyCapability`, `legacyBuiltIn` and the other built-in-only fields. Any other field is dropped: the `manifest.json` the server
 stores has the six fields (`name` and `description` trimmed) and `"defaultEnabled": false`, plus a feature's declared `secrets`, `projectSettings` and `requiresServer`, and
 nothing else, whatever installed it. The manifest is at most 16 KB (as
 compact JSON, in UTF-8), `client` (when present) is not empty and at most 1 MB of UTF-8 text, `server` is at most 5 MB, and a package's text

@@ -210,7 +210,7 @@ test('removing a linked plugin leaves its folder', (t) => {
 })
 
 test('a watched store hears an edit in a linked folder', async (t) => {
-  const s = setup(t, { settleMs: 50 })
+  const s = setup(t, { settleMs: 50, rescanMs: 1000 })
   const store = s.make()
   const folder = sourceFolder(s.root)
   store.link('prapps', folder)

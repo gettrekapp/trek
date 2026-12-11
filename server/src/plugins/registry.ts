@@ -188,7 +188,7 @@ export interface PluginRegistry {
   /** The plugin method this name calls, if a plugin has it */
   handler(method: string): ((params: unknown, caller?: string) => Promise<unknown>) | undefined
   /**
-   * The stream a built-in plugin serves at this URL path (`/<id>/<name>`), if any. `path` is the URL's pathname
+   * The stream a plugin (a built-in or an installed one: the same full trust) serves at this URL path (`/<id>/<name>`), if any. `path` is the URL's pathname
    * without the query (the caller strips it); no trailing slash.
    */
   stream(path: string): PluginStreamHandler | undefined
@@ -425,7 +425,7 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
           signal,
           detached,
           onOutput: opts.onOutput,
-          // Built-in plugins only (the registry holds no others), as outlive
+          // Every plugin the registry holds, installed ones too (full trust), as outlive
           binaryStdio: opts.binaryStdio,
           onStdout: opts.onStdout,
           warn: (message) => warn(`[plugin ${manifest.id}] ${message}`)
@@ -488,12 +488,14 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
       worktreeSessions: (projectId, worktreeId) => options.sessionAccess?.worktreeSessions(projectId, worktreeId) ?? [],
       agentTranscript: async (provider, cwd, agentSessionId) => (options.sessionAccess ? options.sessionAccess.agentTranscript(provider, cwd, agentSessionId) : null),
       startGlobalSession: (projectId, p) => {
+        if (revoked) throw new Error(`plugin ${manifest.id} was removed`)
         if (!options.sessionAccess) throw pluginError('NOT_CONFIGURED', 'This server runs no sessions')
         return options.sessionAccess.startGlobalSession(projectId, p)
       },
       terminals: options.terminals
         ? {
             spawn: (projectId, start, onEnd) => {
+              if (revoked) throw new Error(`plugin ${manifest.id} was removed`)
               if (!enabled(projectId, manifest.id)) throw codedError('BAD_REQUEST', `${manifest.name} is turned off in this project`)
               const worker = start.worktreeId === null ? undefined : options.workerOf?.(projectId, start.worktreeId)
               if (worker !== undefined) {

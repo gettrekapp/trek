@@ -180,3 +180,20 @@ test("an installed plugin's secrets are the stored manifest's, not what its bund
   assert.equal(registry.addInstalled({ manifest: manifest('prapps'), setup: (h) => ((host = h), { handlers: {}, manifest: bundleManifest }) }), null)
   assert.throws(() => host.secret('linear'), /plugin prapps has no secret named linear in its manifest/)
 })
+
+test("a removed plugin's old host cannot spawn a terminal or start a Global session", (t) => {
+  const spawned = []
+  const started = []
+  const { registry } = setup(t, [], {
+    terminals: () => ({ spawnPluginPty: (...a) => (spawned.push(a), 'pty-1'), killPluginPty: () => {}, killPluginPtys: () => {}, hasPluginPty: () => false }),
+    sessionAccess: { worktreeSessions: () => [], agentTranscript: async () => null, startGlobalSession: (...a) => (started.push(a), { terminalId: 't1' }) }
+  })
+  let old
+  assert.equal(registry.addInstalled({ manifest: manifest('prapps'), setup: (h) => ((old = h), { handlers: {} }) }), null)
+  assert.equal(old.terminals.spawn('p1', { worktreeId: null }, () => {}), 'pty-1', 'works while it is installed')
+  registry.removeInstalled('prapps')
+  assert.throws(() => old.terminals.spawn('p1', { worktreeId: null }, () => {}), /plugin prapps was removed/)
+  assert.throws(() => old.startGlobalSession('p1', {}), /plugin prapps was removed/)
+  assert.equal(spawned.length, 1)
+  assert.equal(started.length, 0)
+})
