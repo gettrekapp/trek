@@ -5,16 +5,18 @@
 //               globalThis.__trekServerPlugin; Node's built-ins stay require()s; anything else is bundled;
 //   manifest.json and <id>.trekplugin ({ manifest, client?, server? }).
 // The manifest is checked by trek-server's own checker before anything is bundled or written, and
-// the bundles again after (their sizes). The bytes are the same wherever the build runs (paths in
+// the bundles again after (their sizes). Each bundle is then run once to read its own manifest,
+// which must be the package's id and version (the app and the server refuse it otherwise). The bytes are the same wherever the build runs (paths in
 // esbuild's comments are relative to each entry's folder).
 //
 //   import { buildFeaturePlugin } from '@gettrek/plugin-sdk/build'
 //   await buildFeaturePlugin({ manifest, client: 'client/index.tsx', server: 'server/index.ts', outDir: 'dist' })
 import { build } from 'esbuild'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { isBuiltin } from 'node:module'
+import { createRequire, isBuiltin } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { compileFunction } from 'node:vm'
 
 const here = dirname(fileURLToPath(import.meta.url))
 /** Trek's repository, when this is packages/plugin-sdk there (its sources are not in the published package). */
@@ -127,6 +129,96 @@ async function bundle(label, options, onWarning) {
   return result.outputFiles[0].text
 }
 
+/**
+ * A stand-in for React and the contract while a bundle is read: any property, call or `new` of it
+ * gives itself back (never a `then`, so it isn't a promise), and it turns into ''.
+ */
+const anything = new Proxy(function anything() {}, {
+  get: (target, key) => (key === 'then' ? undefined : key === Symbol.toPrimitive || key === 'toString' || key === 'valueOf' ? () => '' : typeof key === 'symbol' ? undefined : anything),
+  apply: () => anything,
+  construct: () => anything
+})
+/** The contract's stand-in: its define* helpers return what they are given (the plugin), the rest is `anything`. */
+const contractStandIn = new Proxy({}, { get: (_, key) => (typeof key === 'string' && /^define[A-Z]/.test(key) ? (value) => value : key === 'then' ? undefined : anything) })
+
+const describe = (value) => (typeof value === 'string' ? value : JSON.stringify(value) ?? String(value))
+
+/** Throws unless `own` (a bundle's manifest) names the package's id and version. */
+function sameManifest(label, own, manifest) {
+  if (own.id !== manifest.id || own.version !== manifest.version) {
+    throw new Error(`${label} declares ${describe(own.id)} ${describe(own.version)} but the manifest says ${manifest.id} ${manifest.version}: build both from the same manifest`)
+  }
+}
+
+const isManifest = (value) => !!value && typeof value === 'object' && typeof value.id === 'string'
+
+/**
+ * Imports client.js as the window does (an ES module, its default export the plugin), reading
+ * globalThis.__trekPlugin from stand-ins rather than the window's React and contract: a first line
+ * shadows `globalThis` for the module, with a proxy whose __trekPlugin is the stand-ins and every
+ * other name the real global's. The proxy reaches the module through a uniquely named global slot,
+ * removed after the import; the window's own globals are never replaced, so builds may run side by side.
+ */
+async function clientManifest(code) {
+  const real = globalThis
+  const scope = new Proxy(real, { get: (target, name) => (name === '__trekPlugin' ? { React: anything, jsxRuntime: anything, client: contractStandIn } : Reflect.get(target, name)) })
+  const slot = `trekSdkCheck${process.hrtime.bigint()}${Math.floor(Math.random() * 1e9)}`
+  real[slot] = scope
+  try {
+    const source = `const globalThis = Function('return this')()[${JSON.stringify(slot)}];\n${code}`
+    const ns = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
+    return ns.default?.manifest
+  } finally {
+    delete real[slot]
+  }
+}
+
+/** Runs server.js as trek-server's loadServerBundle does (built-ins only), with the contract's stand-ins; its plugin's manifest. */
+function serverManifest(code) {
+  const module = { exports: {} }
+  const builtinsOnly = (name) => {
+    if (typeof name !== 'string' || !isBuiltin(name)) throw new Error(`Cannot require ${JSON.stringify(name)}: only Node's built-in modules can be required`)
+    return createRequire(import.meta.url)(name)
+  }
+  const scope = new Proxy(globalThis, { get: (target, name) => (name === '__trekServerPlugin' ? contractStandIn : Reflect.get(target, name)) })
+  const run = compileFunction(code, ['module', 'exports', 'require', '__filename', '__dirname', 'globalThis'], { filename: 'server.js' })
+  run(module, module.exports, builtinsOnly, 'server.js', '.', scope)
+  const exported = module.exports
+  const isPlugin = (value) => !!value && typeof value === 'object' && typeof value.setup === 'function' && isManifest(value.manifest)
+  const plugin = isPlugin(exported) ? exported : exported?.default
+  return isPlugin(plugin) ? plugin.manifest : undefined
+}
+
+/**
+ * Each bundle's own manifest must be the package's id and version: the app refuses a client.js
+ * that is "another plugin" (installedLoader.ts) and the server one whose server.js is. Both halves
+ * import their manifest themselves, so a `manifest` passed here that differs (a bumped version)
+ * would install and then not load. Reading a bundle's manifest runs its top-level code once, here
+ * in Node, with stand-ins for React and the contract (the author's own code, built by the author).
+ */
+async function checkBundleManifests(bundles, manifest) {
+  if (bundles.client !== undefined) {
+    let own
+    try {
+      own = await clientManifest(bundles.client)
+    } catch (err) {
+      throw new Error(`client.js failed when read to check its manifest: ${err?.message ?? err}`)
+    }
+    if (!isManifest(own)) throw new Error('client.js has no plugin as its default export: export default defineClientPlugin({ manifest, … })')
+    sameManifest('client.js', own, manifest)
+  }
+  if (bundles.server !== undefined) {
+    let own
+    try {
+      own = serverManifest(bundles.server)
+    } catch (err) {
+      throw new Error(`server.js failed when read to check its manifest: ${err?.message ?? err}`)
+    }
+    if (!own) throw new Error('server.js does not export a plugin: export default defineServerPlugin({ manifest, setup })')
+    sameManifest('server.js', own, manifest)
+  }
+}
+
 /** The package as trek-server's checker returns it, or the checker's reason as an error. */
 function checked(checkPluginPackage, pkg) {
   const result = checkPluginPackage(pkg)
@@ -142,6 +234,10 @@ function checked(checkPluginPackage, pkg) {
  * checker returns (only the fields the server reads), without `defaultEnabled`: an installed
  * feature plugin starts off in every project until it is turned on there, so `defaultEnabled: true`
  * only warns. esbuild's warnings, and that one, go to `onWarning` (default: console.warn).
+ *
+ * Each bundle must declare the same id and version as `manifest` (import one manifest module in
+ * both halves and pass it here), or the build fails: to read it, the helper runs each bundle's
+ * top-level code once in this Node process, with stand-ins for React and the contract.
  */
 export async function buildFeaturePlugin({ manifest, client, server, outDir, onWarning = (message) => console.warn(message) }) {
   if (!client && !server) throw new Error('a feature plugin has a client, server or both entry')
@@ -198,6 +294,7 @@ export async function buildFeaturePlugin({ manifest, client, server, outDir, onW
     )
   }
   const m = { ...checked(checkPluginPackage, { manifest, ...bundles }).manifest }
+  await checkBundleManifests(bundles, m)
   delete m.defaultEnabled
   const pkg = { manifest: m, ...bundles }
   if (outDir) {

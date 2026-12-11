@@ -9,10 +9,13 @@ import { manifest } from './manifest.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
-/** The package ({ manifest, client, server }); written to `outDir` when given. `manifest` overrides fields (tests). */
+/**
+ * The package ({ manifest, client, server }); written to `outDir` when given. The manifest is
+ * manifest.ts, the module both halves import: a release changes its version there.
+ */
 export const buildExampleFeature = (options = {}) =>
   buildFeaturePlugin({
-    manifest: { ...manifest, ...options.manifest },
+    manifest,
     client: join(here, 'client/index.tsx'),
     server: join(here, 'server/index.ts'),
     outDir: options.outDir,

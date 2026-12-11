@@ -116,8 +116,8 @@ const v1 = await buildExampleFeature({ outDir: v1Dir, onWarning: () => {} })
 const v1Sha = await sha256Hex(v1.client)
 
 // v2: the example's sources copied and its version bumped in manifest.ts, as an author releases
-// one. (buildExampleFeature's `manifest` override changes only the package's manifest: the bundles
-// keep manifest.ts's version, and the app refuses a bundle whose version is not the listed one.)
+// one (both bundles import manifest.ts; buildFeaturePlugin refuses a package whose bundles declare
+// another version than its manifest, which the app would refuse to load).
 const v2Src = join(work, 'v2-src')
 const exampleDir = join(root, 'plugins', 'example-feature')
 for (const part of ['manifest.ts', 'client', 'server']) cpSync(join(exampleDir, part), join(v2Src, part), { recursive: true })

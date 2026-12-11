@@ -22,6 +22,7 @@ export interface FeaturePluginManifest {
 }
 
 export interface BuildFeaturePluginOptions {
+  /** The manifest module both halves import: the build fails when a bundle declares another id or version. */
   manifest: FeaturePluginManifest
   /** The client entry (runs in the window); at least one of client and server. */
   client?: string

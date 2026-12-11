@@ -33,7 +33,8 @@ npm run build:example-feature   # → plugins/example-feature/dist/ (gitignored)
 
 In a project of your own, `import { buildFeaturePlugin } from '@gettrek/plugin-sdk/build'` where
 `build.mjs` imports it from `packages/plugin-sdk`. It checks the manifest with trek-server's own
-checker and writes `manifest.json`, `client.js`, `server.js` and `<id>.trekplugin`. You need:
+checker and writes `manifest.json`, `client.js`, `server.js` and `<id>.trekplugin`. Pass it the same
+manifest module both halves import: it refuses bundles that declare another id or version. You need:
 
 - devDependencies: `@gettrek/plugin-sdk`, `react`, `@types/react`, `esbuild`, and `@types/node`
   for a server half (the contract names Node types);
@@ -90,4 +91,4 @@ edit. **Each change to `client.js` changes its hash, so the app asks to Allow it
 - `server/index.ts`: the handlers and the MCP tool.
 - `client/index.tsx`: the chip and the settings page.
 - `client/greet.ts`: the greet request (with the project id).
-- `build.mjs`: the build (`buildExampleFeature({ manifest?, outDir?, onWarning? })`).
+- `build.mjs`: the build (`buildExampleFeature({ outDir?, onWarning? })`).

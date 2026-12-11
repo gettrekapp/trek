@@ -140,9 +140,62 @@ test('a bare built-in name the project installs a browser package for is bundled
     mkdirSync(join(dir, 'node_modules/events'), { recursive: true })
     writeFileSync(join(dir, 'node_modules/events/package.json'), JSON.stringify({ name: 'events', version: '3.3.0', main: 'index.js' }))
     writeFileSync(join(dir, 'node_modules/events/index.js'), 'module.exports = function BrowserEvents() { return "browser events" }')
-    writeFileSync(join(dir, 'client/events.tsx'), "import Events from 'events'\nexport default Events")
+    writeFileSync(join(dir, 'client/events.tsx'), [
+      "import Events from 'events'",
+      "import { defineClientPlugin } from '@gettrek/plugin-sdk/client'",
+      `const manifest = ${JSON.stringify(manifest)}`,
+      'export const events = Events',
+      'export default defineClientPlugin({ manifest, slots: {} })'
+    ].join('\n'))
     const pkg = await buildFeaturePlugin({ manifest, client: join(dir, 'client/events.tsx') })
     assert.match(pkg.client, /browser events/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a bundle whose own manifest is another id or version than the package's fails the build, before any file is written", async () => {
+  const dir = fixture()
+  try {
+    const out = join(dir, 'dist')
+    const bumped = { ...manifest, version: '1.0.1' }
+    await assert.rejects(
+      buildFeaturePlugin({ manifest: bumped, client: join(dir, 'client/index.tsx'), outDir: out }),
+      { message: 'client.js declares fixture-feature 1.0.0 but the manifest says fixture-feature 1.0.1: build both from the same manifest' }
+    )
+    await assert.rejects(
+      buildFeaturePlugin({ manifest: bumped, server: join(dir, 'server/index.ts'), outDir: out }),
+      { message: 'server.js declares fixture-feature 1.0.0 but the manifest says fixture-feature 1.0.1: build both from the same manifest' }
+    )
+    await assert.rejects(
+      buildFeaturePlugin({ manifest: { ...manifest, id: 'other-feature', secrets: ['other-feature'] }, server: join(dir, 'server/index.ts'), outDir: out }),
+      /server\.js declares fixture-feature 1\.0\.0 but the manifest says other-feature 1\.0\.0/
+    )
+    assert.equal(existsSync(out), false, 'nothing written for a mismatched bundle')
+    // A default export that is no plugin at all is refused as the window and the server would.
+    writeFileSync(join(dir, 'client/none.tsx'), 'export default 42')
+    writeFileSync(join(dir, 'server/none.ts'), 'export const nothing = 1')
+    await assert.rejects(buildFeaturePlugin({ manifest, client: join(dir, 'client/none.tsx') }), /client\.js has no plugin as its default export/)
+    await assert.rejects(buildFeaturePlugin({ manifest, server: join(dir, 'server/none.ts') }), /server\.js does not export a plugin/)
+    // The check reads the bundle with stand-ins for React and the contract: top-level calls into
+    // them run, and the window's own globals are left as they were.
+    writeFileSync(join(dir, 'client/top.tsx'), [
+      "import { createContext } from 'react'",
+      "import { defineClientPlugin } from '@gettrek/plugin-sdk/client'",
+      `const manifest = ${JSON.stringify(manifest)}`,
+      'export const Ctx = createContext(null)',
+      'export default defineClientPlugin({ manifest, slots: {} })'
+    ].join('\n'))
+    writeFileSync(join(dir, 'server/top.ts'), [
+      "import { defineServerPlugin, pluginError } from '@gettrek/plugin-sdk/server'",
+      `const manifest = ${JSON.stringify(manifest)}`,
+      "export const sample = pluginError('BAD_REQUEST', 'x')",
+      'export default defineServerPlugin({ manifest, setup: () => ({}) })'
+    ].join('\n'))
+    const before = [globalThis.__trekPlugin, globalThis.__trekServerPlugin]
+    const pkg = await buildFeaturePlugin({ manifest, client: join(dir, 'client/top.tsx'), server: join(dir, 'server/top.ts') })
+    assert.equal(pkg.manifest.version, '1.0.0')
+    assert.deepEqual([globalThis.__trekPlugin, globalThis.__trekServerPlugin], before)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
