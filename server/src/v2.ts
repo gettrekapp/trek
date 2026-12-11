@@ -56,6 +56,7 @@ import { updateHandlers } from './update/updateHandlers.ts'
 import { pluginInstallHandlers } from './plugins/installHandlers.ts'
 import { toolCatalogHandlers, type ToolCatalog } from './mcp/toolCatalog.ts'
 import type { InstalledPlugins } from './plugins/installed.ts'
+import type { InstalledRuntime } from './plugins/installedRuntime.ts'
 import type { UpdateService } from './update/service.ts'
 import { branchChanges, change, recordHistory, tagValue, type Attribution } from './history/record.ts'
 import type { PromoteRequests } from './promote/requests.ts'
@@ -149,8 +150,16 @@ export interface V2Context {
   push?: { grants: PushGrants }
   /** The server's plugins (plugin system phase 1): a method no core handler has goes to plugin `<id>` */
   plugins?: PluginRegistry
-  /** The installed plugins (theme plugins phase 1): `plugins.install`, `plugins.remove`, `plugins.bundle` */
-  installed?: { store: Pick<InstalledPlugins, 'add' | 'remove' | 'bundle'>; remoteInstall: () => boolean; fetch: typeof fetch; /** Where an install or a removal is logged (default: console.log) */ log?: (line: string) => void }
+  /** The installed plugins (theme plugins phase 1; feature plugins 0a): `plugins.install`, `plugins.remove`, `plugins.bundle`, `plugins.status`, `plugins.retry` */
+  installed?: {
+    store: Pick<InstalledPlugins, 'add' | 'remove' | 'bundle'>
+    remoteInstall: () => boolean
+    fetch: typeof fetch
+    /** Where an install or a removal is logged (default: console.log) */
+    log?: (line: string) => void
+    /** The installed feature plugins' server halves (installable feature plugins 0a): plugins.status, plugins.retry */
+    runtime?: Pick<InstalledRuntime, 'status' | 'retry'>
+  }
   /** The worktree history; without it nothing is recorded and history.list is empty */
   history?: HistoryStore
   /** The server's update service (the `update` capability); absent on a server that cannot update itself */

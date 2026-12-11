@@ -1,5 +1,6 @@
 // The plugins.* protocol methods of installed plugins (theme plugins phase 1): a client reads a
-// plugin's bundle, and installs or removes one. Any signed-in connection may ask, as for
+// plugin's bundle, installs or removes one, and reads their state (`plugins.status`) or loads a
+// failed one again (`plugins.retry`). Any signed-in connection may ask, as for
 // `update.apply`: a token already holds shell-level power on this machine, and the server never
 // runs what is installed (a client does, once its user picks the theme). `plugins.remoteInstall:
 // false` in the config leaves installing to the command on the machine.
@@ -27,7 +28,7 @@ function writable(ctx: V2Context): NonNullable<V2Context['installed']> {
 
 const MAX_URL_CHARS = 2048
 
-/** Who changed what is installed, in the server's log: any token may, and a theme is code its clients will run. */
+/** Who changed what is installed, in the server's log: any token may, and a plugin is code this server or its clients will run. */
 function logChange(ctx: V2Context, what: string): void {
   const log = ctx.installed?.log ?? console.log
   // Quoted as JSON: a token's name is its owner's text, and stays on its line.
@@ -68,5 +69,14 @@ export const pluginInstallHandlers: Record<string, Handler> = {
     if (!service.store.remove(id)) throw codedError('NOT_FOUND', `No installed plugin with id "${id}"`)
     logChange(ctx, `removed ${id}`)
     return {}
+  },
+  'plugins.status': (_p, ctx) => ({ plugins: installed(ctx).runtime?.status() ?? [] }),
+  'plugins.retry': (p, ctx) => {
+    const runtime = installed(ctx).runtime
+    if (!runtime) throw codedError('NOT_FOUND', 'This server does not run installed plugins')
+    const id = idOf(p)
+    const status = runtime.retry(id)
+    logChange(ctx, `retried ${id}: ${status.state}${status.reason ? ` (${status.reason})` : ''}`)
+    return status
   }
 }

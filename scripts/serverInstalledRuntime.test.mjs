@@ -10,7 +10,13 @@ import { createInstalledRuntime } from '../server/src/plugins/installedRuntime.t
 import { createPluginRegistry } from '../server/src/plugins/registry.ts'
 import { isCoreMethod } from '../server/src/v2.ts'
 import { checkPluginPackage } from '../src/shared/plugins/manifest.ts'
-import { removeDir } from './testPlatform.mjs'
+import { saveConfig } from '../server/src/config.ts'
+import { ConfigStore } from '../server/src/configStore.ts'
+import { ProjectState } from '../server/src/projects/state.ts'
+import { ProjectStore } from '../server/src/projects/store.ts'
+import { startServer } from '../server/src/server.ts'
+import { addToken } from '../server/src/tokens.ts'
+import { removeDir, removeDirWhenFree } from './testPlatform.mjs'
 
 const MANIFEST = { id: 'prapps', version: '1.0.0', name: 'PR Apps', description: 'Test envs.', type: 'feature', contract: 1 }
 /** A server.js whose ping answers `answer`. */
@@ -109,4 +115,91 @@ test('retry loads a failed plugin again, and says so', async (t) => {
   assert.equal(await ping(s.registry), 'ready')
   assert.deepEqual(s.changed, ['prapps'])
   assert.throws(() => s.runtime.retry('nope'), (err) => err.code === 'NOT_FOUND')
+})
+
+const WAIT_MS = 10_000
+
+async function wireServer(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'trek-installed-wire-'))
+  const configPath = join(dir, 'config.json')
+  saveConfig(configPath, { repos: [] })
+  const config = new ConfigStore(configPath)
+  let token = ''
+  config.update((c) => { token = addToken(c, 'test') })
+  const files = new ProjectStore(join(dir, 'projects'))
+  const trek = startServer(
+    config,
+    '1.0.0',
+    { create: (hub, onSummariesChange) => new ProjectState({ hub, store: files, onSummariesChange }, files.loadAll()), store: files },
+    { sweepStaleMoves: false, plugins: { list: [], secretsFile: join(dir, 'secrets.json'), dataDir: dir, env: {} } }
+  )
+  const sockets = []
+  t.after(async () => {
+    for (const ws of sockets) ws.close()
+    await trek.shutdown('test over')
+    trek.httpServer.closeAllConnections()
+    trek.sessions.terminals.forceKillAll()
+    config.close()
+    files.close()
+    await removeDirWhenFree(dir)
+  })
+  await new Promise((done, reject) => {
+    trek.httpServer.once('error', reject)
+    trek.httpServer.listen(0, '127.0.0.1', done)
+  })
+  const ws = new WebSocket(`ws://127.0.0.1:${trek.httpServer.address().port}`)
+  sockets.push(ws)
+  const frames = []
+  const waiters = new Set()
+  ws.addEventListener('message', (e) => {
+    frames.push(JSON.parse(String(e.data)))
+    for (const w of waiters) w()
+  })
+  await new Promise((done) => ws.addEventListener('open', done))
+  const frame = (pred, what) =>
+    new Promise((done, reject) => {
+      const look = () => {
+        const f = frames.find(pred)
+        if (!f) return
+        clearTimeout(timer)
+        waiters.delete(look)
+        done(f)
+      }
+      const timer = setTimeout(() => reject(new Error(`no ${what}; got ${JSON.stringify(frames)}`)), WAIT_MS)
+      waiters.add(look)
+      look()
+    })
+  ws.send(JSON.stringify({ type: 'hello', protocolVersion: 2, client: 'test', clientVersion: '0', token }))
+  await frame((f) => f.type === 'welcome', 'welcome')
+  let next = 1
+  const request = (method, params = {}) => {
+    const id = next++
+    ws.send(JSON.stringify({ type: 'req', id, method, params }))
+    return frame((f) => f.type === 'res' && f.id === id, method)
+  }
+  return { request, frames, frame }
+}
+
+test('on the wire: installing a feature plugin runs its server half; status and retry answer', async (t) => {
+  const s = await wireServer(t)
+  const text = JSON.stringify({ manifest: MANIFEST, server: serverJs('pong') })
+  const installed = await s.request('plugins.install', { package: text })
+  assert.equal(installed.ok, true, JSON.stringify(installed))
+  assert.equal(installed.result.type, 'feature')
+  assert.match(installed.result.serverSha256, /^[0-9a-f]{64}$/)
+
+  const ping = await s.request('prapps.ping')
+  assert.deepEqual(ping.result, 'pong')
+
+  const status = await s.request('plugins.status')
+  assert.deepEqual(status.result.plugins.map((p) => [p.id, p.state]), [['prapps', 'running']])
+
+  const retried = await s.request('plugins.retry', { id: 'prapps' })
+  assert.equal(retried.result.state, 'running')
+  await s.frame((f) => f.type === 'event' && f.event === 'plugins.changed' && f.payload.id === 'prapps', 'plugins.changed')
+
+  assert.equal((await s.request('plugins.retry', { id: 'nope' })).error.code, 'NOT_FOUND')
+
+  assert.equal((await s.request('plugins.remove', { id: 'prapps' })).ok, true)
+  assert.equal((await s.request('prapps.ping')).ok, false, 'its methods are gone')
 })

@@ -276,7 +276,7 @@ server restarts. A server without this field simply leaves it out.
 | Docker | `docker.list`, `docker.container`, `docker.compose` |
 | Environments | `env.check`, `env.list`, `env.up`, `env.stop`, `env.destroy`, `env.ps`, `env.composeFiles`, `env.logs` |
 | Stacks | `stack.status`, `stack.up`, `stack.down`, `stack.destroy`, `stack.log` |
-| Plugins | `<id>.*`, each plugin's own: the voice plugin's `voice.settings`, `voice.setKey`, `voice.clearKey`, `voice.voices`, `voice.setConfig`, `voice.synthesize`; the Linear plugin's `linear.status`, `linear.setKey`, `linear.clearKey`, `linear.issues`, `linear.issue`, `linear.setState`, `linear.setAssignee`; the TypeSafe plugin's `typesafe.status` (`{hasKey}`), `typesafe.setKey` (`{apiKey}` → `{ok: true}`, stored without a check) and `typesafe.clearKey` (`null`) (see [Plugins](#plugins)). Installed plugins: `plugins.bundle`, `plugins.install`, `plugins.remove` (see [Installed plugins](#installed-plugins)) |
+| Plugins | `<id>.*`, each plugin's own: the voice plugin's `voice.settings`, `voice.setKey`, `voice.clearKey`, `voice.voices`, `voice.setConfig`, `voice.synthesize`; the Linear plugin's `linear.status`, `linear.setKey`, `linear.clearKey`, `linear.issues`, `linear.issue`, `linear.setState`, `linear.setAssignee`; the TypeSafe plugin's `typesafe.status` (`{hasKey}`), `typesafe.setKey` (`{apiKey}` → `{ok: true}`, stored without a check) and `typesafe.clearKey` (`null`) (see [Plugins](#plugins)). Installed plugins: `plugins.bundle`, `plugins.install`, `plugins.remove`, `plugins.status`, `plugins.retry` (see [Installed plugins](#installed-plugins)) |
 | Skills | `skills.list` |
 | Pull request watch | `pr.resolve`, `prWatch.dismiss` (and `branch.setPrWatch`) |
 | Automations | `automation.save`, `automation.delete`, `automation.runNow`, `automation.resolveMissed` |
@@ -1269,9 +1269,11 @@ links nowhere. A server older than plugins handled Linear (its `linear` capabili
 ### Installed plugins
 
 A server also keeps plugins that are not built into Trek (theme plugins), in
-`plugins-installed/<id>/` in its data dir: a `manifest.json` and a `client.js`. Only theme plugins
-(`"type": "theme"`) can be installed. The server stores them and hands them to clients; it never
-runs `client.js`.
+`plugins-installed/<id>/` in its data dir: a `manifest.json` and a `client.js`. Theme plugins
+(`"type": "theme"`) and feature plugins (`"type": "feature"`, below) can be installed. The server
+stores them and hands them to clients; it never runs `client.js`.
+
+A **feature** plugin (`"type": "feature"`) has a `server.js` (one bundled CommonJS file of at most 5 MB, which may `require` Node's built-in modules only), a `client.js`, or both. The server runs its `server.js` in its own process with the plugin contract the built-in plugins get. Installing one is consent to that, so a client should say so before it sends `plugins.install`. It may declare `secrets` (each its id or `<id>-…`), `projectSettings` (of the kind `"string"`) and `requiresServer` (the oldest trek-server it runs on). It is off in every project until the project's `plugins` setting turns it on. Its welcome entry has `type: "feature"`, `serverSha256` and, with a client bundle, `clientSha256` (also in `sha256`). An installed plugin cannot offer agents.
 
 A package (a `.trekplugin` file) is the two files as one JSON document:
 
@@ -1314,6 +1316,8 @@ theme is on nowhere until a client picks it.
 | `plugins.bundle` | `{id}` | `{sha256, client}`: the bundle's text as it is now, and its hash |
 | `plugins.install` | `{url}` or `{package}` (a `.trekplugin`'s text): one of the two | The plugin's welcome entry. Replaces an installed plugin of the same id |
 | `plugins.remove` | `{id}` | `{}` |
+| `plugins.status` | `{}` | `{plugins: [{id, version, state, reason?, linked, clientSha256?, serverSha256?}]}`: each installed plugin; `state` is `running` (its server half is set up), `failed` (with `reason`), `clientOnly` (a feature plugin with no server.js) or `theme` |
+| `plugins.retry` | `{id}` | The plugin's `plugins.status` entry after loading its server half again; every connection then hears `plugins.changed {id}` |
 
 - `url` is an `https` URL of a package, with no user name or password in it and at most 2,048
   characters. The server reads it with one GET, within 30 seconds, and follows at most five
@@ -1323,10 +1327,11 @@ theme is on nowhere until a client picks it.
 
   | Code | Method | When |
   |---|---|---|
-  | `BAD_REQUEST` | `plugins.bundle`, `plugins.remove` | `id` is missing or not a string (`id is required`), or not a plugin id by its form (`id is not a plugin id`) |
+  | `BAD_REQUEST` | `plugins.bundle`, `plugins.remove`, `plugins.retry` | `id` is missing or not a string (`id is required`), or not a plugin id by its form (`id is not a plugin id`) |
   | `BAD_REQUEST` | `plugins.install` | Both or neither of `url` and `package`; one that is not a string; a `url` that is too long, not a URL, not `https`, or has credentials; one that cannot be read (the connection, the time, a status that is not 2xx, a redirect that is refused, a sixth redirect); a body that is not UTF-8; a package that is too large, not JSON, or not installable (the message names the manifest rule or the size it broke); an `id` that is reserved |
   | `NOT_FOUND` | `plugins.bundle`, `plugins.remove` | No installed plugin has the id. `plugins.bundle` also when the plugin's files were changed on the disk into something that cannot be installed: it is then no longer listed |
   | `NOT_FOUND` | `plugins.install`, `plugins.remove` | The server's config has `"plugins": {"remoteInstall": false}`. Checked before the params |
+  | `NOT_FOUND` | `plugins.retry` | No installed plugin has the id, or the server runs no installed plugins |
 
   A message that names a URL leaves out its user name, password, query and fragment. A `url`
   that is too long, and an `id` that is not a plugin id, are not sent back.
