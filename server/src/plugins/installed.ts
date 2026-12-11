@@ -1,17 +1,21 @@
-// The server's installed plugins (theme plugins phase 1): `<data dir>/plugins-installed/<id>/`
-// with manifest.json and client.js. The server stores them and hands them to clients; it never
-// runs client.js. Another process may change the folder (`trek-server plugin add`): a running
+// The server's installed plugins (theme plugins phase 1; feature plugins 0a): `<data dir>/plugins-installed/<id>/`
+// with manifest.json, client.js and/or server.js. The server stores them and hands them to clients; it never
+// runs client.js; server.js is run by installedRuntime.ts. Another process may change the folder (`trek-server plugin add`): a running
 // server watches it.
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, watch as watchDir, writeFileSync, type FSWatcher } from 'node:fs'
-import { join } from 'node:path'
-import { MAX_PLUGIN_CLIENT_BYTES, MAX_PLUGIN_MANIFEST_BYTES, PLUGIN_ID_RE, checkPluginPackage, type PluginManifest, type PluginPackage, type PluginPresence } from '../../../src/shared/plugins/manifest.ts'
+import { isAbsolute, join } from 'node:path'
+import { MAX_PLUGIN_CLIENT_BYTES, MAX_PLUGIN_MANIFEST_BYTES, MAX_PLUGIN_SERVER_BYTES, PLUGIN_ID_RE, checkPluginPackage, type PluginManifest, type PluginPackage, type PluginPresence } from '../../../src/shared/plugins/manifest.ts'
 import { codedError } from '../errors.ts'
 
 export interface InstalledPlugin {
   manifest: PluginManifest
-  /** Of client.js's bytes, lowercase hex */
-  sha256: string
+  /** Of client.js's bytes, lowercase hex; absent for a feature plugin with no client half */
+  sha256?: string
+  /** Of server.js's bytes, lowercase hex; absent for a theme and a feature plugin with no server half */
+  serverSha256?: string
+  /** The folder its files are read from, when it is linked (`trek-server plugin link`) */
+  linked?: string
 }
 
 export interface InstalledPluginsOptions {
@@ -20,6 +24,8 @@ export interface InstalledPluginsOptions {
   /** Whether an id is a built-in plugin's or a core namespace (reserved.ts) */
   reserved: (id: string) => boolean
   warn?: (message: string) => void
+  /** This server's version: a feature plugin's `requiresServer` is held to it (absent: not checked) */
+  serverVersion?: string
   /** How often a new watch is tried while the folder cannot be watched; a watcher that fails after working this long is replaced at once (default: 30 s) */
   rewatchMs?: number
   /** How long after a watch starts the folder is read once more: a watch is not always live when it returns (default: 2 s) */
@@ -39,6 +45,8 @@ export interface InstalledPlugins {
   remove(id: string): boolean
   /** client.js as it is now, with its hash. One edited in place since the last scan is a change (the listeners are told); undefined when it can no longer be installed. */
   bundle(id: string): { sha256: string; client: string } | undefined
+  /** server.js as it is now, with its hash; undefined when it has none, or the file no longer has the listed hash (the next scan decides) */
+  serverCode(id: string): { sha256: string; code: string } | undefined
   /** Reads the folder again; true (and the listeners are told) when it differs from what was known */
   rescan(): boolean
   /** The ids added, replaced or removed, sorted; returns the unsubscribe */
@@ -57,7 +65,10 @@ export const presenceOf = (p: InstalledPlugin): PluginPresence => ({
   name: p.manifest.name,
   description: p.manifest.description,
   contract: p.manifest.contract,
-  sha256: p.sha256
+  ...(p.sha256 !== undefined ? { sha256: p.sha256 } : {}),
+  ...(p.manifest.type === 'feature'
+    ? { ...(p.sha256 !== undefined ? { clientSha256: p.sha256 } : {}), ...(p.serverSha256 !== undefined ? { serverSha256: p.serverSha256 } : {}) }
+    : {})
 })
 
 /** A staging folder (`.tmp-*`, `.old-*`) this old was left by an install that died: one running now is younger. */
@@ -100,13 +111,43 @@ export function createInstalledPlugins(options: InstalledPluginsOptions): Instal
   /** Why the folder is not watched, as last warned: each try at a new watch does not say it again. */
   let unwatched: string | undefined
 
-  const clientBytes = (id: string): Buffer | string => regularFile(join(dir, id, 'client.js'), 'client.js', MAX_PLUGIN_CLIENT_BYTES, 'its client bundle is larger than 1 MB')
+  const LINK_FILE = 'link.json'
+  /** The folder a plugin's files are read from: its own, or the one its link.json names (`trek-server plugin link`). */
+  const sourceOf = (id: string): { dir: string; linked?: string } | string => {
+    const linkPath = join(dir, id, LINK_FILE)
+    if (lstatSync(linkPath, { throwIfNoEntry: false }) === undefined) return { dir: join(dir, id) }
+    const bytes = regularFile(linkPath, LINK_FILE, 4096, 'its link.json is larger than 4 KB')
+    if (typeof bytes === 'string') return bytes
+    let folder: unknown
+    try {
+      folder = (JSON.parse(bytes.toString('utf8')) as { folder?: unknown } | null)?.folder
+    } catch (err) {
+      return `its link.json cannot be read: ${(err as Error).message}`
+    }
+    if (typeof folder !== 'string' || !isAbsolute(folder)) return 'its link.json does not name an absolute folder'
+    return { dir: folder, linked: folder }
+  }
+
+  /** A bundle file's bytes: {} when there is none (nothing at the path), its problem when it can't be one. */
+  const bundleFile = (folder: string, file: 'client.js' | 'server.js'): { bytes?: Buffer } | string => {
+    const path = join(folder, file)
+    if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return {}
+    const bytes =
+      file === 'client.js'
+        ? regularFile(path, file, MAX_PLUGIN_CLIENT_BYTES, 'its client bundle is larger than 1 MB')
+        : regularFile(path, file, MAX_PLUGIN_SERVER_BYTES, 'its server bundle is larger than 5 MB')
+    if (typeof bytes === 'string') return bytes
+    if (!isUtf8Text(bytes)) return `its ${file} is not UTF-8 text`
+    return { bytes }
+  }
 
   /** One folder's plugin, or why it is not one. */
   const read = (name: string): InstalledPlugin | string => {
     if (!PLUGIN_ID_RE.test(name)) return 'its folder name is not a plugin id'
     if (options.reserved(name)) return 'its id is a built-in plugin or a core namespace'
-    const manifestBytes = regularFile(join(dir, name, 'manifest.json'), 'manifest.json', MAX_PLUGIN_MANIFEST_BYTES, 'its manifest is larger than 16 KB')
+    const source = sourceOf(name)
+    if (typeof source === 'string') return source
+    const manifestBytes = regularFile(join(source.dir, 'manifest.json'), 'manifest.json', MAX_PLUGIN_MANIFEST_BYTES, 'its manifest is larger than 16 KB')
     if (typeof manifestBytes === 'string') return manifestBytes
     let manifest: unknown
     try {
@@ -114,13 +155,22 @@ export function createInstalledPlugins(options: InstalledPluginsOptions): Instal
     } catch (err) {
       return `its manifest.json cannot be read: ${(err as Error).message}`
     }
-    const bytes = clientBytes(name)
-    if (typeof bytes === 'string') return bytes
-    if (!isUtf8Text(bytes)) return 'its client.js is not UTF-8 text'
-    const checked = checkPluginPackage({ manifest, client: bytes.toString('utf8') })
+    const client = bundleFile(source.dir, 'client.js')
+    if (typeof client === 'string') return client
+    const server = bundleFile(source.dir, 'server.js')
+    if (typeof server === 'string') return server
+    const checked = checkPluginPackage(
+      { manifest, ...(client.bytes ? { client: client.bytes.toString('utf8') } : {}), ...(server.bytes ? { server: server.bytes.toString('utf8') } : {}) },
+      { serverVersion: options.serverVersion }
+    )
     if (checked.problem !== undefined) return checked.problem
     if (checked.package.manifest.id !== name) return `its manifest's id (${checked.package.manifest.id}) is not its folder's name`
-    return { manifest: checked.package.manifest, sha256: sha256Of(bytes) }
+    return {
+      manifest: checked.package.manifest,
+      ...(client.bytes ? { sha256: sha256Of(client.bytes) } : {}),
+      ...(server.bytes ? { serverSha256: sha256Of(server.bytes) } : {}),
+      ...(source.linked ? { linked: source.linked } : {})
+    }
   }
 
   const scan = (): Map<string, InstalledPlugin> => {
@@ -262,7 +312,7 @@ export function createInstalledPlugins(options: InstalledPluginsOptions): Instal
     },
     add(given) {
       // Whoever calls: nothing unchecked is stored.
-      const checked = checkPluginPackage(given)
+      const checked = checkPluginPackage(given, { serverVersion: options.serverVersion })
       if (checked.problem !== undefined) throw codedError('BAD_REQUEST', `Not an installable plugin: ${checked.problem}`)
       const pkg = checked.package
       const id = pkg.manifest.id
@@ -274,7 +324,8 @@ export function createInstalledPlugins(options: InstalledPluginsOptions): Instal
       try {
         // Compact, as checkPluginPackage measured it: what was accepted is never too large for the scan.
         writeFileSync(join(staged, 'manifest.json'), `${JSON.stringify(pkg.manifest)}\n`)
-        writeFileSync(join(staged, 'client.js'), pkg.client)
+        if (pkg.client !== undefined) writeFileSync(join(staged, 'client.js'), pkg.client)
+        if (pkg.server !== undefined) writeFileSync(join(staged, 'server.js'), pkg.server)
         const target = join(dir, id)
         if (existsSync(target)) {
           // A folder cannot be renamed onto one that has files: the old one steps aside first.
@@ -307,7 +358,11 @@ export function createInstalledPlugins(options: InstalledPluginsOptions): Instal
           warn(`[plugins] could not remove ${old}, the replaced ${id}: ${(err as Error).message}`)
         }
       }
-      const plugin: InstalledPlugin = { manifest: pkg.manifest, sha256: sha256Of(Buffer.from(pkg.client, 'utf8')) }
+      const plugin: InstalledPlugin = {
+        manifest: pkg.manifest,
+        ...(pkg.client !== undefined ? { sha256: sha256Of(Buffer.from(pkg.client, 'utf8')) } : {}),
+        ...(pkg.server !== undefined ? { serverSha256: sha256Of(Buffer.from(pkg.server, 'utf8')) } : {})
+      }
       adopt(new Map(known).set(id, plugin))
       return plugin
     },
@@ -320,16 +375,30 @@ export function createInstalledPlugins(options: InstalledPluginsOptions): Instal
       return true
     },
     bundle(id) {
-      if (!known.has(id)) return undefined
+      const plugin = known.get(id)
+      if (!plugin || plugin.sha256 === undefined) return undefined
       // The file as it is now, under its own hash: a client never accepts text under a stale one.
-      const bytes = clientBytes(id)
-      const sha256 = typeof bytes === 'string' ? '' : sha256Of(bytes)
+      const source = sourceOf(id)
+      const file = typeof source === 'string' ? source : bundleFile(source.dir, 'client.js')
+      const bytes = typeof file === 'string' ? undefined : file.bytes
+      const sha256 = bytes ? sha256Of(bytes) : ''
       // Edited in place since the scan (a watch that is not recursive never says so): the scan decides
       // whether it is still a plugin, and the listeners hear of the new hash.
-      if (sha256 !== known.get(id)!.sha256) adopt(scan())
+      if (sha256 !== plugin.sha256) adopt(scan())
       // The scan checked the bytes that have this hash. Changed again meanwhile: the asker asks again.
-      if (typeof bytes === 'string' || known.get(id)?.sha256 !== sha256) return undefined
+      if (!bytes || known.get(id)?.sha256 !== sha256) return undefined
       return { sha256, client: bytes.toString('utf8') }
+    },
+    serverCode(id) {
+      const plugin = known.get(id)
+      if (!plugin || plugin.serverSha256 === undefined) return undefined
+      const source = sourceOf(id)
+      const file = typeof source === 'string' ? source : bundleFile(source.dir, 'server.js')
+      if (typeof file === 'string' || !file.bytes) return undefined
+      const sha256 = sha256Of(file.bytes)
+      // Never a scan from here: the runtime calls this while it loads, and a scan's listeners reload it.
+      // The watch or the slow rescan reports the new file.
+      return sha256 === plugin.serverSha256 ? { sha256, code: file.bytes.toString('utf8') } : undefined
     },
     rescan: () => adopt(scan()),
     onChange(listener) {

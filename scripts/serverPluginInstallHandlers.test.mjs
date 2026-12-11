@@ -93,7 +93,7 @@ test('the refusals', async (t) => {
   assert.match(await code('plugins.install', { package: 5 }), /^BAD_REQUEST/)
   assert.match(await code('plugins.install', { url: 5 }), /^BAD_REQUEST: url must be a string/)
   assert.match(await code('plugins.install', { package: '{' }), /^BAD_REQUEST: .*not JSON/)
-  assert.match(await code('plugins.install', { package: packageText({ type: 'feature' }) }), /^BAD_REQUEST: .*type must be "theme"/)
+  assert.match(await code('plugins.install', { package: packageText({ type: 'widget' }) }), /^BAD_REQUEST: .*type must be/)
   assert.match(await code('plugins.install', { package: packageText({ id: 'voice' }) }), /^BAD_REQUEST: .*built-in plugin/)
   assert.match(await code('plugins.install', { url: 'http://a.test/x' }), /^BAD_REQUEST: .*https/)
   assert.match(await code('plugins.install', { url: 'https://a.test/missing' }), /^BAD_REQUEST: .*HTTP 404/)

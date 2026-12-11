@@ -299,7 +299,7 @@ function projectSettingsProblem(value: unknown): string | null {
  * namespace) is the server's to check. With `serverVersion`, a feature's `requiresServer` is held to it.
  */
 export function checkPluginPackage(raw: unknown, opts: { serverVersion?: string } = {}): { package: PluginPackage; problem?: undefined } | { problem: string } {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { problem: 'a plugin package must be an object with a manifest and a client' }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { problem: 'a plugin package must be an object with a manifest and a client and/or server bundle' }
   const { manifest: m, client, server } = raw as { manifest?: unknown; client?: unknown; server?: unknown }
   if (!m || typeof m !== 'object' || Array.isArray(m)) return { problem: 'manifest must be an object' }
   if (client !== undefined || server === undefined) {
@@ -350,6 +350,7 @@ export function checkPluginPackage(raw: unknown, opts: { serverVersion?: string 
   }
   if (f.requiresServer !== undefined) {
     if (typeof f.requiresServer !== 'string' || f.requiresServer.length > MAX_VERSION_CHARS || !SEMVER_RE.test(f.requiresServer)) return { problem: 'requiresServer must be a semver version (1.2.3)' }
+    // A prerelease server (0.23.0-beta) counts as its release: compareVersions ignores the prerelease part.
     if (opts.serverVersion !== undefined && compareVersions(opts.serverVersion, f.requiresServer) < 0) {
       return { problem: `it needs trek-server ${f.requiresServer} or newer; this one is ${opts.serverVersion}` }
     }

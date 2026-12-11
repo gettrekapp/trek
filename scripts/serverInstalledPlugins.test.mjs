@@ -95,8 +95,9 @@ test('a folder that cannot be installed is skipped at start, with a warning', (t
   writeFolder(s.dir, '.tmp-left-behind', raw('left').manifest, 'x')
   writeFileSync(join(s.dir, 'a-file'), 'x')
   const store = s.make()
-  assert.deepEqual(store.list().map((p) => p.manifest.id), ['good'])
-  for (const name of ['nomanifest', 'badjson', 'noclient', 'other', 'voice', 'feature', 'Bad..Name', 'notutf8']) {
+  // 'feature' is a valid feature plugin now (installable feature plugins 0a), so it is listed.
+  assert.deepEqual(store.list().map((p) => p.manifest.id), ['feature', 'good'])
+  for (const name of ['nomanifest', 'badjson', 'noclient', 'other', 'voice', 'Bad..Name', 'notutf8']) {
     assert.ok(s.warnings.some((w) => w.includes(name)), `a warning names ${name}: ${JSON.stringify(s.warnings)}`)
   }
   assert.ok(!s.warnings.some((w) => w.includes('.tmp-left-behind') || w.includes('a-file')), 'dot folders and files are not plugins, and not warned about')
@@ -424,7 +425,7 @@ test('add checks what it is given: what cannot be installed is BAD_REQUEST with 
   const s = setup(t)
   const store = s.make()
   const refused = (given, reason) => assert.throws(() => store.add(given), (err) => err.code === 'BAD_REQUEST' && reason.test(err.message), JSON.stringify(given)?.slice(0, 80))
-  refused(raw('solarized', 'x', { type: 'feature' }), /Not an installable plugin: type must be "theme"/)
+  refused(raw('solarized', 'x', { type: 'widget' }), /Not an installable plugin: type must be/)
   refused(raw('../escape'), /is not a plugin id/)
   refused(raw('solarized', ''), /client must be a non-empty string/)
   refused(raw('solarized', 'x', { secrets: ['key'] }), /cannot declare secrets/)
