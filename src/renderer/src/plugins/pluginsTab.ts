@@ -1,6 +1,8 @@
 // Settings → Plugins (the list-and-detail tab): how the plugins group into the list, what each
 // row says, which row is selected, and the detail pane's words. Pure: imported by tests.
 import type { PluginStatus } from './presence.ts'
+import type { FeatureAllowance, InstalledFeature } from './installedFeatures.ts'
+import type { FeatureLoadState } from './featureLoads.ts'
 
 /** A plugin as the tab needs it: from a PluginEntry's manifest and status. */
 export interface PluginRowInput {
@@ -87,11 +89,14 @@ export function pluginGroups(inputs: readonly PluginRowInput[], projectName: str
   return groups
 }
 
-/** The row on show: the chosen one while the list holds it, else the list's first row; null with no rows. */
-export function resolveSelection(groups: readonly PluginGroup[], chosen: PluginSelection | null): PluginSelection | null {
-  const rows = groups.flatMap((g) => g.rows)
-  if (chosen?.kind === 'plugin' && rows.some((r) => r.id === chosen.id)) return chosen
-  return rows.length > 0 ? { kind: 'plugin', id: rows[0].id } : null
+/**
+ * The row on show: the chosen one while the list holds it, else the list's first row; null with no
+ * rows. `extraIds` are the rows listed after the groups (installed features with no entry).
+ */
+export function resolveSelection(groups: readonly PluginGroup[], chosen: PluginSelection | null, extraIds: readonly string[] = []): PluginSelection | null {
+  const ids = [...groups.flatMap((g) => g.rows.map((r) => r.id)), ...extraIds]
+  if (chosen?.kind === 'plugin' && ids.includes(chosen.id)) return chosen
+  return ids.length > 0 ? { kind: 'plugin', id: ids[0] } : null
 }
 
 /** What the plugin's detail says (null: nothing): in place of its settings while it is off or missing, and above them for a required one. */
@@ -111,4 +116,45 @@ export function pluginSwitchLabel(status: PluginStatus, projectName: string, req
   if (status === 'missing') return 'Not available'
   if (status === 'legacy' || (required && status === 'on')) return 'Always on'
   return `${status === 'on' ? 'On' : 'Off'} for ${projectWords(projectName)}`
+}
+
+/** A feature plugin's server half, as plugins.status reports it */
+export interface InstalledServerState {
+  state: 'running' | 'failed' | 'clientOnly' | 'theme'
+  reason?: string
+  linked: boolean
+}
+
+export type InstalledAction = 'allow' | 'retry' | 'reload'
+
+export interface InstalledRowInfo {
+  allowance: FeatureAllowance
+  serverName: string
+  /** Its load in this app, while not loaded */
+  load?: FeatureLoadState
+  server?: InstalledServerState
+}
+
+/**
+ * An installed feature's row where it has no loaded entry (or needs the user): its second line and
+ * its buttons. Allowing comes first (nothing else can be done for it here), then its server half's
+ * failure, then its load in this app.
+ */
+export function installedRow(feature: InstalledFeature, info: InstalledRowInfo): { id: string; name: string; line: string; actions: InstalledAction[] } {
+  const base = { id: feature.id, name: feature.name }
+  if (info.allowance === 'notAllowed') return { ...base, line: `Installed on ${info.serverName || 'this server'} · not allowed in this app`, actions: ['allow'] }
+  if (info.allowance === 'updated') return { ...base, line: 'Updated · allow again', actions: ['allow'] }
+  if (info.server?.state === 'failed') return { ...base, line: `Failed on the server: ${info.server.reason ?? 'no reason given'}`, actions: ['retry'] }
+  if (info.load?.kind === 'failed') return { ...base, line: `Could not load in this app: ${info.load.reason}`, actions: ['reload'] }
+  if (info.load?.kind === 'loading' || info.load?.kind === 'stale') return { ...base, line: 'Loading…', actions: [] }
+  const linked = info.server?.linked ? ' · linked' : ''
+  return { ...base, line: info.allowance === 'noClient' ? `Server only${linked}` : `Installed${linked}`, actions: [] }
+}
+
+/** An installed feature's detail: its version line and what its server half is doing (null: nothing to say). */
+export function installedDetail(feature: InstalledFeature, server: InstalledServerState | undefined): { version: string; server: string | null } {
+  const version = `${feature.version} · Installed${server?.linked ? ' · linked' : ''}`
+  if (server?.state === 'running') return { version, server: 'Its server half is running.' }
+  if (server?.state === 'failed') return { version, server: `Its server half failed: ${server.reason ?? 'no reason given'}` }
+  return { version, server: null }
 }

@@ -112,3 +112,40 @@ test('legacy rows on a server that lists plugins (plugins A2): in the On group, 
     ['off', [['azure-devops', 'switch']]]
   ])
 })
+
+import { installedRow, installedDetail } from '../src/renderer/src/plugins/pluginsTab.ts'
+
+const feat = { id: 'prapps', version: '1.0.0', name: 'PR Apps', description: 'VMs', contract: 1, clientSha256: 'a'.repeat(64), serverSha256: 'c'.repeat(64) }
+
+test('installedRow: what a feature row says before it is allowed, after an update, and when its server half failed', () => {
+  assert.equal(installedRow(feat, { allowance: 'notAllowed', serverName: 'Build box' }).line, 'Installed on Build box · not allowed in this app')
+  assert.equal(installedRow(feat, { allowance: 'updated', serverName: 'Build box' }).line, 'Updated · allow again')
+  assert.equal(installedRow(feat, { allowance: 'allowed', serverName: 'Build box', load: { kind: 'failed', reason: 'boom' } }).line, 'Could not load in this app: boom')
+  assert.equal(installedRow(feat, { allowance: 'noClient', serverName: 'Build box', server: { state: 'failed', reason: 'setup threw', linked: false } }).line, 'Failed on the server: setup threw')
+  assert.equal(installedRow(feat, { allowance: 'noClient', serverName: 'Build box', server: { state: 'running', linked: true } }).line, 'Server only · linked')
+  assert.equal(installedRow(feat, { allowance: 'notAllowed', serverName: '' }).line, 'Installed on this server · not allowed in this app')
+})
+
+test('installedRow: the actions a row offers', () => {
+  assert.deepEqual(installedRow(feat, { allowance: 'notAllowed', serverName: 's' }).actions, ['allow'])
+  assert.deepEqual(installedRow(feat, { allowance: 'updated', serverName: 's' }).actions, ['allow'])
+  assert.deepEqual(installedRow(feat, { allowance: 'allowed', serverName: 's', load: { kind: 'failed', reason: 'x' } }).actions, ['reload'])
+  assert.deepEqual(installedRow(feat, { allowance: 'noClient', serverName: 's', server: { state: 'failed', reason: 'x', linked: false } }).actions, ['retry'])
+  assert.deepEqual(installedRow(feat, { allowance: 'noClient', serverName: 's', server: { state: 'running', linked: false } }).actions, [])
+})
+
+test('installedDetail: version line and the server half', () => {
+  assert.equal(installedDetail(feat, { state: 'running', linked: true }).version, '1.0.0 · Installed · linked')
+  assert.equal(installedDetail(feat, { state: 'running', linked: false }).server, 'Its server half is running.')
+  assert.equal(installedDetail(feat, { state: 'failed', reason: 'boom', linked: false }).server, 'Its server half failed: boom')
+  assert.equal(installedDetail(feat, { state: 'clientOnly', linked: false }).server, null)
+  assert.equal(installedDetail(feat, undefined).server, null)
+})
+
+test('resolveSelection: an installed-only row can be chosen, and is the fallback when the groups have none', () => {
+  const groups = pluginGroups([linear], 'p', false)
+  assert.deepEqual(resolveSelection(groups, { kind: 'plugin', id: 'prapps' }, ['prapps']), { kind: 'plugin', id: 'prapps' })
+  assert.deepEqual(resolveSelection(groups, { kind: 'plugin', id: 'gone' }, ['prapps']), { kind: 'plugin', id: 'linear' })
+  assert.deepEqual(resolveSelection([], null, ['prapps']), { kind: 'plugin', id: 'prapps' })
+  assert.equal(resolveSelection([], null, []), null)
+})
