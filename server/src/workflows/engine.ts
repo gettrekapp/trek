@@ -489,9 +489,12 @@ export class WorkflowEngine {
     const run = this.handledRun(projectId, runId)
     if (isActive(run)) throw codedError('CONFLICT', 'the run is still going')
     if (run.status !== 'failed' && run.status !== 'cancelled') throw codedError('CONFLICT', 'only a failed or cancelled run can run again')
-    // A cancel mid-step: its loop still waits on a handler that ignores the abort (it may yet write through it)
-    if (this.moving.has(run.id)) throw codedError('CONFLICT', 'the run is still stopping its last step: try again in a moment')
-    if (this.returning.has(run.id) || this.stoppingStacks.has(run.id)) {
+    // A cancel mid-step: a Promote, Return, Start or Stop stack still running may yet change the run's hold or stacks
+    // (afterEndedMidStep), so it is waited for. Any other loop still moving the run (a handler ignoring its abort, or one
+    // that ended the run and hasn't returned yet) is detached: its late result is dropped
+    if (this.holdInFlight(run.id) || this.stackInFlight(run.id)) throw codedError('CONFLICT', 'the run is still stopping its last step: try again in a moment')
+    const leftWork = [...this.pending.values()].some((list) => list.some((w) => w.runId === run.id))
+    if (this.returning.has(run.id) || this.stoppingStacks.has(run.id) || run.primary !== undefined || (run.stacks?.length ?? 0) > 0 || leftWork) {
       throw codedError('CONFLICT', 'the run is still giving back its main checkout or stopping its dev stacks: try again in a moment')
     }
     const record = run.steps[step]
@@ -514,6 +517,7 @@ export class WorkflowEngine {
       const busy = this.deps.runs.active().some((r) => r.projectId === projectId && r.workflowId === w.id && keyOf(r) === keyOf(run))
       if (busy) throw codedError('CONFLICT', `another ${w.name} run is active ${run.subject ? 'on this worktree' : 'in this project'}`)
     }
+    if (this.moving.has(run.id)) this.detach(run.id)
     const now = this.deps.env.now()
     run.snapshot = structuredClone({ inputs: w.inputs, nodes: w.nodes, edges: w.edges })
     run.workflowVersion = w.version
@@ -606,7 +610,10 @@ export class WorkflowEngine {
     if (run.snapshot.nodes.find((n) => n.id === nodeId)?.kind === 'action.workFindings') {
       return { ok: false, message: "a Work through findings fixer can't report findings; only the agents of Start agent and Start agents steps can" }
     }
-    const pass = run.steps.findLastIndex((s) => s.nodeId === nodeId && (s.sessionId === sessionId || agentSessionsOf(s.outputs).some((a) => a.sessionId === sessionId)))
+    const lists = (s: StepRecord): boolean => s.nodeId === nodeId && (s.sessionId === sessionId || agentSessionsOf(s.outputs).some((a) => a.sessionId === sessionId))
+    // Run handling: a set-aside pass (Retry step, Run from here) no longer counts, nor do its findings
+    const pass = run.steps.findLastIndex((s) => lists(s) && !s.setAside)
+    if (pass < 0 && run.steps.some(lists)) return { ok: false, message: "this session's pass was set aside: its findings no longer count" }
     if (pass < 0) return { ok: false, message: "this session's step has no record in its run (the server may have stopped while starting it)" }
     const findings = run.findings ?? []
     if (findings.length >= MAX_RUN_FINDINGS) return { ok: false, message: `this run already has ${MAX_RUN_FINDINGS} findings` }
@@ -1628,7 +1635,10 @@ export class WorkflowEngine {
         return this.armRecovered(run)
       }
       if (node && NODE_DEFS[node.kind].sideEffects) return this.interrupt(run)
+      // Run handling: its node runs again, whatever the edges say (a Retry step or Run from here chose it, maybe after a rewire)
       run.steps.pop()
+      run.startAt = { nodeId: step.nodeId }
+      this.save(run)
     }
     this.kick(run)
   }
@@ -2255,7 +2265,9 @@ export class WorkflowEngine {
       this.deps.projects.apply(run.projectId, (d: Project) => {
         const w = d.workflows?.find((x) => x.id === run.workflowId)
         const last = w?.lastRun
-        const newest = !last || last.id === run.id || isNewer(run, last)
+        // Run handling: an older run going again (Run from here) is the last run while no other run of the workflow goes
+        const again = isActive(run) && !!last && !isActive(last) && run.steps.some((s) => s.manual?.action === 'runFrom')
+        const newest = !last || last.id === run.id || isNewer(run, last) || again
         if (w && newest) w.lastRun = summary
         if (active.length) d.workflowRuns = active
         else delete d.workflowRuns
