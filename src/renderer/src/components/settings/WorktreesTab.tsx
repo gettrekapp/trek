@@ -3,6 +3,8 @@ import { useFeatures } from '../../useFeatures'
 import { MAX_STACK_LIMIT } from '../../../../shared/stacks'
 import { SettingText } from '../SettingText'
 import { WorktreeTagsEditor } from './WorktreeTagsEditor'
+import { webviewSupported } from '../PullRequestPanel'
+import { setPrTabPreload, usePrTabPreload } from '../../prTabPreload'
 import type { Repository } from '../../../../shared/types'
 
 const parseDirs = (text: string): string[] =>
@@ -31,6 +33,7 @@ export function WorktreesTab({ repo, repoSelector }: Props): React.JSX.Element {
   const stackLimitOn = useFeatures().stackLimit
   const maxRunningStacks = useAppStore((s) => s.project?.maxRunningStacks)
   const setMaxRunningStacks = useAppStore((s) => s.setMaxRunningStacks)
+  const prTabPreload = usePrTabPreload()
 
   return (
     <>
@@ -78,6 +81,21 @@ export function WorktreesTab({ repo, repoSelector }: Props): React.JSX.Element {
               }}
             />
           </div>
+        </>
+      )}
+      {webviewSupported() && (
+        <>
+          <h3>Pull request tab</h3>
+          <label className="settings-row">
+            <input type="checkbox" checked={prTabPreload} onChange={(e) => setPrTabPreload(e.target.checked)} />
+            <span className="settings-label">
+              <span className="settings-name">Load in the background</span>
+              <span className="settings-desc">
+                Load a worktree&apos;s pull request page as soon as you select the worktree (fresh each time), so the
+                Pull request tab is ready when you open it. A setting of this computer, for every project.
+              </span>
+            </span>
+          </label>
         </>
       )}
       <h3>Linked directories</h3>

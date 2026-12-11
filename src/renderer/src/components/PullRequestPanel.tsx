@@ -20,6 +20,8 @@ interface Props {
   url: string
   /** Its short label, e.g. #12 */
   label: string
+  /** Load the page now, before the tab is shown (Settings → Worktrees: load in the background) */
+  preload?: boolean
 }
 
 /** Chromium's "the load was cancelled" (a redirect or a new navigation took over): not a failure. */
@@ -27,20 +29,20 @@ const ERR_ABORTED = -3
 
 /**
  * The worktree's pull request page in the window. The page loads the first time the tab is shown
- * and stays while the worktree is selected; it signs in to its host on a partition of its own
+ * (or at once, with preload: each time the worktree is selected) and stays while the worktree is selected; it signs in to its host on a partition of its own
  * (PR_TAB_PARTITION), so a sign-in lasts. Links that open a new window go to the browser (main).
  */
-export function PullRequestPanel({ visible, url, label }: Props): React.JSX.Element {
+export function PullRequestPanel({ visible, url, label, preload = false }: Props): React.JSX.Element {
   const host = useRef<HTMLDivElement>(null)
   const view = useRef<WebviewElement | null>(null)
-  const [opened, setOpened] = useState(visible)
+  const [opened, setOpened] = useState(visible || preload)
   const [loading, setLoading] = useState(false)
   const [canBack, setCanBack] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
 
   useEffect(() => {
-    if (visible) setOpened(true)
-  }, [visible])
+    if (visible || preload) setOpened(true)
+  }, [visible, preload])
 
   useEffect(() => {
     const box = host.current
@@ -51,7 +53,9 @@ export function PullRequestPanel({ visible, url, label }: Props): React.JSX.Elem
     // Lets a new-window link reach main's handler, which sends it to the browser.
     el.setAttribute('allowpopups', '')
     el.setAttribute('src', url)
-    el.className = 'pr-webview'
+    // Hidden over the panel's own background until the page first paints: a guest starts white.
+    el.className = 'pr-webview pr-webview-pending'
+    const reveal = (): void => el.classList.remove('pr-webview-pending')
     const sync = (): void => {
       try {
         setCanBack(el.canGoBack())
@@ -79,6 +83,9 @@ export function PullRequestPanel({ visible, url, label }: Props): React.JSX.Elem
     el.addEventListener('did-stop-loading', onStop)
     el.addEventListener('did-navigate-in-page', sync)
     el.addEventListener('did-fail-load', onFail)
+    el.addEventListener('dom-ready', reveal)
+    // A page that never gets to dom-ready (it failed) shows what it has
+    el.addEventListener('did-stop-loading', reveal)
     box.appendChild(el)
     view.current = el
     return () => {
@@ -86,6 +93,8 @@ export function PullRequestPanel({ visible, url, label }: Props): React.JSX.Elem
       el.removeEventListener('did-stop-loading', onStop)
       el.removeEventListener('did-navigate-in-page', sync)
       el.removeEventListener('did-fail-load', onFail)
+      el.removeEventListener('dom-ready', reveal)
+      el.removeEventListener('did-stop-loading', reveal)
       el.remove()
       view.current = null
       setLoading(false)
