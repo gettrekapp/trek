@@ -16,6 +16,7 @@
     "build:server": "npm --prefix server run build && node scripts/bundle-server.mjs",
     "build:relay": "npm --prefix relay run build",
     "build:example-theme": "node plugins/example-theme/build.mjs",
+    "build:example-feature": "node plugins/example-feature/build.mjs",
     "build:plugin-sdk": "node packages/plugin-sdk/scripts/build-sdk.mjs",
     "typecheck:relay": "npm --prefix relay run typecheck",
     "start": "electron-vite preview",
