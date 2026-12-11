@@ -1,12 +1,12 @@
 // The project window's tickets through its trackers (plugin system phase 2): the chips, the link
 // dialog and quick buttons read these, never a tracker by name.
 import { useMemo, useSyncExternalStore } from 'react'
-import { BUILTIN_CLIENT_PLUGINS } from '../../../../plugins/builtin.client.ts'
 import type { TicketProvider } from '../../../shared/plugins/tickets.ts'
 import type { TicketView } from '../../../shared/tickets.ts'
 import { getBackend, subscribeBackend } from '../backend'
 import { useAppStore } from '../store'
 import { welcomeKey } from './PluginHost'
+import { subscribeWindowPlugins, windowClientPlugins } from './windowPlugins'
 import { activeTicketProviders, windowTicketView } from './ticketProviders'
 import { ticketInfoStore } from './ticketInfo'
 
@@ -20,11 +20,13 @@ export function useTicketProviders(): TicketProvider[] {
   const key = useSyncExternalStore(subscribeBackend, welcomeKey)
   const hasProject = useAppStore((s) => s.project !== null)
   const settings = useAppStore((s) => s.project?.plugins)
+  // The built-ins and the window's loaded feature plugins: a loaded one re-renders this.
+  const plugins = useSyncExternalStore(subscribeWindowPlugins, windowClientPlugins)
   return useMemo(
-    () => activeTicketProviders(BUILTIN_CLIENT_PLUGINS, backend.plugins.projectId && hasProject ? backend.plugins.welcome() : undefined, settings),
+    () => activeTicketProviders(plugins, backend.plugins.projectId && hasProject ? backend.plugins.welcome() : undefined, settings),
     // `key` stands for the welcome, which the backend holds.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [backend, key, hasProject, settings]
+    [backend, key, hasProject, settings, plugins]
   )
 }
 
@@ -43,6 +45,6 @@ export function currentTicketView(ticketId: string): TicketView {
   const backend = getBackend()
   const project = useAppStore.getState().project
   const welcome = backend.plugins.projectId && project ? backend.plugins.welcome() : undefined
-  const providers = activeTicketProviders(BUILTIN_CLIENT_PLUGINS, welcome, project?.plugins)
+  const providers = activeTicketProviders(windowClientPlugins(), welcome, project?.plugins)
   return windowTicketView(providers, (project ?? {}) as Readonly<Record<string, unknown>>, ticketId, ticketInfoStore, backend)
 }

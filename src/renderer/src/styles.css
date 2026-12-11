@@ -7792,3 +7792,13 @@ body.resizing-row {
 .folder-browser-note {
   padding: 8px;
 }
+
+/* An installed feature plugin's UI that failed (installable feature plugins 0b): in its place, a small muted badge */
+.plugin-error {
+  display: inline-block;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: var(--text-muted);
+  border: 1px dashed var(--border);
+}

@@ -4,6 +4,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { allowConfirm, featureAllowance, installedFeatures, isInstalledPlugin, markInstalled } from '../src/renderer/src/plugins/installedFeatures.ts'
 import { clientPluginStatus } from '../src/renderer/src/plugins/presence.ts'
+import { activePrProviders } from '../src/renderer/src/plugins/prProviders.ts'
+import { activeTicketProviders } from '../src/renderer/src/plugins/ticketProviders.ts'
 
 const A = 'a'.repeat(64)
 const B = 'b'.repeat(64)
@@ -66,4 +68,13 @@ test('allowConfirm: names the plugin, its version and the bundle hash, and says 
   assert.match(prompt.detail, /Build box/)
   assert.equal(prompt.confirmLabel, 'Allow')
   assert.equal(prompt.defaultCancel, true)
+})
+
+test("an installed feature's PR and ticket providers count where it is on", () => {
+  const plugin = { manifest: { id: 'prapps', version: '1.0.0', name: 'P', description: '', defaultEnabled: false }, prProvider: { id: 'prapps' }, ticketProvider: { id: 'prapps' } }
+  markInstalled(plugin)
+  const welcome = { plugins: [feature()], capabilities: [] }
+  assert.deepEqual(activePrProviders([plugin], welcome, undefined), [])
+  assert.deepEqual(activePrProviders([plugin], welcome, { prapps: { enabled: true } }).map((p) => p.id), ['prapps'])
+  assert.deepEqual(activeTicketProviders([plugin], welcome, { prapps: { enabled: true } }).map((p) => p.id), ['prapps'])
 })

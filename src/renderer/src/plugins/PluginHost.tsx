@@ -1,19 +1,20 @@
 // The project window's plugins (plugin system phase 1): each built-in plugin's Runtime and slot
 // components, mounted where the window's server has the plugin and it is on for the project, each
 // inside its host and an error boundary (a plugin that throws hides its own UI, not the window's).
-import { Component, useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react'
+import { Component, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react'
 import { PluginHostContext, type ClientPlugin, type ClientPluginHost, type MultiSlotName, type PluginRepo, type PluginSlotProps } from '../../../shared/plugins/client.ts'
-import { BUILTIN_CLIENT_PLUGINS } from '../../../../plugins/builtin.client.ts'
 import { getBackend, subscribeBackend, type WindowBackend } from '../backend'
 import { allBranchTickets, allWorktrees, GLOBAL_WORKTREE_ID, useAppStore } from '../store'
 import { revealTerminal, terminalLabel } from '../terminals'
 import { SettingNumber, SettingText } from '../components/SettingText'
 import { PluginTerminal } from '../components/PluginTerminal'
 import type { ProjectFile, WorktreeInstance } from '../../../shared/types'
-import { closeInactiveStreams, createClientHost, type HostDeps } from './host'
+import { closeHostStreams, closeInactiveStreams, createClientHost, PLUGIN_OFF_CLOSE, type HostDeps } from './host'
 import { unavailableStream } from './pluginStream.ts'
 import { cachedProjectSettings, cachedRepos } from './projectView'
-import { pluginActive, pluginRequired, pluginStatus, type PluginStatus } from './presence'
+import { clientPluginStatus, pluginActive, pluginRequired, type PluginStatus } from './presence'
+import { isInstalledPlugin } from './installedFeatures'
+import { subscribeWindowPlugins, windowClientPlugins } from './windowPlugins'
 import { sessionsSource, type SessionsSource } from './sessions.ts'
 import { consoleTab } from '../automationConsole'
 import { activeSlotEntries } from './slots.ts'
@@ -24,8 +25,10 @@ export interface PluginEntry {
   /** The server lists it as required (plugins A1b): its switch is locked on */
   required: boolean
   host: ClientPluginHost
-  /** The React key of the plugin's components: its id and its backend's generation */
+  /** The React key of the plugin's components: its id and its backend's generation (an installed one's version too) */
   key: string
+  /** An installed feature plugin's (installable feature plugins 0b), not a built-in's */
+  installed: boolean
 }
 
 /** One host per (backend, plugin id), so a component keeps its host across renders. */
@@ -124,7 +127,24 @@ const hostDeps = (): HostDeps => ({
   setProjectSetting: (key, value, label) => useAppStore.getState().setPluginSetting(key, value, label)
 })
 
+/**
+ * Installed feature plugins' hosts, apart from the built-ins' (an installed plugin may carry any id),
+ * by `${id}\n${version}`: a new version's manifest makes a new host.
+ */
+const featureHosts = new WeakMap<WindowBackend, Map<string, ClientPluginHost>>()
+
 function hostFor(backend: WindowBackend, plugin: ClientPlugin): ClientPluginHost {
+  if (isInstalledPlugin(plugin)) {
+    let byKey = featureHosts.get(backend)
+    if (!byKey) featureHosts.set(backend, (byKey = new Map()))
+    const key = `${plugin.manifest.id}\n${plugin.manifest.version}`
+    let host = byKey.get(key)
+    if (!host) {
+      host = createClientHost(plugin.manifest, backend, hostDeps())
+      byKey.set(key, host)
+    }
+    return host
+  }
   let byId = hosts.get(backend)
   if (!byId) hosts.set(backend, (byId = new Map()))
   let host = byId.get(plugin.manifest.id)
@@ -172,7 +192,7 @@ export function themeEntry(backend: WindowBackend, plugin: ClientPlugin): Plugin
     }
     byId.set(plugin.manifest.id, host)
   }
-  return { plugin, status: 'on', required: false, host, key: `theme:${plugin.manifest.id}:${generationOf(backend)}` }
+  return { plugin, status: 'on', required: false, host, key: `theme:${plugin.manifest.id}:${generationOf(backend)}`, installed: false }
 }
 
 /** The window's project's linked ticket ids, once each, sorted. */
@@ -186,8 +206,23 @@ export const welcomeKey = (): string => {
   return welcome ? JSON.stringify([welcome.plugins ?? null, welcome.capabilities ?? []]) : ''
 }
 
-/** Every built-in plugin with its status in this window and its host. */
-export function usePluginEntries(plugins: readonly ClientPlugin[] = BUILTIN_CLIENT_PLUGINS): PluginEntry[] {
+/** A plugin's entry in the window: its status, host and key (an installed one's keyed by its version too, so an update remounts it). */
+function entryOf(plugin: ClientPlugin, backend: WindowBackend, welcome: ReturnType<WindowBackend['plugins']['welcome']>, settings: ProjectFile['plugins']): PluginEntry {
+  const installed = isInstalledPlugin(plugin)
+  return {
+    plugin,
+    status: clientPluginStatus(plugin, welcome, settings),
+    required: installed ? false : pluginRequired(plugin.manifest, welcome),
+    host: hostFor(backend, plugin),
+    key: installed ? `feature:${plugin.manifest.id}:${plugin.manifest.version}:${generationOf(backend)}` : `${plugin.manifest.id}:${generationOf(backend)}`,
+    installed
+  }
+}
+
+/** Every plugin of the window (the built-ins, then its loaded feature plugins; or `plugins`) with its status in this window and its host. */
+export function usePluginEntries(given?: readonly ClientPlugin[]): PluginEntry[] {
+  const windowPlugins = useSyncExternalStore(subscribeWindowPlugins, windowClientPlugins)
+  const plugins = given ?? windowPlugins
   const backend = useSyncExternalStore(subscribeBackend, getBackend)
   const key = useSyncExternalStore(subscribeBackend, welcomeKey)
   const hasProject = useAppStore((s) => s.project !== null)
@@ -195,29 +230,17 @@ export function usePluginEntries(plugins: readonly ClientPlugin[] = BUILTIN_CLIE
   return useMemo(() => {
     // Before the project's settings are in, its on/off is not known: nothing mounts yet.
     const welcome = backend.plugins.projectId && hasProject ? backend.plugins.welcome() : undefined
-    return plugins.map((plugin) => ({
-      plugin,
-      status: pluginStatus(plugin.manifest, welcome, settings),
-      required: pluginRequired(plugin.manifest, welcome),
-      host: hostFor(backend, plugin),
-      key: `${plugin.manifest.id}:${generationOf(backend)}`
-    }))
+    return plugins.map((plugin) => entryOf(plugin, backend, welcome, settings))
     // `key` stands for the welcome, which the backend holds.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [backend, key, hasProject, settings, plugins])
 }
 
 /** The entries as the window has them now, outside React (the old-server teardown fallbacks, plugins E3). */
-export function pluginEntriesNow(backend: WindowBackend = getBackend(), plugins: readonly ClientPlugin[] = BUILTIN_CLIENT_PLUGINS): PluginEntry[] {
+export function pluginEntriesNow(backend: WindowBackend = getBackend(), plugins: readonly ClientPlugin[] = windowClientPlugins()): PluginEntry[] {
   const state = useAppStore.getState()
   const welcome = backend.plugins.projectId && state.project ? backend.plugins.welcome() : undefined
-  return plugins.map((plugin) => ({
-    plugin,
-    status: pluginStatus(plugin.manifest, welcome, state.project?.plugins),
-    required: pluginRequired(plugin.manifest, welcome),
-    host: hostFor(backend, plugin),
-    key: `${plugin.manifest.id}:${generationOf(backend)}`
-  }))
+  return plugins.map((plugin) => entryOf(plugin, backend, welcome, state.project?.plugins))
 }
 
 class PluginBoundary extends Component<{ id: string; fallback?: ReactNode; children: ReactNode }, { failed: boolean }> {
@@ -236,7 +259,18 @@ class PluginBoundary extends Component<{ id: string; fallback?: ReactNode; child
 /** A plugin component inside its host and error boundary. */
 export function PluginScope({ entry, fallback, children }: { entry: PluginEntry; fallback?: ReactNode; children: ReactNode }): React.JSX.Element {
   return (
-    <PluginBoundary id={entry.plugin.manifest.id} fallback={fallback}>
+    <PluginBoundary
+      id={entry.plugin.manifest.id}
+      fallback={
+        fallback ??
+        // Only an installed plugin's failed UI says so; a built-in's hides silently.
+        (entry.installed ? (
+          <span className="plugin-error" title="This plugin's UI failed. See the developer console.">
+            Plugin error
+          </span>
+        ) : null)
+      }
+    >
       <PluginHostContext.Provider value={entry.host}>{children}</PluginHostContext.Provider>
     </PluginBoundary>
   )
@@ -247,6 +281,14 @@ export function PluginRuntimes(): React.JSX.Element {
   const entries = usePluginEntries()
   // A plugin turned off ends the streams it opened, each with a 4101 close its listeners hear.
   useEffect(() => closeInactiveStreams(entries), [entries])
+  // A feature plugin removed (or replaced by another version, or no longer allowed) leaves the list
+  // instead of turning off: its host's streams end the same way.
+  const previous = useRef<readonly PluginEntry[]>([])
+  useEffect(() => {
+    const hostsNow = new Set(entries.map((e) => e.host))
+    for (const e of previous.current) if (e.installed && !hostsNow.has(e.host)) closeHostStreams(e.host, PLUGIN_OFF_CLOSE)
+    previous.current = entries
+  }, [entries])
   return (
     <>
       {entries

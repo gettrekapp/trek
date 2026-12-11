@@ -138,6 +138,7 @@ export function installV2Window(entryId: string, projectId: string): V2Window {
     requestWithRev,
     capabilities: () => registered()?.connection.welcome?.capabilities,
     welcomePlugins: () => registered()?.connection.welcome?.plugins,
+    welcomeServerName: () => registered()?.connection.welcome?.serverName,
     localEntry: isLocalEntryId(entryId),
     onEvent: windowEventSubscriber(() => registered()?.connection, () => left),
     ids: v2Ids,
