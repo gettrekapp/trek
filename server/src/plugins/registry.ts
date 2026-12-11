@@ -237,6 +237,12 @@ export interface PluginRegistry {
   onChanged(listener: (manifest: PluginManifest) => void): void
   /** Stops every plugin; resolves once their programs (host.run's, and host.spawn's but detached and outlive ones, each with its whole group) are gone or SIGKILLed, at most PLUGIN_STOP_MS later */
   dispose(): Promise<void>
+  /** Sets up an installed plugin (installable feature plugins 0a) with the built-ins' checks: null, or why it is refused (then nothing of it stays) */
+  addInstalled(plugin: ServerPlugin): string | null
+  /** Takes an installed plugin out: its methods, tools, settings and listeners, its programs stopped (SIGTERM), its dispose run. False for a built-in or an unknown id */
+  removeInstalled(id: string): boolean
+  /** Whether the id is an installed plugin's that is set up here */
+  isInstalled(id: string): boolean
 }
 
 interface Entry {
@@ -287,6 +293,8 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
   const platform = options.platform ?? process.platform
   const changedListeners: ((manifest: PluginManifest) => void)[] = []
   const coreTools = new Set(options.coreToolNames)
+  /** The ids of the installed plugins set up here: removable, and left out of presence (the store lists them) */
+  const installedIds = new Set<string>()
   const toolOwners = new Map<string, string>()
   /** A plugin project setting's key → the plugin that owns it */
   const settingOwners = new Map<string, string>()
@@ -538,98 +546,69 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
     }
   }
 
-  for (const plugin of options.plugins) {
+  /** Sets the plugin up and registers it: null, or why it is refused (then nothing of it is registered). */
+  const admit = (plugin: ServerPlugin, installed: boolean): string | null => {
     const { manifest } = plugin
-    const refuse = (why: string): void => warn(`[plugins] ${manifest.id || '(no id)'} not loaded: ${why}`)
-    if (!isUsablePluginId(manifest.id)) {
-      refuse('its id is not a usable plugin id')
-      continue
-    }
-    if (entries.has(manifest.id) || unavailable.some((m) => m.id === manifest.id)) {
-      refuse('another plugin has that id')
-      continue
-    }
-    if (RESERVED_IDS.has(manifest.id) || options.isCoreMethod(`${manifest.id}.`)) {
-      refuse('its id is a core namespace')
-      continue
-    }
+    if (!isUsablePluginId(manifest.id)) return 'its id is not a usable plugin id'
+    if (entries.has(manifest.id) || unavailable.some((m) => m.id === manifest.id)) return 'another plugin has that id'
+    if (RESERVED_IDS.has(manifest.id) || options.isCoreMethod(`${manifest.id}.`)) return 'its id is a core namespace'
     const declared = manifest.projectSettings ?? {}
     const keys = Object.keys(declared)
-    if (keys.some((key) => !key)) {
-      refuse('it declares a project setting with an empty key')
-      continue
-    }
+    if (keys.some((key) => !key)) return 'it declares a project setting with an empty key'
     const badKind = keys.find((key) => (declared as Record<string, unknown>)[key] !== 'string')
-    if (badKind !== undefined) {
-      refuse(`its project setting ${badKind} is of a kind other than 'string'`)
-      continue
-    }
+    if (badKind !== undefined) return `its project setting ${badKind} is of a kind other than 'string'`
     const taken = keys.find((key) => isCoreSettingsKey(key) || settingOwners.has(key) || key === '__proto__')
-    if (taken) {
-      refuse(`its project setting ${taken} is a core setting's or another plugin's`)
-      continue
-    }
+    if (taken) return `its project setting ${taken} is a core setting's or another plugin's`
     const fieldsProblem = (['repoSettings', 'branchSettings'] as const)
       .map((scope) => {
         const problem = pluginFieldsProblem(manifest[scope])
         return problem ? `its ${scope} ${problem}` : null
       })
       .find((problem) => problem !== null)
-    if (fieldsProblem) {
-      refuse(fieldsProblem)
-      continue
-    }
+    if (fieldsProblem) return fieldsProblem
     // Not for this server's platform (plugins E1): listed as unavailable, never set up.
     if (manifest.platforms && !manifest.platforms.includes(platform)) {
       unavailable.push(manifest)
-      continue
+      return null
+    }
+    // A plugin removed before (an installed one replaced): its new listeners are heard.
+    activityDropped.delete(manifest.id)
+    /** Undoes what a set-up-but-refused plugin started: its listeners and its programs (SIGTERM) */
+    const stopRefused = (): void => {
+      dropActivity(manifest.id)
+      aborts.get(manifest.id)?.abort()
+      aborts.delete(manifest.id)
     }
     let instance: PluginInstance
     try {
       instance = plugin.setup(hostFor(manifest))
     } catch (err) {
-      dropActivity(manifest.id)
-      refuse(`its setup failed: ${err instanceof Error ? err.message : String(err)}`)
-      continue
+      stopRefused()
+      return `its setup failed: ${err instanceof Error ? err.message : String(err)}`
     }
+    const rejectAfterSetup = (why: string): string => {
+      stopRefused()
+      try {
+        instance.dispose?.()
+      } catch (err) {
+        warn(`[plugin ${manifest.id}] dispose failed: ${err instanceof Error ? err.message : String(err)}`)
+      }
+      return why
+    }
+    if (!instance || typeof instance !== 'object' || !instance.handlers || typeof instance.handlers !== 'object') {
+      // Not a plugin instance, so there is no dispose to trust: only what the registry started is stopped.
+      stopRefused()
+      return 'its setup did not return a plugin instance (an object with handlers)'
+    }
+    if (installed && (instance.agentProviders?.length ?? 0) > 0) return rejectAfterSetup("an installed plugin cannot offer agents: the server's agents are fixed when it starts")
     const clash = (instance.mcpTools ?? []).map((t) => t.definition.name).find((name) => coreTools.has(name) || toolOwners.has(name))
-    if (clash) {
-      refuse(`its MCP tool ${clash} has the name of another tool`)
-      dropActivity(manifest.id)
-      instance.dispose?.()
-      continue
-    }
-    if (instance.ticketProvider && instance.ticketProvider.id !== manifest.id) {
-      refuse(`its ticket provider's id ${JSON.stringify(instance.ticketProvider.id)} is not the plugin's id`)
-      dropActivity(manifest.id)
-      instance.dispose?.()
-      continue
-    }
-    if (instance.prProvider && instance.prProvider.id !== manifest.id) {
-      refuse(`its pull request provider's id ${JSON.stringify(instance.prProvider.id)} is not the plugin's id`)
-      dropActivity(manifest.id)
-      instance.dispose?.()
-      continue
-    }
+    if (clash) return rejectAfterSetup(`its MCP tool ${clash} has the name of another tool`)
+    if (instance.ticketProvider && instance.ticketProvider.id !== manifest.id) return rejectAfterSetup(`its ticket provider's id ${JSON.stringify(instance.ticketProvider.id)} is not the plugin's id`)
+    if (instance.prProvider && instance.prProvider.id !== manifest.id) return rejectAfterSetup(`its pull request provider's id ${JSON.stringify(instance.prProvider.id)} is not the plugin's id`)
     const decisions = instance.decisionProvider
-    if (decisions && decisions.id !== manifest.id) {
-      refuse(`its decision provider's id ${JSON.stringify(decisions.id)} is not the plugin's id`)
-      dropActivity(manifest.id)
-      instance.dispose?.()
-      continue
-    }
-    if (decisions && (typeof decisions.available !== 'function' || typeof decisions.ask !== 'function')) {
-      refuse('its decision provider has no available or ask function')
-      dropActivity(manifest.id)
-      instance.dispose?.()
-      continue
-    }
-    if (instance.speaker && typeof instance.speaker.speak !== 'function') {
-      refuse('its speaker has no speak function')
-      dropActivity(manifest.id)
-      instance.dispose?.()
-      continue
-    }
+    if (decisions && decisions.id !== manifest.id) return rejectAfterSetup(`its decision provider's id ${JSON.stringify(decisions.id)} is not the plugin's id`)
+    if (decisions && (typeof decisions.available !== 'function' || typeof decisions.ask !== 'function')) return rejectAfterSetup('its decision provider has no available or ask function')
+    if (instance.speaker && typeof instance.speaker.speak !== 'function') return rejectAfterSetup('its speaker has no speak function')
     // Workflows W3b: a ticket writer writes its own tracker's tickets, so it comes with that tracker's provider
     const writer = instance.ticketWriter
     const writerProblem = !writer
@@ -647,19 +626,9 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
                 : null
     const commentProblem =
       instance.prProvider && instance.prProvider.comment !== undefined && typeof instance.prProvider.comment !== 'function' ? "its pull request provider's comment is not a function" : null
-    if (writerProblem || commentProblem) {
-      refuse((writerProblem ?? commentProblem)!)
-      dropActivity(manifest.id)
-      instance.dispose?.()
-      continue
-    }
+    if (writerProblem || commentProblem) return rejectAfterSetup((writerProblem ?? commentProblem)!)
     const agentRefusal = agentsRefusal(manifest, instance.agentProviders, agentOwners, mcpSuffixes)
-    if (agentRefusal) {
-      refuse(agentRefusal)
-      dropActivity(manifest.id)
-      instance.dispose?.()
-      continue
-    }
+    if (agentRefusal) return rejectAfterSetup(agentRefusal)
     for (const tool of instance.mcpTools ?? []) toolOwners.set(tool.definition.name, manifest.id)
     for (const key of keys) settingOwners.set(key, manifest.id)
     for (const agent of instance.agentProviders ?? []) {
@@ -667,6 +636,13 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
       if (agent.mcpFile) mcpSuffixes.set(agent.mcpFile.suffix, agent.id)
     }
     entries.set(manifest.id, { manifest, instance })
+    if (installed) installedIds.add(manifest.id)
+    return null
+  }
+
+  for (const plugin of options.plugins) {
+    const why = admit(plugin, false)
+    if (why !== null) warn(`[plugins] ${plugin.manifest.id || '(no id)'} not loaded: ${why}`)
   }
 
   const on = (projectId: string): Entry[] => [...entries.values()].filter((e) => enabled(projectId, e.manifest.id))
@@ -703,7 +679,9 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
 
   return {
     presence: () => [
-      ...[...entries.values()].map((e) => ({ id: e.manifest.id, version: e.manifest.version, defaultEnabled: e.manifest.defaultEnabled, ...(e.manifest.required ? { required: true as const } : {}) })),
+      ...[...entries.values()]
+        .filter((e) => !installedIds.has(e.manifest.id))
+        .map((e) => ({ id: e.manifest.id, version: e.manifest.version, defaultEnabled: e.manifest.defaultEnabled, ...(e.manifest.required ? { required: true as const } : {}) })),
       ...unavailable.map((m) => ({ id: m.id, version: m.version, defaultEnabled: m.defaultEnabled, available: false as const }))
     ],
     legacyCapabilities: () => [...entries.values()].flatMap((e) => legacyCapabilitiesOf(e.manifest)),
@@ -823,10 +801,36 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
     onChanged: (listener) => {
       changedListeners.push(listener)
     },
+    addInstalled: (plugin) => {
+      const why = admit(plugin, true)
+      if (why !== null) warn(`[plugins] installed plugin ${plugin.manifest.id || '(no id)'} not loaded: ${why}`)
+      return why
+    },
+    removeInstalled: (id) => {
+      const entry = entries.get(id)
+      if (!entry || !installedIds.has(id)) return false
+      entries.delete(id)
+      installedIds.delete(id)
+      for (const [name, owner] of [...toolOwners]) if (owner === id) toolOwners.delete(name)
+      for (const [key, owner] of [...settingOwners]) if (owner === id) settingOwners.delete(key)
+      dropActivity(id)
+      options.terminals?.()?.killPluginPtys((p) => p.pluginId === id)
+      // Its programs get SIGTERM now and SIGKILL after the grace (run.ts); the registry's dispose still waits for them.
+      aborts.get(id)?.abort()
+      aborts.delete(id)
+      try {
+        entry.instance.dispose?.()
+      } catch (err) {
+        warn(`[plugin ${id}] dispose failed: ${err instanceof Error ? err.message : String(err)}`)
+      }
+      return true
+    },
+    isInstalled: (id) => installedIds.has(id),
     dispose: () => {
       // Each plugin once: after it the registry is empty, and a second dispose does nothing.
       const disposing = [...entries.values()]
       entries.clear()
+      installedIds.clear()
       unavailable.length = 0
       changedListeners.length = 0
       for (const a of aborts.values()) a.abort()
