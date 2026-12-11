@@ -149,6 +149,25 @@ test('link refuses a folder that is not a plugin of that id, and a relative fold
   assert.equal(existsSync(join(s.dir, 'other')), false, 'nothing left behind')
 })
 
+test('link refuses a folder inside the store, and the installed plugin stays', (t) => {
+  const s = setup(t)
+  const store = s.make()
+  store.add(pkg({}, { server: 'module.exports = 1' }))
+  assert.throws(() => store.link('prapps', join(s.dir, 'prapps')), /inside the installed plugins folder/)
+  assert.throws(() => store.link('prapps', s.dir), /inside the installed plugins folder/)
+  assert.equal(store.list().length, 1)
+  assert.equal(readFileSync(join(s.dir, 'prapps', 'server.js'), 'utf8'), 'module.exports = 1')
+})
+
+test('link stores the resolved folder', (t) => {
+  const s = setup(t)
+  const store = s.make()
+  const folder = sourceFolder(s.root)
+  const linked = store.link('prapps', folder + '/')
+  assert.equal(linked.linked, folder)
+  assert.deepEqual(JSON.parse(readFileSync(join(s.dir, 'prapps', 'link.json'), 'utf8')), { folder })
+})
+
 test('removing a linked plugin leaves its folder', (t) => {
   const s = setup(t)
   const store = s.make()

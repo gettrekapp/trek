@@ -4,9 +4,10 @@
 // server watches it.
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, watch as watchDir, writeFileSync, type FSWatcher } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { MAX_PLUGIN_CLIENT_BYTES, MAX_PLUGIN_MANIFEST_BYTES, MAX_PLUGIN_SERVER_BYTES, PLUGIN_ID_RE, checkPluginPackage, type PluginManifest, type PluginPackage, type PluginPresence } from '../../../src/shared/plugins/manifest.ts'
 import { codedError } from '../errors.ts'
+import { isInside } from '../../../src/host/pathContainment.ts'
 
 export interface InstalledPlugin {
   manifest: PluginManifest
@@ -202,6 +203,13 @@ export function createInstalledPlugins(options: InstalledPluginsOptions): Instal
   /** One watch per linked folder (only once watch() was called): an edit there is a change. */
   const linkWatchers = new Map<string, { folder: string; watcher: FSWatcher }>()
   let linkTimer: NodeJS.Timeout | undefined
+  /** The reason each linked folder could not be watched, last warned: warned once per folder and reason, not every poll. */
+  const unwatchedLinks = new Map<string, string>()
+  const cannotWatchLink = (id: string, folder: string, reason: string): void => {
+    const key = `${folder}: ${reason}`
+    if (unwatchedLinks.get(id) !== key) warn(`[plugins] cannot watch the linked folder ${folder}: ${reason}`)
+    unwatchedLinks.set(id, key)
+  }
   /** Starts and stops the linked folders' watches to match what is known. Never throws: the slow rescan still sees an edit. */
   const syncLinkWatches = (): void => {
     if (!poll || disposed) return
@@ -211,6 +219,7 @@ export function createInstalledPlugins(options: InstalledPluginsOptions): Instal
         linkWatchers.delete(id)
       }
     }
+    for (const id of [...unwatchedLinks.keys()]) if (!known.get(id)?.linked) unwatchedLinks.delete(id)
     for (const plugin of known.values()) {
       const folder = plugin.linked
       if (!folder || linkWatchers.has(plugin.manifest.id)) continue
@@ -220,13 +229,14 @@ export function createInstalledPlugins(options: InstalledPluginsOptions): Instal
           linkTimer = setTimeout(() => adopt(scan()), 300)
         })
         w.on('error', (err) => {
-          warn(`[plugins] cannot watch the linked folder ${folder}: ${err.message}`)
+          cannotWatchLink(plugin.manifest.id, folder, err.message)
           w.close()
           if (linkWatchers.get(plugin.manifest.id)?.watcher === w) linkWatchers.delete(plugin.manifest.id)
         })
         linkWatchers.set(plugin.manifest.id, { folder, watcher: w })
+        unwatchedLinks.delete(plugin.manifest.id)
       } catch (err) {
-        warn(`[plugins] cannot watch the linked folder ${folder}: ${(err as Error).message}`)
+        cannotWatchLink(plugin.manifest.id, folder, (err as Error).message)
       }
     }
   }
@@ -413,6 +423,9 @@ export function createInstalledPlugins(options: InstalledPluginsOptions): Instal
       if (!PLUGIN_ID_RE.test(id)) throw codedError('BAD_REQUEST', 'id is not a plugin id')
       if (options.reserved(id)) throw codedError('BAD_REQUEST', `${id} is the id of a built-in plugin or a core namespace`)
       if (!isAbsolute(folder)) throw codedError('BAD_REQUEST', `${folder} is not an absolute folder`)
+      // A folder in the store would be moved aside and deleted by place(): refuse it.
+      if (isInside(resolve(dir), resolve(folder))) throw codedError('BAD_REQUEST', `${folder} is inside the installed plugins folder: link a folder of your own`)
+      folder = resolve(folder)
       // Read as a scan will read it, before anything is written: a folder that is not this plugin
       // leaves nothing behind, and an install of the same id stays as it was.
       const plugin = read(id, { dir: folder, linked: folder })
