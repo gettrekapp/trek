@@ -16,6 +16,8 @@ import { PluginScope, usePluginEntries, welcomeKey, type PluginEntry } from './P
 import { pluginActive, type PluginStatus } from './presence'
 import { allowConfirm, featureAllowance, installedFeatures, isInstalledPlugin, type InstalledFeature } from './installedFeatures'
 import { featureLoads } from './windowPlugins'
+import { ThemeInstallRow } from './ThemeInstallRow'
+import { canInstallThemes } from './themeInstall'
 import { useInstalledStatus } from './useInstalledStatus'
 import {
   installedDetail,
@@ -270,6 +272,7 @@ export function PluginsSettings({ chosen, onChoose }: Props): React.JSX.Element 
           </section>
         )}
         {!legacyServer && <p className="settings-desc plugins-scope">Switches are for this project. Keys and other setup are shared by every project on the server.</p>}
+        {canInstallThemes(welcome) && <ThemeInstallRow key={welcomeKey()} kind="plugin" themes={[]} />}
       </nav>
 
       {selectedEntry && selectedRow && (

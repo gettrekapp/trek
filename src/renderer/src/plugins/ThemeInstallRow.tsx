@@ -5,11 +5,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { getBackend } from '../backend'
 import type { InstalledTheme } from './theme'
-import { installFailure, installUrlProblem, installedNote, packageFileProblem, packageTextProblem, removeConfirm } from './themeInstall'
+import { installFailure, installUrlProblem, installedNote, packageFileProblem, packageServerCode, packageTextProblem, removeConfirm, serverCodeConfirm } from './themeInstall'
 
+const PLUGIN_ABOUT =
+  'Plugins are installed on the server, for every client of it. A plugin with server code runs on the server; its client code runs in this app once you allow it.'
 const ABOUT = 'Themes are installed on the server, for every client of it. A theme is code that runs in this window: install only what you trust.'
 
-export function ThemeInstallRow({ themes }: { themes: InstalledTheme[] }): React.JSX.Element {
+export function ThemeInstallRow({ themes, kind = 'theme' }: { themes: InstalledTheme[]; kind?: 'theme' | 'plugin' }): React.JSX.Element {
+  const plugin = kind === 'plugin'
   /** What is in flight: 'install', or `remove:<id>`; one thing at a time */
   const [busy, setBusy] = useState<string | null>(null)
   const [message, setMessage] = useState<{ text: string; problem?: true } | null>(null)
@@ -84,6 +87,10 @@ export function ThemeInstallRow({ themes }: { themes: InstalledTheme[] }): React
       setMessage({ text: unfit, problem: true })
       return
     }
+    if (plugin && packageServerCode(text)) {
+      const ok = await window.api.confirm(serverCodeConfirm(backend.plugins.welcome()?.serverName ?? ''))
+      if (!ok || !still(backend)) return
+    }
     await run(backend, 'install', 'plugins.install', { package: text }, installedNote)
   }
 
@@ -93,7 +100,13 @@ export function ThemeInstallRow({ themes }: { themes: InstalledTheme[] }): React
       setMessage({ text: problem, problem: true })
       return
     }
-    if (await run(getBackend(), 'install', 'plugins.install', { url: url.trim() }, installedNote)) {
+    const backend = getBackend()
+    if (plugin) {
+      // The server fetches the package, so what it carries is not known here.
+      const ok = await window.api.confirm(serverCodeConfirm(backend.plugins.welcome()?.serverName ?? '', true))
+      if (!ok || !still(backend)) return
+    }
+    if (await run(backend, 'install', 'plugins.install', { url: url.trim() }, installedNote)) {
       if (!alive.current) return
       setUrlOpen(false)
       setUrl('')
@@ -110,9 +123,9 @@ export function ThemeInstallRow({ themes }: { themes: InstalledTheme[] }): React
   return (
     <div className="settings-row theme-install">
       <span className="settings-label">
-        <span className="settings-name">Installed themes</span>
+        <span className="settings-name">{plugin ? 'Install a plugin' : 'Installed themes'}</span>
         <span className="settings-desc" data-theme-install={message ? (message.problem ? 'problem' : 'done') : 'about'}>
-          {message?.text ?? ABOUT}
+          {message?.text ?? (plugin ? PLUGIN_ABOUT : ABOUT)}
         </span>
         {themes.length > 0 && (
           <ul className="theme-list">
@@ -139,7 +152,7 @@ export function ThemeInstallRow({ themes }: { themes: InstalledTheme[] }): React
             <input
               className="settings-select"
               type="text"
-              aria-label="Theme package URL"
+              aria-label={plugin ? 'Plugin package URL' : 'Theme package URL'}
               placeholder="https://…/name.trekplugin"
               autoFocus
               value={url}
@@ -174,7 +187,7 @@ export function ThemeInstallRow({ themes }: { themes: InstalledTheme[] }): React
           ref={fileRef}
           type="file"
           accept=".trekplugin,application/json"
-          aria-label="Theme package file"
+          aria-label={plugin ? 'Plugin package file' : 'Theme package file'}
           hidden
           onChange={(e) => {
             const file = e.target.files?.[0]
