@@ -60,8 +60,11 @@ export const pluginInstallHandlers: Record<string, Handler> = {
     if (typeof url === 'string' && url.length > MAX_URL_CHARS) throw codedError('BAD_REQUEST', 'url is longer than 2,048 characters')
     if (text !== undefined && typeof text !== 'string') throw codedError('BAD_REQUEST', "package must be a string (the .trekplugin file's text)")
     const pkg = typeof url === 'string' ? await fetchPluginPackage(url, service.fetch) : parsePluginPackageText(text as string)
-    const presence = presenceOf(service.store.add(pkg))
-    logChange(ctx, `installed ${presence.id} ${presence.version} (sha256 ${presence.sha256}) from ${typeof url === 'string' ? shownUrl(url) : 'a package'}`)
+    const plugin = service.store.add(pkg)
+    const presence = presenceOf(plugin)
+    // A theme has one bundle; a feature plugin may have either half or both, each named (none when absent).
+    const hashes = plugin.manifest.type === 'feature' ? `client ${plugin.sha256 ?? 'none'} server ${plugin.serverSha256 ?? 'none'}` : `sha256 ${plugin.sha256}`
+    logChange(ctx, `installed ${presence.id} ${presence.version} (${hashes}) from ${typeof url === 'string' ? shownUrl(url) : 'a package'}`)
     return presence
   },
   'plugins.remove': (p, ctx) => {

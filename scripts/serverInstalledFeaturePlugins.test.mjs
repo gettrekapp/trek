@@ -137,6 +137,29 @@ function sourceFolder(root, manifest = MANIFEST, server = 'module.exports = 1') 
   return folder
 }
 
+test('a linked manifest.json that gains a secret, same version, is a change the listeners hear', (t) => {
+  const s = setup(t)
+  const store = s.make()
+  const folder = sourceFolder(s.root)
+  store.link('prapps', folder)
+  const heard = []
+  store.onChange((ids) => heard.push(ids))
+  writeFileSync(join(folder, 'manifest.json'), JSON.stringify({ ...MANIFEST, secrets: ['prapps'] }))
+  assert.equal(store.rescan(), true)
+  assert.deepEqual(heard, [['prapps']])
+  assert.deepEqual(store.list()[0].manifest.secrets, ['prapps'])
+})
+
+test('add of the same version with other projectSettings is a change the listeners hear', (t) => {
+  const s = setup(t)
+  const store = s.make()
+  store.add(pkg({ projectSettings: { prappsUrl: 'string' } }))
+  const heard = []
+  store.onChange((ids) => heard.push(ids))
+  store.add(pkg({ projectSettings: { prappsHost: 'string' } }))
+  assert.deepEqual(heard, [['prapps']])
+})
+
 test('link records the folder; the plugin is read from there and marked linked', (t) => {
   const s = setup(t)
   const store = s.make()

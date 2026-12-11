@@ -157,3 +157,26 @@ test('an installed plugin cannot declare the built-in-only fields', (t) => {
   }
   assert.deepEqual(registry.presence(), [], 'not listed unavailable either')
 })
+
+test("an installed plugin's secrets are kept apart from a built-in's of the same name", (t) => {
+  const builtInHosts = []
+  const builtIn = { manifest: { id: 'voice', version: '1.0.0', name: 'Voice', description: '', defaultEnabled: true, secrets: ['elevenlabs'] }, setup: (host) => (builtInHosts.push(host), { handlers: {} }) }
+  const { registry } = setup(t, [builtIn])
+  const [voice] = builtInHosts
+  voice.secret('elevenlabs').set('built-in-key')
+  let installed
+  assert.equal(registry.addInstalled({ manifest: manifest('elevenlabs', { secrets: ['elevenlabs'] }), setup: (host) => ((installed = host), { handlers: {} }) }), null)
+  assert.equal(installed.secret('elevenlabs').get(), null, "the installed plugin's slot is its own, empty")
+  installed.secret('elevenlabs').set('installed-key')
+  assert.equal(installed.secret('elevenlabs').get(), 'installed-key')
+  assert.equal(voice.secret('elevenlabs').get(), 'built-in-key', "the built-in's key is unchanged")
+})
+
+test("an installed plugin's secrets are the stored manifest's, not what its bundle claims", (t) => {
+  const { registry } = setup(t)
+  let host
+  const bundleManifest = manifest('prapps', { secrets: ['linear'] })
+  // The runtime hands the registry the store's manifest; the bundle's own claims are never read.
+  assert.equal(registry.addInstalled({ manifest: manifest('prapps'), setup: (h) => ((host = h), { handlers: {}, manifest: bundleManifest }) }), null)
+  assert.throws(() => host.secret('linear'), /plugin prapps has no secret named linear in its manifest/)
+})

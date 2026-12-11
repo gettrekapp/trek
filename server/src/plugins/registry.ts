@@ -344,7 +344,8 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
     return pluginEnabled(settings.plugins, entry.manifest)
   }
 
-  const hostFor = (manifest: PluginManifest): ServerPluginHost => {
+  /** `installed`: an installed plugin's secrets live in their own key space (plugin:<name>), apart from every built-in's */
+  const hostFor = (manifest: PluginManifest, installed: boolean): ServerPluginHost => {
     const dir = join(options.dataDir, 'plugins', manifest.id)
     const allowedSecrets = new Set(manifest.secrets ?? [])
     const abort = new AbortController()
@@ -389,7 +390,8 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
       id: manifest.id,
       secret: (name) => {
         if (!allowedSecrets.has(name)) throw new Error(`plugin ${manifest.id} has no secret named ${name} in its manifest`)
-        return keySlot(secrets, name)
+        // A built-in's secret names are not always its id (voice's is elevenlabs): an installed plugin of that id never reaches it.
+        return keySlot(secrets, installed ? `plugin:${name}` : name)
       },
       dataFile: (name) => {
         mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -603,7 +605,7 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
     }
     let instance: PluginInstance
     try {
-      instance = plugin.setup(hostFor(manifest))
+      instance = plugin.setup(hostFor(manifest, installed))
     } catch (err) {
       stopRefused()
       return `its setup failed: ${err instanceof Error ? err.message : String(err)}`

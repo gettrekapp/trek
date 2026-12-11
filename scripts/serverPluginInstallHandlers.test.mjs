@@ -188,6 +188,21 @@ test('an install and a removal are logged with the token that asked; a refusal i
   assert.equal(printed[1], '[plugins] token "laptop" removed solarized')
 })
 
+test('a feature install logs its client and server hashes, none for a half it lacks', async (t) => {
+  const { logged, ctx } = installCtx(t)
+  const feature = { id: 'prapps', version: '1.0.0', name: 'PR Apps', description: 'Test envs.', type: 'feature', contract: 1 }
+  const sha = (text) => createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex')
+  const serverOnly = await dispatchV2('plugins.install', { package: JSON.stringify({ manifest: feature, server: 'module.exports = 1' }) }, ctx)
+  assert.equal(serverOnly.ok, true, JSON.stringify(serverOnly))
+  assert.equal(logged[0], `[plugins] token "laptop" installed prapps 1.0.0 (client none server ${sha('module.exports = 1')}) from a package`)
+  const both = await dispatchV2('plugins.install', { package: JSON.stringify({ manifest: { ...feature, version: '1.0.1' }, server: 'module.exports = 2', client: 'export default {}' }) }, ctx)
+  assert.equal(both.ok, true, JSON.stringify(both))
+  assert.equal(logged[1], `[plugins] token "laptop" installed prapps 1.0.1 (client ${sha('export default {}')} server ${sha('module.exports = 2')}) from a package`)
+  const clientOnly = await dispatchV2('plugins.install', { package: JSON.stringify({ manifest: { ...feature, version: '1.0.2' }, client: 'export default 1' }) }, ctx)
+  assert.equal(clientOnly.ok, true, JSON.stringify(clientOnly))
+  assert.equal(logged[2], `[plugins] token "laptop" installed prapps 1.0.2 (client ${sha('export default 1')} server none) from a package`)
+})
+
 test('text that is not ASCII keeps its bytes: the hash a client computes of the bundle it is sent is the one announced', async (t) => {
   // A leading U+FEFF, two- three- and four-byte characters, a line and paragraph separator.
   const client = '\uFEFFexport default { name: "Zażółć 日本語 🎨", sep: "\u2028\u2029" } // é\n'

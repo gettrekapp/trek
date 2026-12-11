@@ -200,8 +200,9 @@ export function createInstalledPlugins(options: InstalledPluginsOptions): Instal
     return found
   }
 
-  const same = (a: InstalledPlugin | undefined, b: InstalledPlugin | undefined): boolean =>
-    a === b || (!!a && !!b && JSON.stringify(presenceOf(a)) === JSON.stringify(presenceOf(b)))
+  /** The whole stored manifest counts (its secrets, projectSettings, requiresServer too), not only what presence shows: the runtime reloads on any of it */
+  const fingerprint = (p: InstalledPlugin): string => JSON.stringify([p.manifest, p.sha256 ?? null, p.serverSha256 ?? null, p.linked ?? null])
+  const same = (a: InstalledPlugin | undefined, b: InstalledPlugin | undefined): boolean => a === b || (!!a && !!b && fingerprint(a) === fingerprint(b))
 
   /** One watch per linked folder (only once watch() was called): an edit there is a change. */
   const linkWatchers = new Map<string, { folder: string; watcher: FSWatcher }>()
