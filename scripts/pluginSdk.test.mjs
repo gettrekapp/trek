@@ -1,7 +1,7 @@
 // scripts/pluginSdk.test.mjs — @gettrek/plugin-sdk (installable feature plugins 0c): its version
 // follows the contract, its declarations are self-contained and type-check in a fresh project, and
 // its runtime shims export exactly the contract's runtime names.
-import test from 'node:test'
+import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, mkdirSync, cpSync } from 'node:fs'
@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { PLUGIN_CONTRACT_VERSION } from '../src/shared/plugins/manifest.ts'
 import * as clientContract from '../src/shared/plugins/client.ts'
 import * as serverContract from '../src/shared/plugins/server.ts'
-import { buildSdk, shimError } from '../packages/plugin-sdk/scripts/build-sdk.mjs'
+import { buildSdk, fingerprint, fingerprintProblem, readFingerprint, shimError } from '../packages/plugin-sdk/scripts/build-sdk.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const sdkPackage = JSON.parse(readFileSync(join(root, 'packages/plugin-sdk/package.json'), 'utf8'))
@@ -29,10 +29,61 @@ test("the SDK's major version is the plugin contract's", () => {
   assert.equal(Number(sdkPackage.version.split('.')[0]), PLUGIN_CONTRACT_VERSION, 'change packages/plugin-sdk/package.json when the contract changes')
 })
 
-test('the generated SDK: self-contained declarations, runtime shims with the contract names', { timeout: 300_000 }, async () => {
-  const out = mkdtempSync(join(tmpdir(), 'trek-sdk-'))
-  try {
+/** The SDK generated once into a temp folder, shared by the tests below. */
+let generated
+let generatedDir
+after(() => generatedDir && rmSync(generatedDir, { recursive: true, force: true }))
+const generatedSdk = () => {
+  generated ??= (async () => {
+    const out = (generatedDir = mkdtempSync(join(tmpdir(), 'trek-sdk-')))
     await buildSdk({ outDir: out })
+    return out
+  })()
+  return generated
+}
+
+const FIX = 'npm run build:plugin-sdk -- --fingerprint'
+
+test("the fingerprint's verdict: unchanged passes, a changed API needs a version bump, then a new contract.sha256", () => {
+  const committed = { version: '1.0.0', sha256: 'a'.repeat(64) }
+  assert.equal(fingerprintProblem({ committed, computed: 'a'.repeat(64), version: '1.0.0' }), undefined)
+  assert.equal(fingerprintProblem({ committed, computed: 'a'.repeat(64), version: '1.0.1' }), undefined, 'a bump without an API change is fine')
+  assert.equal(
+    fingerprintProblem({ committed, computed: 'b'.repeat(64), version: '1.0.0' }),
+    `the SDK's generated API changed: bump packages/plugin-sdk/package.json's version (1.0.0) and update packages/plugin-sdk/contract.sha256 (${FIX})`
+  )
+  assert.equal(
+    fingerprintProblem({ committed, computed: 'b'.repeat(64), version: '1.1.0' }),
+    `the SDK's generated API changed and its version is bumped (1.0.0 → 1.1.0): update packages/plugin-sdk/contract.sha256 (${FIX})`
+  )
+  assert.equal(fingerprintProblem({ committed: undefined, computed: 'b'.repeat(64), version: '1.0.0' }), `packages/plugin-sdk/contract.sha256 is missing or unreadable: write it (${FIX})`)
+})
+
+test("contract.sha256 is the generated API's fingerprint at the package's version", { timeout: 300_000 }, async () => {
+  const out = await generatedSdk()
+  const computed = fingerprint(out)
+  assert.match(computed, /^[0-9a-f]{64}$/)
+  const problem = fingerprintProblem({ committed: readFingerprint(join(root, 'packages/plugin-sdk/contract.sha256')), computed, version: sdkPackage.version })
+  assert.equal(problem, undefined, problem)
+  // Line endings and the folder it was generated in don't change it.
+  const crlf = join(out, 'contract.json')
+  const original = readFileSync(crlf, 'utf8')
+  writeFileSync(crlf, original.replace(/\n/g, '\r\n'))
+  try {
+    assert.equal(fingerprint(out), computed)
+  } finally {
+    writeFileSync(crlf, original)
+  }
+  // The generated files name no absolute path of the machine that made them.
+  for (const file of files(out)) {
+    const text = readFileSync(file, 'utf8')
+    for (const absolute of [root, tmpdir(), out]) assert.ok(!text.includes(absolute), `${relative(out, file)} contains ${absolute}`)
+  }
+})
+
+test('the generated SDK: self-contained declarations, runtime shims with the contract names', { timeout: 300_000 }, async () => {
+  const out = await generatedSdk()
+  {
     const types = join(out, 'types')
     for (const file of files(types)) {
       if (!file.endsWith('.d.ts')) continue
@@ -117,8 +168,6 @@ test('the generated SDK: self-contained declarations, runtime shims with the con
     } finally {
       rmSync(consumer, { recursive: true, force: true })
     }
-  } finally {
-    rmSync(out, { recursive: true, force: true })
   }
 })
 

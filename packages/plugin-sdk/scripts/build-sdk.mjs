@@ -3,10 +3,14 @@
 // shims that read the window's and the server's globals, contract.json (their names) and check.js
 // (trek-server's own package checker, bundled, so build.mjs refuses what the server would refuse).
 // Run inside Trek's repository: npm run build:plugin-sdk → packages/plugin-sdk/dist
+// With --fingerprint it also writes packages/plugin-sdk/contract.sha256: the generated API's sha256
+// (contract.json, check.js and every .d.ts) and the package version it was taken at. A test fails
+// when the API changes without a version bump, so each published version's API is its own.
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { build } from 'esbuild'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const sdk = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -84,4 +88,62 @@ export async function buildSdk({ outDir = join(sdk, 'dist') } = {}) {
   return contract
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await buildSdk()
+/**
+ * The sha256 of a generated dist/'s API: contract.json, check.js and every .d.ts, by their paths
+ * (relative, with /, sorted) and their text with \r\n as \n, so it is the same on any machine.
+ */
+export function fingerprint(outDir) {
+  const api = [...files(outDir)]
+    .map((file) => relative(outDir, file).split(sep).join('/'))
+    .filter((path) => path === 'contract.json' || path === 'check.js' || (path.startsWith('types/') && path.endsWith('.d.ts')))
+    .sort()
+  const hash = createHash('sha256')
+  for (const path of api) hash.update(`${path}\0${readFileSync(join(outDir, path), 'utf8').replace(/\r\n/g, '\n')}\0`)
+  return hash.digest('hex')
+}
+
+export const fingerprintFile = join(sdk, 'contract.sha256')
+const FIX = 'npm run build:plugin-sdk -- --fingerprint'
+
+/** contract.sha256's { version, sha256 }, or undefined when it is missing or unreadable. */
+export function readFingerprint(file = fingerprintFile) {
+  if (!existsSync(file)) return undefined
+  const text = readFileSync(file, 'utf8')
+  const version = /^version (\S+)$/m.exec(text)?.[1]
+  const sha256 = /^sha256 ([0-9a-f]{64})$/m.exec(text)?.[1]
+  return version && sha256 ? { version, sha256 } : undefined
+}
+
+/** Why the committed fingerprint doesn't fit the generated API at `version`, or undefined when it does. */
+export function fingerprintProblem({ committed, computed, version }) {
+  if (!committed) return `packages/plugin-sdk/contract.sha256 is missing or unreadable: write it (${FIX})`
+  if (committed.sha256 === computed) return undefined
+  if (committed.version === version) {
+    return `the SDK's generated API changed: bump packages/plugin-sdk/package.json's version (${version}) and update packages/plugin-sdk/contract.sha256 (${FIX})`
+  }
+  return `the SDK's generated API changed and its version is bumped (${committed.version} → ${version}): update packages/plugin-sdk/contract.sha256 (${FIX})`
+}
+
+/** Writes contract.sha256 for the dist/ in `outDir`, at the package's current version. */
+export function writeFingerprint(outDir, file = fingerprintFile) {
+  const { version } = JSON.parse(readFileSync(join(sdk, 'package.json'), 'utf8'))
+  writeFileSync(
+    file,
+    [
+      "# @gettrek/plugin-sdk's generated API (contract.json, check.js, types/**/*.d.ts) and the version it",
+      `# was taken at: bump the version when this changes, then rewrite it with ${FIX}`,
+      `version ${version}`,
+      `sha256 ${fingerprint(outDir)}`,
+      ''
+    ].join('\n')
+  )
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const outDir = join(sdk, 'dist')
+  await buildSdk({ outDir })
+  if (process.argv.includes('--fingerprint')) {
+    writeFingerprint(outDir)
+    console.log(`Wrote ${fingerprintFile}`)
+  }
+}
