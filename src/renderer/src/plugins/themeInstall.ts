@@ -36,8 +36,8 @@ export const MAX_PACKAGE_ESCAPED_BYTES = 16 * 1024 * 1024 - 4 * 1024 * 1024
 const TOO_LARGE = `That file is larger than this app can send a plugin package (${Math.floor(MAX_PACKAGE_ESCAPED_BYTES / (1024 * 1024))} MB). Install it with the trek-server command line instead.`
 
 /**
- * Why a picked file is not read, or null: by its size in bytes, before its text is known. The
- * text of a UTF-8 file is never smaller as a JSON string, so a file over the frame's cap
+ * Why a picked file is not read, or null: by its size in bytes, before its text is known. A
+ * UTF-8 file's size is never more than its JSON-escaped size, so a file over the frame's cap
  * (MAX_PACKAGE_ESCAPED_BYTES, below the server's own limit times three) cannot be sent;
  * packageTextProblem applies the limits itself once the file is read.
  */
@@ -71,13 +71,14 @@ export function jsonEscapedBytes(text: string, stopAbove = Infinity): number {
 }
 
 /**
- * Why a picked file's text is not sent, or null: longer than the server takes from a client, or
- * text that as a JSON string would overflow the socket's frame (a file of NUL bytes, say), which
- * would drop the window's link instead of being refused.
+ * Why a picked file's text is not sent, or null: too large to send, either as characters or once
+ * escaped as a JSON string (a file of NUL bytes, say, which would overflow the socket's frame and
+ * drop the window's link instead of being refused). Real packages up to the server's limit
+ * (MAX_PACKAGE_CHARS) exist, so an escaped overflow is a size problem, never "not a package".
  */
 export function packageTextProblem(text: string): string | null {
-  if (text.length > MAX_PACKAGE_CHARS || text.length > MAX_PACKAGE_ESCAPED_BYTES) return TOO_LARGE
-  if (jsonEscapedBytes(text, MAX_PACKAGE_ESCAPED_BYTES) > MAX_PACKAGE_ESCAPED_BYTES) return text.length > MAX_PACKAGE_ESCAPED_BYTES ? TOO_LARGE : 'That file is not a plugin package.'
+  if (text.length > MAX_PACKAGE_ESCAPED_BYTES) return TOO_LARGE
+  if (jsonEscapedBytes(text, MAX_PACKAGE_ESCAPED_BYTES) > MAX_PACKAGE_ESCAPED_BYTES) return TOO_LARGE
   return null
 }
 

@@ -65,11 +65,11 @@ test("packageTextProblem: text over the server's character limit, or that would 
   // 2.7 MB of NUL bytes: under the character limit, over 16 MB as a JSON string.
   const nuls = '\0'.repeat(Math.ceil(2.7 * 1024 * 1024))
   assert.ok(Buffer.byteLength(JSON.stringify(nuls)) > 16 * 1024 * 1024)
-  assert.equal(packageTextProblem(nuls), 'That file is not a plugin package.')
+  assert.equal(packageTextProblem(nuls), tooLarge)
   assert.equal(packageTextProblem('\0'.repeat(Math.floor(MAX_PACKAGE_ESCAPED_BYTES / 6))), null)
-  assert.equal(packageTextProblem('\0'.repeat(Math.floor(MAX_PACKAGE_ESCAPED_BYTES / 6) + 1)), 'That file is not a plugin package.')
+  assert.equal(packageTextProblem('\0'.repeat(Math.floor(MAX_PACKAGE_ESCAPED_BYTES / 6) + 1)), tooLarge)
   // Characters of three bytes each, under the character limit.
-  assert.equal(packageTextProblem('ℵ'.repeat(MAX_PACKAGE_ESCAPED_BYTES / 3 + 1)), 'That file is not a plugin package.')
+  assert.equal(packageTextProblem('ℵ'.repeat(MAX_PACKAGE_ESCAPED_BYTES / 3 + 1)), tooLarge)
 })
 
 test('installUrlProblem: an https URL with no credentials, at most 2,048 characters', () => {

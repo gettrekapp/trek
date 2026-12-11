@@ -1,6 +1,7 @@
-// Settings → Appearance → Installed themes (theme plugins phase 3): where the window's server
-// installs for a client (`pluginInstall`), install a theme from a .trekplugin file or an https
-// URL, and remove one. A theme is installed on the server, for every client of it; the list here
+// Install row, shown in Settings → Appearance (themes) and Settings → Plugins: where the window's
+// server installs for a client (`pluginInstall`), install a package from a .trekplugin file or an
+// https URL, and remove one. A package with server code (or any URL, whose package is not known
+// here) is asked about first, from either row. A theme is installed on the server, for every client of it; the list here
 // is the server's (plugins.list), never edited locally. Installing does not choose the theme.
 import { useEffect, useRef, useState } from 'react'
 import { getBackend } from '../backend'
@@ -87,7 +88,7 @@ export function ThemeInstallRow({ themes, kind = 'theme' }: { themes: InstalledT
       setMessage({ text: unfit, problem: true })
       return
     }
-    if (plugin && packageServerCode(text)) {
+    if (packageServerCode(text)) {
       const ok = await window.api.confirm(serverCodeConfirm(backend.plugins.welcome()?.serverName ?? ''))
       if (!ok || !still(backend)) return
     }
@@ -101,11 +102,9 @@ export function ThemeInstallRow({ themes, kind = 'theme' }: { themes: InstalledT
       return
     }
     const backend = getBackend()
-    if (plugin) {
-      // The server fetches the package, so what it carries is not known here.
-      const ok = await window.api.confirm(serverCodeConfirm(backend.plugins.welcome()?.serverName ?? '', true))
-      if (!ok || !still(backend)) return
-    }
+    // The server fetches the package, so what it carries is not known here, and it cannot be told to accept themes only.
+    const ok = await window.api.confirm(serverCodeConfirm(backend.plugins.welcome()?.serverName ?? '', true))
+    if (!ok || !still(backend)) return
     if (await run(backend, 'install', 'plugins.install', { url: url.trim() }, installedNote)) {
       if (!alive.current) return
       setUrlOpen(false)
