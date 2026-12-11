@@ -123,7 +123,9 @@ version, and the server closes a client with a version it does not support (`400
 `plugins` lists the server's plugins (see [Plugins](#plugins)); a server older than plugins sends none.
 `labels` (`{detected, custom}`, capability `serverLabels`) is the server's labels (see [Server labels](#server-labels)); a server older than server labels sends none.
 An installed plugin's entry (see [Installed plugins](#installed-plugins)) also carries `type`,
-`name`, `description`, `contract` and `sha256`; installed plugins come after the built-in ones.
+`name`, `description`, `contract` and `sha256` (a theme's bundle, or a feature plugin's client bundle);
+a feature plugin's entry also has `serverSha256` and, with a client bundle, `clientSha256`.
+Installed plugins come after the built-in ones.
 
 `serverId` is a UUID generated on the server's first start and never changes.
 Clients key everything they cache by it. `platform` is the server's OS (Node's
@@ -1269,13 +1271,15 @@ links nowhere. A server older than plugins handled Linear (its `linear` capabili
 ### Installed plugins
 
 A server also keeps plugins that are not built into Trek (theme plugins), in
-`plugins-installed/<id>/` in its data dir: a `manifest.json` and a `client.js`. Theme plugins
-(`"type": "theme"`) and feature plugins (`"type": "feature"`, below) can be installed. The server
-stores them and hands them to clients; it never runs `client.js`.
+`plugins-installed/<id>/` in its data dir: a `manifest.json` with a `client.js`, a `server.js` or
+both (a theme: `client.js`); a linked plugin (`trek-server plugin link`, below) has a `link.json`
+naming its folder instead. Theme plugins (`"type": "theme"`) and feature plugins
+(`"type": "feature"`, below) can be installed. The server stores them and hands them to clients;
+it never runs `client.js`.
 
-A **feature** plugin (`"type": "feature"`) has a `server.js` (one bundled CommonJS file of at most 5 MB, which may `require` Node's built-in modules only), a `client.js`, or both. The server runs its `server.js` in its own process with the plugin contract the built-in plugins get. Installing one is consent to that, so a client should say so before it sends `plugins.install`. It may declare `secrets` (each its id or `<id>-…`), `projectSettings` (of the kind `"string"`) and `requiresServer` (the oldest trek-server it runs on). It is off in every project until the project's `plugins` setting turns it on. Its welcome entry has `type: "feature"`, `serverSha256` and, with a client bundle, `clientSha256` (also in `sha256`). An installed plugin cannot offer agents.
+A **feature** plugin (`"type": "feature"`) has a `server.js` (one bundled CommonJS file of at most 5 MB, which may `require` Node's built-in modules only), a `client.js`, or both. The server runs its `server.js` inside the server's own process (not sandboxed, not a child process) with the plugin contract the built-in plugins get. A `server.js` that fails to load is listed by `plugins.status` with its `reason`; `plugins.retry` loads it again. Installing one is consent to that, so a client should say so before it sends `plugins.install`. It may declare `secrets` (each its id or `<id>-…`), `projectSettings` (of the kind `"string"`) and `requiresServer` (the oldest trek-server it runs on). It is off in every project until the project's `plugins` setting turns it on. Its welcome entry has `type: "feature"`, `serverSha256` and, with a client bundle, `clientSha256` (also in `sha256`). An installed plugin cannot offer agents.
 
-A package (a `.trekplugin` file) is the two files as one JSON document:
+A package (a `.trekplugin` file) is its files as one JSON document: the manifest, and `client` and/or `server` (a theme: `client`). A theme's:
 
 ```json
 { "manifest": { "id": "solarized", "version": "1.0.0", "name": "Solarized",
@@ -1291,15 +1295,15 @@ A package (a `.trekplugin` file) is the two files as one JSON document:
 | `version` | Semver (`1.2.3`, `1.2.3-beta.1`), at most 64 characters |
 | `name` | 1 to 64 visible characters (UTF-16 code units) once trimmed, with no control or invisible (format) characters |
 | `description` | The same, 1 to 300 |
-| `type` | `"theme"` |
+| `type` | `"theme"` or `"feature"` |
 | `contract` | `1`: the plugin contract's version the bundle was built for |
 
-A manifest that declares `secrets`, `projectSettings`, `legacyCapability` or `legacyBuiltIn` is
-refused: only a built-in plugin may. Any other field is dropped: the `manifest.json` the server
-stores has the six fields (`name` and `description` trimmed) and `"defaultEnabled": false`, and
+A theme's manifest that declares `secrets`, `projectSettings`, `requiresServer`, `legacyCapability` or `legacyBuiltIn` is
+refused. A feature's may declare `secrets` (each its id or `<id>-…`), `projectSettings` (names to `"string"`) and `requiresServer` (semver; refused when this server is older, unless it cannot tell its own version, `0.0.0`, as a build from source may not); it is refused for `legacyCapability`, `legacyBuiltIn` and the other built-in-only fields. Any other field is dropped: the `manifest.json` the server
+stores has the six fields (`name` and `description` trimmed) and `"defaultEnabled": false`, plus a feature's declared `secrets`, `projectSettings` and `requiresServer`, and
 nothing else, whatever installed it. The manifest is at most 16 KB (as
-compact JSON, in UTF-8), `client` is not empty and at most 1 MB of UTF-8 text, and a package's text
-is at most 6 MB (6,308,864: characters when a client sends it, bytes when it is read from a URL).
+compact JSON, in UTF-8), `client` (when present) is not empty and at most 1 MB of UTF-8 text, `server` is at most 5 MB, and a package's text
+is at most 36 MB (`MAX_PACKAGE_BYTES` in `server/src/plugins/source.ts`: 37,766,144; characters when a client sends it, bytes when it is read from a URL).
 
 Its entry in the welcome's `plugins`:
 
@@ -1309,11 +1313,12 @@ Its entry in the welcome's `plugins`:
 ```
 
 `sha256` is of the bundle's UTF-8 bytes, in lowercase hex. `defaultEnabled` is always false: a
-theme is on nowhere until a client picks it.
+theme is on nowhere until a client picks it, and a feature plugin is off in every project until the
+project's `plugins` setting turns it on.
 
 | Method | Params | Result |
 |---|---|---|
-| `plugins.bundle` | `{id}` | `{sha256, client}`: the bundle's text as it is now, and its hash |
+| `plugins.bundle` | `{id}` | `{sha256, client}`: the client bundle's text as it is now, and its hash. A feature plugin with no `client.js` answers `NOT_FOUND` (`No installed plugin with id "<id>"`) |
 | `plugins.install` | `{url}` or `{package}` (a `.trekplugin`'s text): one of the two | The plugin's welcome entry. Replaces an installed plugin of the same id |
 | `plugins.remove` | `{id}` | `{}` |
 | `plugins.status` | `{}` | `{plugins: [{id, version, state, reason?, linked, clientSha256?, serverSha256?}]}`: each installed plugin; `state` is `running` (its server half is set up), `failed` (with `reason`), `clientOnly` (a feature plugin with no server.js) or `theme` |
@@ -1337,7 +1342,7 @@ theme is on nowhere until a client picks it.
   that is too long, and an `id` that is not a plugin id, are not sent back.
 - Any authenticated connection may call them. A server whose config has `"plugins":
   {"remoteInstall": false}` leaves installing and removing to the command on its machine: it does
-  not list the `pluginInstall` capability, and `plugins.bundle` is still answered. The config is
+  not list the `pluginInstall` capability, and `plugins.bundle`, `plugins.status` and `plugins.retry` are still answered (`plugins.retry` loads only what is already installed). The config is
   read at each call and the capability at each welcome, so a client that still holds
   `pluginInstall` from before the config changed gets `NOT_FOUND`.
 - After any change to the installed plugins (one added, replaced or removed, or its entry
@@ -1352,14 +1357,14 @@ theme is on nowhere until a client picks it.
   to watch it again every 30 seconds until it can.
 - The server's log names each install and removal a client made: `[plugins] token "<name>"
   installed <id> <version> (sha256 <hash>) from <url>` (the URL without its query or fragment; `from
-  a package` for `{package}`) and `[plugins] token "<name>" removed <id>`.
+  a package` for `{package}`) `[plugins] token "<name>" removed <id>` and `[plugins] token "<name>" retried <id>: <state>` (`<state>` then ` (<reason>)` when it failed). A feature plugin whose `server.js` does not load logs `[plugins] installed plugin <id> not running: <reason>`.
 - A folder in `plugins-installed` that cannot be installed (a name that is not its manifest's
   `id`, a broken manifest, a file that is a symbolic link) is not listed; the server's log says why.
 
 `trek-server plugin add <source>` installs a package on the server's machine, from a folder with
-`manifest.json` and `client.js`, a `.trekplugin` file, or an `https` URL of one, under the same
+`manifest.json` and `client.js` and/or `server.js`, a `.trekplugin` file, or an `https` URL of one, under the same
 rules, replacing a plugin of the same id; `trek-server plugin list` prints each installed plugin's
-id, version, type and name; `trek-server plugin remove <id>` removes one, or a folder there named
+id, version, type and name (`(linked: <folder>)` after a linked one); `trek-server plugin link <folder>` installs nothing: it records the folder (an absolute path outside `plugins-installed`) in the plugin's `link.json`, and a running server reads the plugin from there and reloads it when its files change; `trek-server plugin remove <id>` removes one, or a folder there named
 as an id that is not listed (one whose manifest broke; never a symbolic link). They work on the
 data dir's folder (`--data-dir`, else the config's `dataDir`, else the platform's; a config that
 is there but cannot be read is a warning, and the platform's is used) with no connection to a
@@ -4071,7 +4076,7 @@ URL, each at most 200 characters.
 | `env.log` | `{profile, data, done?, step?}`: an `env.up`, `env.stop` or `env.destroy`'s output, only to the connection that asked for it; `step` (`vm`, `compose`, `ready`) marks an `env.up` phase, `done` its last |
 | `worker.toolCall` | `{projectId, callId, tool, args}`: worker → home, on the connection that bound the worker project (capability `workerTools`); home answers with `worker.toolResult` (see [Worker servers](#worker-servers), "Agents on a worker") |
 | `<id>.<event>` | A plugin's event (see [Plugins](#plugins)): the voice plugin's `voice.summary` |
-| `plugins.changed` | `{id}`: a plugin's server-wide state (a key, its config) changed, by any client, to every authenticated connection. Also sent for an installed plugin that was added, replaced or removed, after that change's `plugins.list` |
+| `plugins.changed` | `{id}`: a plugin's server-wide state (a key, its config) changed, by any client, to every authenticated connection. Also sent for an installed plugin that was added, replaced or removed, after that change's `plugins.list`, and after `plugins.retry` |
 | `plugins.list` | `{plugins}`: the welcome's `plugins` as it now is, after an installed plugin was added, replaced or removed (see [Installed plugins](#installed-plugins)), to every authenticated connection |
 | `promote.request` | `{projectId, requestId, worktreeId, branch, from?, server?}` (`server` `{id, name}`, 2c-2b: the worktree is a worker's row, so the confirmation names that worker's main checkout: "`<branch>` will be checked out in `<name>`'s main checkout at `<path>`"): the MCP tool `promote_to_primary` asks the project's listening windows (`promote.listen`) to confirm a promote; the one that confirms claims it (`promote.claim`) and runs `worktree.promote {requestId}`, a decline is `promote.answer` (see [Promote to primary](#promote-to-primary)) |
 | `promote.settled` | `{projectId, requestId, claimed?}`: that request ended, or (`claimed: true`) a window claimed it: close its dialog, unless this connection is the claimant |
