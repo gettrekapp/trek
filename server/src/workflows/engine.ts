@@ -160,6 +160,16 @@ export class WorkflowEngine {
   private readonly pendingActive = new Set<PendingWork>()
   /** 2c-2b: `projectId\nworkerId` whose pending work is being done now */
   private readonly pendingRunning = new Set<string>()
+  /**
+   * Run handling: each run's loop generation. A hand action on a step detaches the loop moving it (detach): the old
+   * loop's late result, error and cleanup are dropped, and the action kicks a new loop
+   */
+  private readonly loops = new Map<string, number>()
+  /**
+   * Run handling: a pause or resume made while a loop may hold an older copy of the run. save() applies it to every
+   * copy it saves (the paused value, or null: resumed) until the run ends
+   */
+  private readonly pauses = new Map<string, NonNullable<WorkflowRun['paused']> | null>()
   private stopped = false
 
   constructor(deps: EngineDeps) {
@@ -657,9 +667,15 @@ export class WorkflowEngine {
       return
     }
     this.moving.add(run.id)
-    this.advance(run)
-      .catch((err) => this.internalError(run, err))
+    const gen = (this.loops.get(run.id) ?? 0) + 1
+    this.loops.set(run.id, gen)
+    this.advance(run, gen)
+      .catch((err) => {
+        if (this.loops.get(run.id) === gen) this.internalError(run, err)
+      })
       .finally(() => {
+        // Run handling: a detached loop leaves the run to the loop that replaced it
+        if (this.loops.get(run.id) !== gen) return
         this.moving.delete(run.id)
         if (this.again.delete(run.id)) {
           const fresh = this.deps.runs.get(run.projectId, run.id)
@@ -668,6 +684,22 @@ export class WorkflowEngine {
         this.notify(run)
       })
       .catch((err) => this.log(`[workflows] run ${run.id}: ${messageOf(err)}`))
+  }
+
+  /**
+   * Run handling: the loop moving the run (if any) no longer does. Its handler is aborted and its late result dropped.
+   * Its timer, flags and in-flight mark go too. The caller saves the run and kicks it
+   */
+  private detach(runId: string): void {
+    this.loops.set(runId, (this.loops.get(runId) ?? 0) + 1)
+    this.moving.delete(runId)
+    this.again.delete(runId)
+    this.abortStep(runId)
+    this.inFlight.delete(runId)
+    this.disarm(runId)
+    this.woken.delete(runId)
+    this.continuing.delete(runId)
+    this.approved.delete(runId)
   }
 
   /** Something other than a step failed: the run fails rather than hangs */
@@ -685,9 +717,13 @@ export class WorkflowEngine {
     return run.snapshot.nodes.find((n) => n.id === id)
   }
 
-  /** The node after the last step, or the trigger */
+  /**
+   * The node the run's next record is for: `startAt` (Retry step, Run from here), else the node after the last live
+   * (not set aside) record, else the trigger
+   */
   private nextNode(run: WorkflowRun): WorkflowNode | undefined {
-    const last = run.steps.at(-1)
+    if (run.startAt) return this.nodeOf(run, run.startAt.nodeId)
+    const last = run.steps.findLast((s) => !s.setAside)
     if (!last) return run.snapshot.nodes.find((n) => NODE_DEFS[n.kind].group === 'trigger')
     const e = run.snapshot.edges.find((x) => x.from.node === last.nodeId && x.from.port === last.port)
     return e && this.nodeOf(run, e.to.node)
@@ -698,7 +734,8 @@ export class WorkflowEngine {
     return this.deps.runs.get(run.projectId, run.id)?.status === 'running'
   }
 
-  private async advance(run: WorkflowRun): Promise<void> {
+  private async advance(run: WorkflowRun, gen: number): Promise<void> {
+    const mine = (): boolean => this.loops.get(run.id) === gen
     while (run.status === 'running' && !this.stopped) {
       try {
         // W6b: a Promote step woken from its primary wait (stack slots: a Start stack from its stackSlot wait) runs again, in its own record
@@ -718,7 +755,8 @@ export class WorkflowEngine {
           step = last
         } else {
           node = this.nextNode(run)
-          if (!node) return this.end(run, 'failed', `${last?.nodeId}: nothing is connected to ${last?.port}`)
+          const from = run.steps.findLast((s) => !s.setAside)
+          if (!node) return this.end(run, 'failed', run.startAt ? `${run.startAt.nodeId} is no longer in the workflow` : `${from?.nodeId}: nothing is connected to ${from?.port}`)
           if (run.steps.length >= MAX_RUN_STEPS) return this.end(run, 'failed', `step limit reached (${MAX_RUN_STEPS})`)
           // Approve each step: a new record of a gated kind waits for its approval before it runs
           const gate = run.stepApproval === true && isGated(node.kind)
@@ -730,6 +768,8 @@ export class WorkflowEngine {
             if (server) step.server = { id: server.id, name: server.name }
           }
           run.steps.push(step)
+          // Run handling: startAt is used once, in the save that adds its record
+          delete run.startAt
           if (gate) {
             run.status = 'waiting'
             run.wait = gateWait(node.id, NODE_DEFS[node.kind].label)
@@ -757,9 +797,11 @@ export class WorkflowEngine {
           try {
             result = await this.handlers[node.kind].run(this.contextFor(run, node, controller.signal, remote, woken))
           } finally {
-            this.inFlight.delete(run.id)
+            if (mine()) this.inFlight.delete(run.id)
           }
         } catch (err) {
+          // Run handling: a hand action took the step from this loop; the action already wrote what happened
+          if (!mine()) return
           // Stopped (shutdown) mid-step: the abort is what failed it, so it stays running in the store for recovery to
           // interrupt. W6b: an ended run (a cancel mid-step) keeps what the step did to its hold, and gives a hold back
           if (this.stopped || !this.stillRunning(run)) return this.afterEndedMidStep(run, node, step, { error: err })
@@ -773,12 +815,13 @@ export class WorkflowEngine {
         // A step that finished after a stop is kept (a wait is stored, and armed by recover()). W6b: a step that finished
         // after its run ended (a cancel mid-promote or mid-demote) keeps what it did to the subject and hold, and a hold
         // the run still has is given back
+        if (!mine()) return
         if (!this.stillRunning(run)) return this.afterEndedMidStep(run, node, step, { result })
         this.apply(run, node, step, result)
       } finally {
         // W6b: a turn at a queue (a main checkout, stack slots) lasts one step at most: promoted, failed or waiting again, it is released here
         // (the continue and return paths above included)
-        this.releaseTakes(run.id, run)
+        if (mine()) this.releaseTakes(run.id, run)
       }
     }
   }
