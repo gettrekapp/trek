@@ -9,6 +9,9 @@ import { ProjectState } from '../server/src/projects/state.ts'
 import { WorkflowRunStore } from '../server/src/workflows/runStore.ts'
 import { WorkflowEngine } from '../server/src/workflows/engine.ts'
 import { NODE_HANDLERS } from '../server/src/workflows/nodes.ts'
+import { CAPABILITY } from '../src/shared/protocolV2.ts'
+import { STATIC_CAPABILITIES } from '../server/src/capabilities.ts'
+import { workflowHandlers } from '../server/src/workflows/workflowHandlers.ts'
 
 const dirs = []
 test.after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }) })
@@ -823,4 +826,42 @@ test('Run from here at an earlier fixer works the findings of the live reviewer 
   assert.deepEqual(now.steps.at(-1).progress.ids, [a.id])
   assert.equal(m.started.at(-1).prompt, 'Fix A')
   assert.equal(now.findings.length, 2, 'the old findings stay')
+})
+
+test('v2: the workflowRunHandling capability and its methods', async () => {
+  assert.equal(CAPABILITY.workflowRunHandling, 'workflowRunHandling')
+  assert.ok(STATIC_CAPABILITIES.includes('workflowRunHandling'))
+  const s = setup([line()])
+  const ctx = { projects: s.projects, workflows: s.engine, workflowRuns: s.runs, clientKind: 'phone' }
+  const r = start(s)
+  await s.engine.settled('p1', r.id)
+  const call = (m, p, c = ctx) => workflowHandlers[m]({ projectId: 'p1', runId: r.id, ...p }, c)
+  // t, a, then w waits (record 2)
+  assert.equal(call('workflowRun.pause', {}).run.paused.by, 'phone')
+  assert.equal(call('workflowRun.resume', {}).run.paused, undefined)
+  assert.throws(() => call('workflowRun.completeStep', { step: -1 }), (e) => e.code === 'BAD_REQUEST' && e.message === 'step must be a whole number from 0')
+  assert.throws(() => call('workflowRun.completeStep', { step: 2, port: 'x'.repeat(31) }), (e) => e.code === 'BAD_REQUEST' && e.message === 'port is longer than 30 characters')
+  assert.throws(() => call('workflowRun.retryStep', { step: 1.5 }), (e) => e.code === 'BAD_REQUEST')
+  assert.throws(() => call('workflowRun.pause', { runId: 'nope' }), (e) => e.code === 'NOT_FOUND')
+  // Retry w: record 2 set aside, w waits again in record 3
+  assert.equal(call('workflowRun.retryStep', { step: 2 }).run.steps[2].setAside, true)
+  let now = await s.engine.settled('p1', r.id)
+  assert.deepEqual(shape(now), ['waiting', 'time', ['t:succeeded', 'a:succeeded', 'w:cancelled:aside', 'w:waiting']])
+  assert.equal(now.steps[2].manual.by, 'phone')
+  // Fail w: the run fails; Run from a goes again
+  assert.equal(call('workflowRun.failStep', { step: 3 }).run.status, 'failed')
+  await s.engine.settled('p1', r.id)
+  assert.equal(call('workflowRun.runFrom', { step: 1 }).run.status, 'running')
+  now = await s.engine.settled('p1', r.id)
+  assert.deepEqual(shape(now), ['waiting', 'time', ['t:succeeded', 'a:succeeded:aside', 'w:cancelled:aside', 'w:failed:aside', 'a:succeeded', 'w:waiting']])
+  // An MCP caller acts as mcp, its session and reason kept
+  const mcp = { ...ctx, clientKind: undefined, attribution: { actor: { kind: 'mcp', terminalId: 'term-9', sessionTitle: 'Helper' }, reason: 'stuck' } }
+  const done = call('workflowRun.completeStep', { step: 5 }, mcp).run.steps[5].manual
+  assert.deepEqual([done.action, done.by, done.agent?.terminalId, done.agent?.reason], ['complete', 'mcp', 'term-9', 'stuck'])
+  now = await s.engine.settled('p1', r.id)
+  assert.equal(now.status, 'succeeded')
+  // A desktop window sends no client kind
+  const r2 = start(s)
+  await s.engine.settled('p1', r2.id)
+  assert.equal(workflowHandlers['workflowRun.pause']({ projectId: 'p1', runId: r2.id }, { ...ctx, clientKind: undefined }).run.paused.by, 'desktop')
 })
