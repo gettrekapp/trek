@@ -4,6 +4,7 @@
 import { lstatSync, readFileSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { buildInfo } from '../buildInfo.ts'
 import { PLUGIN_ID_RE } from '../../../src/shared/plugins/manifest.ts'
 import { BUILTIN_SERVER_PLUGINS } from '../../../plugins/builtin.server.ts'
 import type { CliArgs } from '../cli.ts'
@@ -69,12 +70,12 @@ export async function runPluginCommand(
   places: PluginCommandPlaces = { home: homedir(), dataDir: defaultDataDir() }
 ): Promise<number> {
   const dir = join(resolve(dataDirOf(args, io, places)), 'plugins-installed')
-  const store = createInstalledPlugins({ dir, reserved: installedIdReserved(BUILTIN_SERVER_PLUGINS), warn: io.error })
+  const store = createInstalledPlugins({ dir, reserved: installedIdReserved(BUILTIN_SERVER_PLUGINS), warn: io.error, serverVersion: buildInfo().version })
   try {
     if (args.pluginAction === 'list') {
       const plugins = store.list()
       if (plugins.length === 0) io.log(`No plugins installed (${dir}).`)
-      for (const { manifest } of plugins) io.log(`${manifest.id}  ${manifest.version}  ${manifest.type ?? 'plugin'}  ${manifest.name}`)
+      for (const p of plugins) io.log(`${p.manifest.id}  ${p.manifest.version}  ${p.manifest.type ?? 'plugin'}  ${p.manifest.name}${p.linked ? `  (linked: ${p.linked})` : ''}`)
       return 0
     }
     if (args.pluginAction === 'remove') {
@@ -90,6 +91,14 @@ export async function runPluginCommand(
         return 1
       }
       io.log(`Removed ${id} from ${dir}. A running server picks it up automatically.`)
+      return 0
+    }
+    if (args.pluginAction === 'link') {
+      const folder = resolve(args.pluginTarget!)
+      // Read as `add` reads a folder: the same checks, and its id.
+      const pkg = await readPluginSource(folder, io.fetch)
+      const plugin = store.link(pkg.manifest.id, folder)
+      io.log(`Linked ${plugin.manifest.name} (${plugin.manifest.id} ${plugin.manifest.version}) to ${folder} in ${dir}. A running server reloads it when its files change.`)
       return 0
     }
     const { manifest } = store.add(await readPluginSource(args.pluginTarget!, io.fetch))

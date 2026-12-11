@@ -10,7 +10,7 @@ import { clearTried } from './update/state.ts'
 
 export const COMMANDS = ['start', 'stop', 'token', 'add', 'list', 'remove', 'plugin', 'update', 'selfcheck', 'help', 'version'] as const
 const TOKEN_ACTIONS = ['add', 'list', 'revoke'] as const
-const PLUGIN_ACTIONS = ['add', 'list', 'remove'] as const
+const PLUGIN_ACTIONS = ['add', 'link', 'list', 'remove'] as const
 /**
  * The flags that take a value. bin/trek-server (the POSIX launcher) skips each one's value when
  * it works out whether the command is `start`: keep scripts/serverLaunchers.mjs in step.
@@ -31,7 +31,7 @@ export interface CliArgs {
   tokenName?: string
   /** `plugin <action>` */
   pluginAction?: (typeof PLUGIN_ACTIONS)[number]
-  /** `plugin add`: a folder, a .trekplugin file or an https URL. `plugin remove`: an id. */
+  /** `plugin add`: a folder, a .trekplugin file or an https URL. `plugin link`: a folder. `plugin remove`: an id. */
   pluginTarget?: string
   port?: number
   host?: string
@@ -66,8 +66,11 @@ Commands:
   token add <name>     Create or rotate a named token (one per device)
   token list           List tokens
   token revoke <name>  Revoke a token; a running server closes its connections
-  plugin add <source>  Install a theme plugin: a folder with manifest.json and client.js, a
-                       .trekplugin file, or an https URL of one. Replaces one of the same id
+  plugin add <source>  Install a plugin: a folder with manifest.json and client.js and/or
+                       server.js, a .trekplugin file, or an https URL of one. Replaces one
+                       of the same id
+  plugin link <folder> Install a plugin from a folder in place (for its developer): the
+                       server reads it from there and reloads it when its files change
   plugin list          List the installed plugins
   plugin remove <id>   Remove an installed plugin, or a folder left there that is not listed
   plugin … --local     The same for the Trek app's local server, which has its own data
@@ -164,7 +167,7 @@ export function parseArgs(argv: string[]): CliArgs {
     } else if (positional && args.command === 'plugin' && args.pluginAction === undefined) {
       if (!(PLUGIN_ACTIONS as readonly string[]).includes(arg)) usageError(`Unknown plugin action: ${arg}`)
       args.pluginAction = arg as CliArgs['pluginAction']
-    } else if (positional && args.command === 'plugin' && (args.pluginAction === 'add' || args.pluginAction === 'remove') && args.pluginTarget === undefined) {
+    } else if (positional && args.command === 'plugin' && (args.pluginAction === 'add' || args.pluginAction === 'link' || args.pluginAction === 'remove') && args.pluginTarget === undefined) {
       args.pluginTarget = arg
     } else if (
       positional &&
@@ -229,8 +232,9 @@ export function parseArgs(argv: string[]): CliArgs {
     usageError('--data-dir only applies to `start`, `remove` and `plugin`')
   }
   if (args.command === 'plugin') {
-    if (args.pluginAction === undefined) usageError('plugin needs an action: add, list or remove')
+    if (args.pluginAction === undefined) usageError('plugin needs an action: add, link, list or remove')
     if (args.pluginAction === 'add' && args.pluginTarget === undefined) usageError('plugin add needs a folder, a .trekplugin file or an https URL')
+    if (args.pluginAction === 'link' && args.pluginTarget === undefined) usageError('plugin link needs a folder')
     if (args.pluginAction === 'remove' && args.pluginTarget === undefined) usageError("plugin remove needs the plugin's id")
   }
   if ((args.repoId !== undefined || args.repoName !== undefined) && args.command !== 'add') {
