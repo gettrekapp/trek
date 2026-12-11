@@ -17,19 +17,30 @@ A package with a manifest (`"type": "feature"`) and one or both halves, each bui
 The manifest fields an installed feature keeps: `id`, `version`, `name`, `description`, `type`,
 `contract`, `requiresServer`, `secrets` and `projectSettings`. `defaultEnabled` is ignored.
 
-This example has a worktree chip (`worktreeChip` slot) showing the project's greeting, a settings
-page (`settings` slot) to edit it and the secret, the handlers `example-feature.greet` and
-`example-feature.setSecret`, and the MCP tool `example_feature_echo`.
+This example has a worktree chip (`worktreeChip` slot) showing the project's greeting and whether
+the server half answered, a settings page (`settings` slot) to edit the greeting and set or clear
+the secret, the handlers `example-feature.greet`, `setSecret` and `clearSecret` (which call
+`host.changed()`, so every window re-reads through `host.onChanged`), and the MCP tool
+`example_feature_echo`.
 
 ## Build
+
+In Trek's repository:
 
 ```sh
 npm run build:example-feature   # → plugins/example-feature/dist/ (gitignored)
 ```
 
-Outside Trek's repository: `import { buildFeaturePlugin } from '@gettrek/plugin-sdk/build'`, as
-`build.mjs` does. It checks the manifest with trek-server's own checker and writes `manifest.json`,
-`client.js`, `server.js` and `<id>.trekplugin`.
+In a project of your own, `import { buildFeaturePlugin } from '@gettrek/plugin-sdk/build'` where
+`build.mjs` imports it from `packages/plugin-sdk`. It checks the manifest with trek-server's own
+checker and writes `manifest.json`, `client.js`, `server.js` and `<id>.trekplugin`. You need:
+
+- devDependencies: `@gettrek/plugin-sdk`, `react`, `@types/react`, `esbuild`, and `@types/node`
+  for a server half (the contract names Node types);
+- a Node that strips TypeScript types (22.18 or newer), because `build.mjs` imports `manifest.ts`;
+- a `tsconfig.json` with `"jsx": "react-jsx"`, `"allowImportingTsExtensions": true`, `"noEmit": true`
+  and `"moduleResolution": "bundler"` (or `"NodeNext"` with `"module": "NodeNext"`); type-check with
+  `tsc --noEmit`, since esbuild does not.
 
 ## Install
 
@@ -42,9 +53,14 @@ asks to **Allow** a plugin's `client.js` before it runs it.
 
 ## Develop
 
-`trek-server plugin link <folder>` installs the folder in place; the server reloads the plugin when its
-files change. Rebuild into that folder (`outDir`) as you edit. **Each change to `client.js` changes its
-hash, so the app asks to Allow it again.**
+Link the **built** folder, the one with `manifest.json`, `client.js` and `server.js`:
+
+```sh
+trek-server plugin link plugins/example-feature/dist
+```
+
+The server reads it in place and reloads the plugin when its files change, so rebuild into it as you
+edit. **Each change to `client.js` changes its hash, so the app asks to Allow it again.**
 
 ## Rules
 
@@ -52,9 +68,11 @@ hash, so the app asks to Allow it again.**
   programs, network). Installing it on a server is the trust decision; there is no sandbox.
 - Import only `react`, `react/jsx-runtime`, `@gettrek/plugin-sdk/client` (client) or
   `@gettrek/plugin-sdk/server` (server), your own files, and npm packages, which are bundled in. The
-  SDK and React come from Trek at run time (globals), never from your bundle. `react-dom` and Node's
-  built-ins fail in `client.js`; native addons (`.node`) fail anywhere.
-- Sizes: `client.js` at most 1 MB, `server.js` at most 5 MB.
+  SDK and React come from Trek at run time (globals), never from your bundle. In `client.js`,
+  `react-dom` fails, and so does a `node:` import; a bare built-in name (`events`, `buffer`) works
+  only if a browser package of that name is installed. Native addons (`.node`) fail anywhere.
+- Sizes: `manifest.json` at most 16 KB, `client.js` at most 1 MB, `server.js` at most 5 MB; a whole
+  `.trekplugin` at most 36 MB, and a file installed from the app (Settings → Plugins) under 16 MB.
 - `id`: lowercase letters, digits and `-`, starting with a letter, at most 32. Secret names are the id
   or `<id>-…`. Project setting keys are letters and digits, and every one is of the kind `"string"`.
 - MCP tool names must not be any other tool's (core's or another plugin's): prefix them with your id
@@ -62,11 +80,14 @@ hash, so the app asks to Allow it again.**
 - A handler answers whatever the project's enablement. Pass `projectId` in the params when it needs
   the project (`ctx.projectId`), as this example does.
 - `contract` is the plugin contract the SDK was built for (the SDK's major version).
-- A server half needs `@types/node` in your project to type-check (the contract names Node types).
+- A handler throws `pluginError(code, message)` (from `@gettrek/plugin-sdk/server`) for an error the
+  client should see with its code (`BAD_REQUEST`, `NOT_FOUND`, …); anything else reaches it as
+  `TOOL_ERROR`.
 
 ## Files
 
 - `manifest.ts`: the manifest, shared by both halves and the build.
 - `server/index.ts`: the handlers and the MCP tool.
 - `client/index.tsx`: the chip and the settings page.
+- `client/greet.ts`: the greet request (with the project id).
 - `build.mjs`: the build (`buildExampleFeature({ manifest?, outDir?, onWarning? })`).

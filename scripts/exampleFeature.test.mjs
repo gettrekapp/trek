@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildExampleFeature } from '../plugins/example-feature/build.mjs'
+import { requestGreet } from '../plugins/example-feature/client/greet.ts'
 import { checkPluginPackage } from '../src/shared/plugins/manifest.ts'
 import { loadServerBundle } from '../server/src/plugins/serverBundle.ts'
 import { loadInstalledFeature, sha256Hex } from '../src/renderer/src/plugins/installedLoader.ts'
@@ -19,17 +20,24 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const dataUrl = (text) => `data:text/javascript;base64,${Buffer.from(text).toString('base64')}`
 const importText = (text) => import(dataUrl(`export * as ns from ${JSON.stringify(dataUrl(text))}`))
 
-/** The members of ServerPluginHost the example's server half calls. */
-function fakeHost(settings = {}) {
+/** The members of ServerPluginHost the example's server half calls; `changes` counts host.changed(). */
+function fakeHost(settings = {}, { brokenSecrets = false } = {}) {
   const secrets = new Map()
-  return {
+  const host = {
     id: 'example-feature',
+    changes: 0,
     secret: (name) => {
       if (name !== 'example-feature') throw new Error(`no secret ${name}`)
+      if (brokenSecrets) return { get: () => { throw new Error('secrets.json unreadable') }, set: () => {}, setIfAbsent: () => false }
       return { get: () => secrets.get(name) ?? null, set: (v) => (v === null ? secrets.delete(name) : secrets.set(name, v)), setIfAbsent: () => false }
     },
-    projectSettings: () => settings
+    projectSettings: () => settings,
+    changed: () => {
+      host.changes++
+    },
+    secrets
   }
+  return host
 }
 
 let built
@@ -48,23 +56,55 @@ test('the package: a feature with both halves, its secret and project setting, a
   assert.equal(typeof pkg.server, 'string')
 })
 
-test('its server half: greet answers the project greeting (or the default), setSecret stores it, the MCP tool echoes', async () => {
+test('its server half: greet answers the project greeting (or the default) and whether the secret is set; the MCP tool echoes', async () => {
   const pkg = await build()
   const plugin = loadServerBundle(pkg.server, 'example-feature/server.js')
   assert.equal(plugin.manifest.id, 'example-feature')
   const instance = plugin.setup(fakeHost({ exampleFeatureGreeting: 'Hi there' }))
-  assert.deepEqual(await instance.handlers.greet({}, { projectId: 'p1', caller: 'c1' }), { greeting: 'Hi there', secretSet: false })
-  assert.deepEqual(await instance.handlers.setSecret({ value: 's3cret' }, { projectId: 'p1', caller: 'c1' }), { secretSet: true })
-  assert.equal((await instance.handlers.greet({}, { projectId: 'p1', caller: 'c1' })).secretSet, true)
-  assert.deepEqual(await instance.handlers.setSecret({ value: '' }, { caller: 'c1' }), { secretSet: false })
+  assert.deepEqual(await instance.handlers.greet({ projectId: 'p1' }, { projectId: 'p1', caller: 'c1' }), { greeting: 'Hi there', secretSet: false })
 
   const bare = plugin.setup(fakeHost({}))
   assert.equal((await bare.handlers.greet({}, { projectId: 'p1', caller: '' })).greeting, 'Hello from the example feature')
   assert.equal((await bare.handlers.greet({}, { caller: '' })).greeting, 'Hello from the example feature', 'no project: the default')
 
+  const broken = plugin.setup(fakeHost({}, { brokenSecrets: true }))
+  assert.deepEqual(await broken.handlers.greet({}, { projectId: 'p1', caller: '' }), { greeting: 'Hello from the example feature', secretSet: null }, 'an unreadable secret is unknown, not a failure')
+
   const tool = instance.mcpTools.find((t) => t.definition.name === 'example_feature_echo')
   assert.ok(tool)
   assert.deepEqual(await tool.call({ text: 'ping' }, { projectId: 'p1' }), { echo: 'ping', greeting: 'Hi there' })
+})
+
+test('setSecret stores a trimmed value and clearSecret removes it, each telling the windows (host.changed); bad values are refused', async () => {
+  const pkg = await build()
+  const plugin = loadServerBundle(pkg.server, 'example-feature/server.js')
+  const host = fakeHost({})
+  const instance = plugin.setup(host)
+  const ctx = { projectId: 'p1', caller: 'c1' }
+  assert.deepEqual(await instance.handlers.setSecret({ value: '  s3cret ' }, ctx), { secretSet: true })
+  assert.equal(host.secrets.get('example-feature'), 's3cret')
+  assert.equal(host.changes, 1)
+  assert.equal((await instance.handlers.greet({}, ctx)).secretSet, true)
+  assert.equal(JSON.stringify(await instance.handlers.greet({}, ctx)).includes('s3cret'), false, 'never sent back')
+
+  for (const value of [undefined, 42, '', '   ', 'x'.repeat(4097)]) {
+    assert.throws(() => instance.handlers.setSecret({ value }, ctx), (err) => err.code === 'BAD_REQUEST', String(value).slice(0, 10))
+  }
+  assert.equal(host.secrets.get('example-feature'), 's3cret', 'a refused value changes nothing')
+  assert.equal(host.changes, 1)
+
+  assert.deepEqual(await instance.handlers.clearSecret({}, ctx), { secretSet: false })
+  assert.equal(host.secrets.has('example-feature'), false)
+  assert.equal(host.changes, 2)
+})
+
+test("the client asks greet with the window's project id (the host does not add it)", async () => {
+  const calls = []
+  const answer = await requestGreet({ projectId: 'p7', request: async (method, params) => (calls.push({ method, params }), { greeting: 'g', secretSet: false }) })
+  assert.deepEqual(calls, [{ method: 'greet', params: { projectId: 'p7' } }])
+  assert.equal(answer.greeting, 'g')
+  const pkg = await build()
+  assert.match(pkg.client, /"greet", \{ projectId: host\.projectId \}/, 'the bundle sends it as greet.ts does')
 })
 
 test('its client half loads in a window with its chip and settings page', async () => {
