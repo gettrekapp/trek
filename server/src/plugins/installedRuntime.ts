@@ -47,8 +47,8 @@ const message = (err: unknown): string => (err instanceof Error ? err.message : 
 
 export function createInstalledRuntime(options: InstalledRuntimeOptions): InstalledRuntime {
   const warn = options.warn ?? ((m: string) => console.warn(m))
-  /** Set up in the registry, by id: the server.js hash that runs */
-  const running = new Map<string, string>()
+  /** The ids set up in the registry */
+  const running = new Set<string>()
   /** Failed, by id: why */
   const failed = new Map<string, string>()
   let off: (() => void) | undefined
@@ -75,20 +75,25 @@ export function createInstalledRuntime(options: InstalledRuntimeOptions): Instal
     } catch (err) {
       return fail(id, message(err))
     }
-    if (loaded.manifest.id !== id) return fail(id, `its server.js is the plugin ${JSON.stringify(loaded.manifest.id)}, not ${id}`)
+    if (loaded.manifest?.id !== id) return fail(id, `its server.js is the plugin ${JSON.stringify(loaded.manifest?.id ?? null)}, not ${id}`)
     // The store's checked manifest, never the bundle's own: what was installed is what runs.
     const manifest: PluginManifest = plugin.manifest
     const why = options.registry.addInstalled({ manifest, setup: (host) => loaded.setup(host) })
     if (why !== null) return fail(id, why)
-    running.set(id, code.sha256)
+    running.add(id)
   }
 
   const sync = (ids: readonly string[]): void => {
     const byId = new Map(options.store.list().map((p) => [p.manifest.id, p]))
     for (const id of ids) {
       const plugin = byId.get(id)
-      if (plugin) load(plugin)
-      else unload(id)
+      // One plugin's unexpected throw (the store, the registry) doesn't stop the others.
+      try {
+        if (plugin) load(plugin)
+        else unload(id)
+      } catch (err) {
+        fail(id, message(err))
+      }
     }
   }
 

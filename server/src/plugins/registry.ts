@@ -316,7 +316,17 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
   const activityOffs = new Map<string, (() => void)[]>()
   /** Plugins disposed (or refused): a later host.onActivity of theirs subscribes nothing */
   const activityDropped = new Set<string>()
+  /**
+   * Each set-up host's revoke, by plugin id: a removed or refused plugin's host (a stray timer of the
+   * old instance) then emits, subscribes and announces nothing, even once a new instance has the id.
+   */
+  const revokes = new Map<string, () => void>()
+  const revoke = (id: string): void => {
+    revokes.get(id)?.()
+    revokes.delete(id)
+  }
   const dropActivity = (id: string): void => {
+    revoke(id)
     activityDropped.add(id)
     for (const off of activityOffs.get(id) ?? []) off()
     activityOffs.delete(id)
@@ -339,6 +349,11 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
     const allowedSecrets = new Set(manifest.secrets ?? [])
     const abort = new AbortController()
     aborts.set(manifest.id, abort)
+    /** This host's instance was removed or refused: see revokes */
+    let revoked = false
+    revokes.set(manifest.id, () => {
+      revoked = true
+    })
     /** When this plugin's onActivity listener failure was last logged */
     let activityWarnedAt: number | undefined
     /**
@@ -418,16 +433,17 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
         return { pid, done, kill, ...(stdin ? { stdin } : {}) }
       },
       testCommand: (envName, fallback) => commandFromEnv(envName, env[envName], fallback, warn),
-      emit: (projectId, event, data) => (enabled(projectId, manifest.id) ? options.hub.emit(projectTopic(projectId), `${manifest.id}.${event}`, data) : 0),
+      emit: (projectId, event, data) => (!revoked && enabled(projectId, manifest.id) ? options.hub.emit(projectTopic(projectId), `${manifest.id}.${event}`, data) : 0),
       emitAll: (event, data) => {
         let reached = 0
+        if (revoked) return reached
         for (const project of options.projects.all()) {
           if (enabled(project.id, manifest.id)) reached += options.hub.emit(projectTopic(project.id), `${manifest.id}.${event}`, data)
         }
         return reached
       },
       onActivity: (listener) => {
-        if (activityDropped.has(manifest.id)) return () => {}
+        if (revoked || activityDropped.has(manifest.id)) return () => {}
         const off =
           options.activity?.subscribe((e) => {
             if (!enabled(e.projectId, manifest.id)) return
@@ -454,11 +470,12 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
         if (!event.startsWith(`${manifest.id}.`) || event.length === manifest.id.length + 1) {
           throw new Error(`plugin ${manifest.id} sends only its own events (${manifest.id}.*), not ${JSON.stringify(event)}`)
         }
-        callers.get(caller)?.(event, payload)
+        if (!revoked) callers.get(caller)?.(event, payload)
       },
       subscriberCount: (projectId) => options.hub.eventSubscriberCount(projectTopic(projectId)),
       isEnabled: (projectId) => enabled(projectId, manifest.id),
       changed: () => {
+        if (revoked) return
         for (const listener of changedListeners) listener(manifest)
       },
       session: (projectId, terminalId) => {
@@ -566,6 +583,11 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
       })
       .find((problem) => problem !== null)
     if (fieldsProblem) return fieldsProblem
+    // The package checks refuse these too; the registry doesn't rely on them (built-in plugins only).
+    if (installed) {
+      const builtInOnly = (['platforms', 'required', 'legacyCapability', 'legacyBuiltIn', 'coreBefore'] as const).find((key) => manifest[key] !== undefined)
+      if (builtInOnly) return `an installed plugin cannot declare ${builtInOnly}`
+    }
     // Not for this server's platform (plugins E1): listed as unavailable, never set up.
     if (manifest.platforms && !manifest.platforms.includes(platform)) {
       unavailable.push(manifest)
@@ -801,11 +823,8 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
     onChanged: (listener) => {
       changedListeners.push(listener)
     },
-    addInstalled: (plugin) => {
-      const why = admit(plugin, true)
-      if (why !== null) warn(`[plugins] installed plugin ${plugin.manifest.id || '(no id)'} not loaded: ${why}`)
-      return why
-    },
+    // A refusal is not logged here: the caller (installedRuntime.ts) logs it once, with the state plugins.status reports.
+    addInstalled: (plugin) => admit(plugin, true),
     removeInstalled: (id) => {
       const entry = entries.get(id)
       if (!entry || !installedIds.has(id)) return false
@@ -836,6 +855,7 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
       for (const a of aborts.values()) a.abort()
       aborts.clear()
       for (const id of new Set([...disposing.map((e) => e.manifest.id), ...activityOffs.keys()])) dropActivity(id)
+      for (const id of [...revokes.keys()]) revoke(id)
       for (const e of disposing) {
         try {
           e.instance.dispose?.()

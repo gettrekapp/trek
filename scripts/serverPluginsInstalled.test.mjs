@@ -18,7 +18,7 @@ const fakeProjects = { require: (id) => projects[id] ?? (() => { throw Object.as
 const hub = { emit: () => 0, eventSubscriberCount: () => 0 }
 const manifest = (id, more = {}) => ({ id, version: '1.0.0', name: id, description: 'd', defaultEnabled: false, type: 'feature', contract: 1, ...more })
 
-function setup(t, builtIns = []) {
+function setup(t, builtIns = [], more = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'trek-plugins-installed-'))
   t.after(() => removeDir(dir))
   const warnings = []
@@ -31,7 +31,8 @@ function setup(t, builtIns = []) {
     isCoreMethod,
     coreToolNames: ['list_worktrees'],
     env: {},
-    warn: (m) => warnings.push(m)
+    warn: (m) => warnings.push(m),
+    ...more
   })
   t.after(() => registry.dispose())
   return { registry, warnings }
@@ -93,4 +94,66 @@ test('a dispose that throws is logged, and the plugin is still removed', (t) => 
   registry.addInstalled({ manifest: manifest('prapps'), setup: () => ({ handlers: {}, dispose: () => { throw new Error('bad') } }) })
   assert.equal(registry.removeInstalled('prapps'), true)
   assert.ok(warnings.some((w) => /\[plugin prapps\] dispose failed: bad/.test(w)))
+})
+
+test("a removed plugin's old host is revoked: its onActivity subscribes nothing, its emit reaches nobody", (t) => {
+  const subs = new Set()
+  const emits = []
+  const recordingHub = { emit: (topic, event, data) => (emits.push([topic, event, data]), 1), eventSubscriberCount: () => 0 }
+  const { registry } = setup(t, [], { hub: recordingHub, activity: { subscribe: (fn) => (subs.add(fn), () => subs.delete(fn)) } })
+  const hosts = []
+  const heard = []
+  const plugin = { manifest: manifest('prapps'), setup: (host) => (hosts.push(host), host.onActivity((e) => heard.push(e)), { handlers: {} }) }
+  assert.equal(registry.addInstalled(plugin), null)
+  assert.equal(subs.size, 1)
+  registry.removeInstalled('prapps')
+  assert.equal(subs.size, 0)
+  assert.equal(registry.addInstalled(plugin), null)
+  assert.equal(subs.size, 1)
+  for (const fn of subs) fn({ projectId: 'p1', kind: 'x' })
+  assert.equal(heard.length, 1)
+
+  const [old, current] = hosts
+  assert.notEqual(old, current)
+  const off = old.onActivity(() => heard.push('old'))
+  assert.equal(typeof off, 'function')
+  off()
+  assert.equal(subs.size, 1, "the old host's onActivity subscribed nothing")
+  assert.equal(old.emit('p1', 'e', {}), 0)
+  assert.equal(old.emitAll('e', {}), 0)
+  let changed = 0
+  registry.onChanged(() => changed++)
+  old.changed()
+  assert.equal(changed, 0)
+  assert.deepEqual(emits, [])
+  assert.equal(current.emit('p1', 'e', {}), 1, 'the new host still works')
+  current.changed()
+  assert.equal(changed, 1)
+})
+
+test('a host refused after setup is revoked', (t) => {
+  const subs = new Set()
+  const { registry } = setup(t, [], { activity: { subscribe: (fn) => (subs.add(fn), () => subs.delete(fn)) } })
+  let kept
+  const why = registry.addInstalled({ manifest: manifest('b'), setup: (host) => ((kept = host), { handlers: {}, mcpTools: [tool('list_worktrees')] }) })
+  assert.match(why, /has the name of another tool/)
+  kept.onActivity(() => {})
+  assert.equal(subs.size, 0)
+  let thrown
+  registry.addInstalled({ manifest: manifest('c'), setup: (host) => ((thrown = host), (() => { throw new Error('x') })()) })
+  thrown.onActivity(() => {})
+  assert.equal(subs.size, 0)
+})
+
+test('an installed plugin cannot declare the built-in-only fields', (t) => {
+  const { registry } = setup(t)
+  const fields = { platforms: ['darwin'], required: true, legacyCapability: 'x', legacyBuiltIn: true, coreBefore: 'x' }
+  for (const [key, value] of Object.entries(fields)) {
+    let setUp = false
+    const why = registry.addInstalled({ manifest: manifest('prapps', { [key]: value }), setup: () => ((setUp = true), { handlers: {} }) })
+    assert.equal(why, `an installed plugin cannot declare ${key}`)
+    assert.equal(setUp, false, `${key}: refused before setup`)
+    assert.equal(registry.isInstalled('prapps'), false)
+  }
+  assert.deepEqual(registry.presence(), [], 'not listed unavailable either')
 })
