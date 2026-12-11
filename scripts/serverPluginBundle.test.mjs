@@ -35,3 +35,24 @@ test('a bundle that does not compile, throws, or exports no plugin', () => {
   assert.throws(() => loadServerBundle(`module.exports = { setup() {} }`, 'f.js'), /does not export a plugin/)
   assert.throws(() => loadServerBundle(`module.exports = 5`, 'f.js'), /does not export a plugin/)
 })
+
+test('a plugin-shaped module.exports wins over a stray default export', () => {
+  const plugin = loadServerBundle(`module.exports = { manifest: { id: 'x' }, setup: () => ({ handlers: {} }), default: { other: 1 } }`, 'f.js')
+  assert.equal(plugin.manifest.id, 'x')
+})
+
+test("esbuild's ESM-to-CJS shape (__esModule + exports.default) loads", () => {
+  const plugin = loadServerBundle(`Object.defineProperty(exports, '__esModule', { value: true }); exports.default = { manifest: { id: 'x' }, setup: () => ({ handlers: {} }) }`, 'f.js')
+  assert.equal(plugin.manifest.id, 'x')
+})
+
+test('__filename and __dirname are given to the bundle', () => {
+  const plugin = loadServerBundle(`module.exports = { manifest: { id: __filename, dir: __dirname }, setup(){ return { handlers: {} } } }`, 'trek-plugin:p/server.js')
+  assert.equal(plugin.manifest.id, 'trek-plugin:p/server.js')
+  assert.equal(plugin.manifest.dir, 'trek-plugin:p')
+  assert.equal(loadServerBundle(`module.exports = { manifest: { dir: __dirname }, setup(){ return { handlers: {} } } }`, 'f.js').manifest.dir, '.')
+})
+
+test('require of a non-string is refused', () => {
+  assert.throws(() => loadServerBundle(`require(5)`, 'f.js'), /Cannot require 5/)
+})

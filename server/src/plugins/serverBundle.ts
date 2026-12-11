@@ -3,6 +3,8 @@
 // trusted (installing it on the server is the consent). Its `require` reaches Node's built-in
 // modules only: anything else had to be bundled. The contract's runtime half (pluginError,
 // mcpContent, …) is on globalThis.__trekServerPlugin, so a bundle imports the contract's types only.
+// The built-ins-only require is a packaging rule, not a sandbox: a bundle can still reach `module`,
+// `process` or `child_process` (e.g. via globalThis), so installing on the server is full trust.
 import { createRequire, isBuiltin } from 'node:module'
 import { compileFunction } from 'node:vm'
 import * as serverContract from '../../../src/shared/plugins/server.ts'
@@ -30,21 +32,26 @@ export function loadServerBundle(code: string, filename: string): ServerPlugin {
     }
     return requireHere(name)
   }
-  let run: (module: unknown, exports: unknown, require: unknown) => void
+  let run: (module: unknown, exports: unknown, require: unknown, __filename: unknown, __dirname: unknown) => void
   try {
-    run = compileFunction(code, ['module', 'exports', 'require'], { filename }) as typeof run
+    run = compileFunction(code, ['module', 'exports', 'require', '__filename', '__dirname'], { filename }) as typeof run
   } catch (err) {
     throw new Error(`its server.js does not compile: ${message(err)}`)
   }
   try {
-    run(module, module.exports, bundleRequire)
+    const slash = filename.lastIndexOf('/')
+    run(module, module.exports, bundleRequire, filename, slash > 0 ? filename.slice(0, slash) : '.')
   } catch (err) {
     throw new Error(`its server.js failed when loaded: ${message(err)}`)
   }
+  const isPlugin = (value: unknown): value is ServerPlugin => {
+    const candidate = value as Partial<ServerPlugin> | null
+    return !!candidate && typeof candidate === 'object' && typeof candidate.setup === 'function' && !!candidate.manifest && typeof candidate.manifest === 'object'
+  }
   const exported = module.exports as { default?: unknown } | null
-  const plugin = (exported && typeof exported === 'object' && 'default' in exported ? exported.default : exported) as Partial<ServerPlugin> | null
-  if (!plugin || typeof plugin !== 'object' || typeof plugin.setup !== 'function' || !plugin.manifest || typeof plugin.manifest !== 'object') {
+  const plugin = isPlugin(exported) ? exported : exported && typeof exported === 'object' ? exported.default : null
+  if (!isPlugin(plugin)) {
     throw new Error('its server.js does not export a plugin (an object with a manifest and a setup function)')
   }
-  return plugin as ServerPlugin
+  return plugin
 }
