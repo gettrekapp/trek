@@ -149,3 +149,41 @@ test('resolveSelection: an installed-only row can be chosen, and is the fallback
   assert.deepEqual(resolveSelection([], null, ['prapps']), { kind: 'plugin', id: 'prapps' })
   assert.equal(resolveSelection([], null, []), null)
 })
+
+import { installedDetailActions, installedServerSuffix } from '../src/renderer/src/plugins/pluginsTab.ts'
+
+const failedS = { state: 'failed', reason: 'setup threw', linked: false }
+
+test('installedRow: Retry is offered whenever the server half failed, with the failure in the line', () => {
+  const na = installedRow(feat, { allowance: 'notAllowed', serverName: 'Build box', server: failedS })
+  assert.equal(na.line, 'Installed on Build box · not allowed in this app · failed on the server')
+  assert.deepEqual(na.actions, ['allow', 'retry'])
+  const up = installedRow(feat, { allowance: 'updated', serverName: 'Build box', server: failedS })
+  assert.equal(up.line, 'Updated · allow again · failed on the server')
+  assert.deepEqual(up.actions, ['allow', 'retry'])
+})
+
+test('installedRow: linked shows on every row line', () => {
+  const linked = { state: 'running', linked: true }
+  assert.equal(installedRow(feat, { allowance: 'notAllowed', serverName: 'B', server: linked }).line, 'Installed on B · not allowed in this app · linked')
+  assert.equal(installedRow(feat, { allowance: 'updated', serverName: 'B', server: linked }).line, 'Updated · allow again · linked')
+  assert.equal(installedRow(feat, { allowance: 'noClient', serverName: 'B', server: { state: 'failed', reason: 'x', linked: true } }).line, 'Failed on the server: x · linked')
+  assert.equal(installedRow(feat, { allowance: 'allowed', serverName: 'B', load: { kind: 'failed', reason: 'boom' }, server: linked }).line, 'Could not load in this app: boom · linked')
+  assert.equal(installedRow(feat, { allowance: 'allowed', serverName: 'B', load: { kind: 'loading' }, server: linked }).line, 'Loading… · linked')
+  assert.equal(installedRow(feat, { allowance: 'notAllowed', serverName: 'B', server: { state: 'failed', reason: 'x', linked: true } }).line, 'Installed on B · not allowed in this app · linked · failed on the server')
+})
+
+test('installedServerSuffix: what a loaded feature row adds to its line', () => {
+  assert.equal(installedServerSuffix(undefined), '')
+  assert.equal(installedServerSuffix({ state: 'running', linked: false }), '')
+  assert.equal(installedServerSuffix({ state: 'running', linked: true }), ' · linked')
+  assert.equal(installedServerSuffix({ state: 'failed', linked: true }), ' · linked · failed on the server')
+})
+
+test('installedDetailActions: Retry whenever the server half failed, no duplicates', () => {
+  assert.deepEqual(installedDetailActions(['allow'], failedS), ['allow', 'retry'])
+  assert.deepEqual(installedDetailActions(['retry'], failedS), ['retry'])
+  assert.deepEqual(installedDetailActions([], failedS), ['retry'])
+  assert.deepEqual(installedDetailActions(['reload'], undefined), ['reload'])
+  assert.deepEqual(installedDetailActions([], { state: 'running', linked: false }), [])
+})

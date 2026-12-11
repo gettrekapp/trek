@@ -84,7 +84,12 @@ export function pluginGroups(inputs: readonly PluginRowInput[], projectName: str
   const groups: PluginGroup[] = []
   for (const id of ORDER) {
     const rows = inputs.filter((i) => i.status === id || (id === 'on' && i.status === 'legacy')).map(toRow)
-    if (rows.length > 0) groups.push({ id, heading: HEADINGS[id](rows.length, projectName), rows })
+    if (rows.length > 0)
+      groups.push({
+        id,
+        heading: HEADINGS[id](rows.length, projectName),
+        rows
+      })
   }
   return groups
 }
@@ -142,19 +147,54 @@ export interface InstalledRowInfo {
  */
 export function installedRow(feature: InstalledFeature, info: InstalledRowInfo): { id: string; name: string; line: string; actions: InstalledAction[] } {
   const base = { id: feature.id, name: feature.name }
-  if (info.allowance === 'notAllowed') return { ...base, line: `Installed on ${info.serverName || 'this server'} · not allowed in this app`, actions: ['allow'] }
-  if (info.allowance === 'updated') return { ...base, line: 'Updated · allow again', actions: ['allow'] }
-  if (info.server?.state === 'failed') return { ...base, line: `Failed on the server: ${info.server.reason ?? 'no reason given'}`, actions: ['retry'] }
-  if (info.load?.kind === 'failed') return { ...base, line: `Could not load in this app: ${info.load.reason}`, actions: ['reload'] }
-  if (info.load?.kind === 'loading' || info.load?.kind === 'stale') return { ...base, line: 'Loading…', actions: [] }
   const linked = info.server?.linked ? ' · linked' : ''
-  return { ...base, line: info.allowance === 'noClient' ? `Server only${linked}` : `Installed${linked}`, actions: [] }
+  const failed = info.server?.state === 'failed'
+  if (info.allowance === 'notAllowed' || info.allowance === 'updated') {
+    const head = info.allowance === 'notAllowed' ? `Installed on ${info.serverName || 'this server'} · not allowed in this app` : 'Updated · allow again'
+    return {
+      ...base,
+      line: head + installedServerSuffix(info.server),
+      actions: failed ? ['allow', 'retry'] : ['allow']
+    }
+  }
+  if (failed)
+    return {
+      ...base,
+      line: `Failed on the server: ${info.server?.reason ?? 'no reason given'}${linked}`,
+      actions: ['retry']
+    }
+  if (info.load?.kind === 'failed')
+    return {
+      ...base,
+      line: `Could not load in this app: ${info.load.reason}${linked}`,
+      actions: ['reload']
+    }
+  if (info.load?.kind === 'loading' || info.load?.kind === 'stale') return { ...base, line: `Loading…${linked}`, actions: [] }
+  return {
+    ...base,
+    line: info.allowance === 'noClient' ? `Server only${linked}` : `Installed${linked}`,
+    actions: []
+  }
+}
+
+/** What a row's line adds for its server half: " · linked", " · failed on the server". */
+export function installedServerSuffix(server: InstalledServerState | undefined): string {
+  return `${server?.linked ? ' · linked' : ''}${server?.state === 'failed' ? ' · failed on the server' : ''}`
+}
+
+/** The detail's buttons: the row's, and Retry whenever the server half failed (no duplicates). */
+export function installedDetailActions(rowActions: readonly InstalledAction[], server: InstalledServerState | undefined): InstalledAction[] {
+  return server?.state === 'failed' && !rowActions.includes('retry') ? [...rowActions, 'retry'] : [...rowActions]
 }
 
 /** An installed feature's detail: its version line and what its server half is doing (null: nothing to say). */
 export function installedDetail(feature: InstalledFeature, server: InstalledServerState | undefined): { version: string; server: string | null } {
   const version = `${feature.version} · Installed${server?.linked ? ' · linked' : ''}`
   if (server?.state === 'running') return { version, server: 'Its server half is running.' }
-  if (server?.state === 'failed') return { version, server: `Its server half failed: ${server.reason ?? 'no reason given'}` }
+  if (server?.state === 'failed')
+    return {
+      version,
+      server: `Its server half failed: ${server.reason ?? 'no reason given'}`
+    }
   return { version, server: null }
 }

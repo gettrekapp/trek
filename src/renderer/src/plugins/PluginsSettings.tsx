@@ -21,7 +21,9 @@ import { canInstallThemes } from './themeInstall'
 import { useInstalledStatus } from './useInstalledStatus'
 import {
   installedDetail,
+  installedDetailActions,
   installedRow,
+  installedServerSuffix,
   pluginDetailNote,
   pluginGroups,
   pluginSwitchLabel,
@@ -50,10 +52,24 @@ export function useInstalledFeatures(): InstalledFeature[] {
 
 const NO_ALLOWED: Readonly<Record<string, string>> = Object.freeze({})
 
-const ACTION_LABELS: Record<InstalledAction, string> = { allow: 'Allow', retry: 'Retry', reload: 'Reload' }
+const ACTION_LABELS: Record<InstalledAction, string> = {
+  allow: 'Allow',
+  retry: 'Retry',
+  reload: 'Reload'
+}
 
 /** An installed feature's buttons: each named for the plugin ("Allow PR Apps"). */
-function InstalledActions({ name, actions, busy, onAction }: { name: string; actions: readonly InstalledAction[]; busy: boolean; onAction: (action: InstalledAction) => void }): React.JSX.Element | null {
+function InstalledActions({
+  name,
+  actions,
+  busy,
+  onAction
+}: {
+  name: string
+  actions: readonly InstalledAction[]
+  busy: boolean
+  onAction: (action: InstalledAction) => void
+}): React.JSX.Element | null {
   if (actions.length === 0) return null
   return (
     <span className="plugins-row-actions">
@@ -116,9 +132,13 @@ export function PluginsSettings({ chosen, onChoose }: Props): React.JSX.Element 
   const allowed = (serverWindow && byServer && Object.hasOwn(byServer, serverWindow.serverEntryId) ? byServer[serverWindow.serverEntryId] : undefined) ?? NO_ALLOWED
   /** What an Allow, Retry or Reload last said, by plugin id (cleared when it is pressed again) */
   const [notices, setNotices] = useState<Readonly<Record<string, string>>>({})
-  /** The plugin whose Allow or Retry is out */
-  const [busy, setBusy] = useState<string | null>(null)
-  const pane = useListDetail({ hasSelection: chosen !== null, scroller: '.settings-scroll', selectedRow: '.plugins-row.selected .plugins-row-main' })
+  /** The plugins whose Allow or Retry is out */
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set())
+  const pane = useListDetail({
+    hasSelection: chosen !== null,
+    scroller: '.settings-scroll',
+    selectedRow: '.plugins-row.selected .plugins-row-main'
+  })
   const root = pane.root
 
   /** The plugin whose list switch was just flipped, and what to: until the next change of any row's group. */
@@ -145,17 +165,33 @@ export function PluginsSettings({ chosen, onChoose }: Props): React.JSX.Element 
   const legacyServer = welcome?.plugins === undefined
   const serverName = welcome?.serverName ?? ''
   const groups = pluginGroups(
-    entries.map((e) => ({ id: e.plugin.manifest.id, name: e.plugin.manifest.name, status: e.status, required: e.required })),
+    entries.map((e) => ({
+      id: e.plugin.manifest.id,
+      name: e.plugin.manifest.name,
+      status: e.status,
+      required: e.required
+    })),
     projectName,
     legacyServer
   )
+  // A loaded installed feature in a group: its server half's words join its line (built-ins' rows are untouched).
+  const installedIds = new Set(installed.map((f) => f.id))
+  const groupLine = (row: PluginRow): string | null => {
+    const suffix = installedIds.has(row.id) ? installedServerSuffix(serverStates[row.id]) : ''
+    return suffix ? `${row.line ?? ''}${suffix}`.replace(/^ · /, '') : row.line
+  }
   const listed = new Set(groups.flatMap((g) => g.rows.map((r) => r.id)))
   // The installed features with no row above: not allowed, updated, not loaded (yet), or server only.
   const installedRows = installed
     .filter((f) => !listed.has(f.id))
     .map((feature) => ({
       feature,
-      row: installedRow(feature, { allowance: featureAllowance(feature, Object.hasOwn(allowed, feature.id) ? allowed[feature.id] : undefined), serverName, load: loadStates[feature.id], server: serverStates[feature.id] })
+      row: installedRow(feature, {
+        allowance: featureAllowance(feature, Object.hasOwn(allowed, feature.id) ? allowed[feature.id] : undefined),
+        serverName,
+        load: loadStates[feature.id],
+        server: serverStates[feature.id]
+      })
     }))
   const selection = resolveSelection(
     groups,
@@ -179,15 +215,27 @@ export function PluginsSettings({ chosen, onChoose }: Props): React.JSX.Element 
     })
   const allow = async (feature: InstalledFeature): Promise<void> => {
     const sha = feature.clientSha256
-    if (!serverWindow || !sha) return
+    if (!sha) return
+    if (!serverWindow) {
+      setNotice(feature.id, 'Open a project on this server to allow plugins.')
+      return
+    }
     const entryId = serverWindow.serverEntryId
     if (!(await window.api.confirm(allowConfirm(feature, serverName)))) return
+    // Count the server's entries first: past the cap the hash is not stored, which is the one cause worth naming.
+    const before = byServer && Object.hasOwn(byServer, entryId) ? byServer[entryId] : undefined
+    const atCap = before !== undefined && Object.keys(before).length >= MAX_ALLOWED_PER_SERVER && !Object.hasOwn(before, feature.id)
     try {
-      const next = await window.api.appSettings.update({ allowedPlugins: { [entryId]: { [feature.id]: sha } } })
+      const next = await window.api.appSettings.update({
+        allowedPlugins: { [entryId]: { [feature.id]: sha } }
+      })
       // The app keeps at most MAX_ALLOWED_PER_SERVER plugins per server: past that, the hash was not stored.
       const kept = next.allowedPlugins && Object.hasOwn(next.allowedPlugins, entryId) ? next.allowedPlugins[entryId] : undefined
       if (!kept || !Object.hasOwn(kept, feature.id) || kept[feature.id] !== sha) {
-        setNotice(feature.id, `Could not keep ${feature.name} allowed: this app already allows ${MAX_ALLOWED_PER_SERVER} plugins for this server.`)
+        setNotice(
+          feature.id,
+          atCap ? `Could not keep ${feature.name} allowed: this app already allows ${MAX_ALLOWED_PER_SERVER} plugins for this server.` : `Could not keep ${feature.name} allowed in this app.`
+        )
       }
     } catch (err) {
       setNotice(feature.id, `Could not allow ${feature.name}. (${err instanceof Error ? err.message : String(err)})`)
@@ -199,8 +247,13 @@ export function PluginsSettings({ chosen, onChoose }: Props): React.JSX.Element 
       featureLoads.retry(feature.id)
       return
     }
-    setBusy(feature.id)
-    const done = (): void => setBusy((b) => (b === feature.id ? null : b))
+    setBusy((b) => new Set(b).add(feature.id))
+    const done = (): void =>
+      setBusy((b) => {
+        const next = new Set(b)
+        next.delete(feature.id)
+        return next
+      })
     if (action === 'allow') void allow(feature).finally(done)
     else
       retry(feature.id)
@@ -218,7 +271,12 @@ export function PluginsSettings({ chosen, onChoose }: Props): React.JSX.Element 
   }
 
   const Settings = selectedEntry && pluginActive(selectedEntry.status) ? selectedEntry.plugin.slots?.settings : undefined
-  const note = selectedEntry ? pluginDetailNote(selectedEntry.status, { required: selectedEntry.required, offersAgents: agentPlugins.has(selectedEntry.plugin.manifest.id) }) : null
+  const note = selectedEntry
+    ? pluginDetailNote(selectedEntry.status, {
+        required: selectedEntry.required,
+        offersAgents: agentPlugins.has(selectedEntry.plugin.manifest.id)
+      })
+    : null
   const switchLabel = selectedRow ? pluginSwitchLabel(selectedRow.status, projectName, selectedEntry?.required === true) : ''
   // A label only around a switch that works: with none, or a disabled one, the words are not a control's.
   const working = selectedRow?.control === 'switch'
@@ -239,7 +297,7 @@ export function PluginsSettings({ chosen, onChoose }: Props): React.JSX.Element 
                   <PluginIcon name={row.name} />
                   <span className="plugins-row-text">
                     <span className="plugins-row-name">{row.name}</span>
-                    {row.line && <span className="plugins-row-line">{row.line}</span>}
+                    {groupLine(row) && <span className="plugins-row-line">{groupLine(row)}</span>}
                   </span>
                 </button>
                 <PluginSwitch row={row} onChange={(enabled) => flip(row.id, enabled)} />
@@ -260,10 +318,14 @@ export function PluginsSettings({ chosen, onChoose }: Props): React.JSX.Element 
                   <span className="plugins-row-text">
                     <span className="plugins-row-name">{row.name}</span>
                     <span className="plugins-row-line">{row.line}</span>
-                    {notices[row.id] && <span className="plugins-row-line plugins-row-notice">{notices[row.id]}</span>}
+                    {notices[row.id] && (
+                      <span className="plugins-row-line plugins-row-notice" role="status">
+                        {notices[row.id]}
+                      </span>
+                    )}
                   </span>
                 </button>
-                <InstalledActions name={row.name} actions={row.actions} busy={busy === row.id} onAction={(action) => act(feature, action)} />
+                <InstalledActions name={row.name} actions={row.actions} busy={busy.has(row.id)} onAction={(action) => act(feature, action)} />
                 <span className="list-detail-chevron plugins-chevron" aria-hidden="true">
                   ›
                 </span>
@@ -285,7 +347,9 @@ export function PluginsSettings({ chosen, onChoose }: Props): React.JSX.Element 
             <div className="plugins-detail-text">
               <h3>
                 {selectedRow.name}{' '}
-                <span className="plugins-version">{selectedFeature ? installedDetail(selectedFeature, serverStates[selectedFeature.id]).version : `${selectedEntry.plugin.manifest.version} · Built in`}</span>
+                <span className="plugins-version">
+                  {selectedFeature ? installedDetail(selectedFeature, serverStates[selectedFeature.id]).version : `${selectedEntry.plugin.manifest.version} · Built in`}
+                </span>
               </h3>
               <p className="settings-desc">{selectedEntry.plugin.manifest.description}</p>
             </div>
@@ -295,7 +359,16 @@ export function PluginsSettings({ chosen, onChoose }: Props): React.JSX.Element 
             </SwitchWrap>
           </div>
           {note && <p className="settings-desc plugins-note">{note}</p>}
-          {selectedFeature && <InstalledServerLine feature={selectedFeature} server={installedDetail(selectedFeature, serverStates[selectedFeature.id]).server} actions={serverStates[selectedFeature.id]?.state === 'failed' ? ['retry'] : []} notice={notices[selectedFeature.id]} busy={busy === selectedFeature.id} onAction={(action) => act(selectedFeature, action)} />}
+          {selectedFeature && (
+            <InstalledServerLine
+              feature={selectedFeature}
+              server={installedDetail(selectedFeature, serverStates[selectedFeature.id]).server}
+              actions={installedDetailActions([], serverStates[selectedFeature.id])}
+              notice={notices[selectedFeature.id]}
+              busy={busy.has(selectedFeature.id)}
+              onAction={(action) => act(selectedFeature, action)}
+            />
+          )}
           {/* The plugin's own section: its heading is the detail's, so the stylesheet hides it. */}
           {Settings && (
             <div className="plugin-settings">
@@ -316,22 +389,22 @@ export function PluginsSettings({ chosen, onChoose }: Props): React.JSX.Element 
             <PluginIcon name={selectedInstalledOnly.row.name} large />
             <div className="plugins-detail-text">
               <h3>
-                {selectedInstalledOnly.row.name}{' '}
-                <span className="plugins-version">{installedDetail(selectedInstalledOnly.feature, serverStates[selectedInstalledOnly.feature.id]).version}</span>
+                {selectedInstalledOnly.row.name} <span className="plugins-version">{installedDetail(selectedInstalledOnly.feature, serverStates[selectedInstalledOnly.feature.id]).version}</span>
               </h3>
               {selectedInstalledOnly.feature.description && <p className="settings-desc">{selectedInstalledOnly.feature.description}</p>}
             </div>
           </div>
           {/* The row's own line where it is about this app (allowing, loading); its server half has its own line below. */}
-          {!selectedInstalledOnly.row.actions.includes('retry') && (selectedInstalledOnly.row.actions.length > 0 || loadStates[selectedInstalledOnly.feature.id] !== undefined) && (
-            <p className="settings-desc plugins-note">{selectedInstalledOnly.row.line}</p>
-          )}
+          {!(selectedInstalledOnly.row.actions.length === 1 && selectedInstalledOnly.row.actions[0] === 'retry') &&
+            (selectedInstalledOnly.row.actions.length > 0 || loadStates[selectedInstalledOnly.feature.id] !== undefined) && (
+              <p className="settings-desc plugins-note">{selectedInstalledOnly.row.line}</p>
+            )}
           <InstalledServerLine
             feature={selectedInstalledOnly.feature}
             server={installedDetail(selectedInstalledOnly.feature, serverStates[selectedInstalledOnly.feature.id]).server}
-            actions={selectedInstalledOnly.row.actions}
+            actions={installedDetailActions(selectedInstalledOnly.row.actions, serverStates[selectedInstalledOnly.feature.id])}
             notice={notices[selectedInstalledOnly.feature.id]}
-            busy={busy === selectedInstalledOnly.feature.id}
+            busy={busy.has(selectedInstalledOnly.feature.id)}
             onAction={(action) => act(selectedInstalledOnly.feature, action)}
           />
         </section>
