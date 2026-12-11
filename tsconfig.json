@@ -12,7 +12,8 @@
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
     "resolveJsonModule": true,
-    "types": ["node"]
+    "types": ["node"],
+    "paths": { "@gettrek/plugin-sdk/*": ["./packages/plugin-sdk/src/*.ts"] }
   },
   "include": ["src", "plugins"],
   // The project bot's Electron wiring, dormant until phase 5 ports the bot onto trek-server: it
