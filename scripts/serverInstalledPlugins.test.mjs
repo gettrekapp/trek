@@ -48,7 +48,7 @@ test('add writes the two files, lists the plugin with its hash, and a new store 
   assert.deepEqual(store.presence(), [
     { id: 'solarized', version: '1.0.0', defaultEnabled: false, type: 'theme', name: 'solarized', description: 'A theme.', contract: 1, sha256: added.sha256 }
   ])
-  assert.deepEqual(store.bundle('solarized'), { sha256: added.sha256, client: 'export default { a: 1 }' })
+  assert.deepEqual(store.bundle('solarized'), { sha256: added.sha256, client: 'export default { a: 1 }', manifest: { id: 'solarized', version: '1.0.0', name: 'solarized', description: 'A theme.', type: 'theme', contract: 1, defaultEnabled: false } })
   assert.equal(store.bundle('nope'), undefined)
   assert.deepEqual(s.make().presence(), store.presence(), 'read back at start')
   assert.deepEqual(readdirSync(s.dir), ['solarized'], 'no temporary folder is left')
@@ -412,7 +412,7 @@ test('add: a replacement that cannot be moved into place puts the old plugin bac
   assert.throws(() => store.add(pkg('solarized', 'export default 2', { version: '2.0.0' })), /EPERM/)
   restore()
   assert.deepEqual(store.list(), [old])
-  assert.deepEqual(store.bundle('solarized'), { sha256: sha('export default 1'), client: 'export default 1' })
+  assert.deepEqual(store.bundle('solarized'), { sha256: sha('export default 1'), client: 'export default 1', manifest: { id: 'solarized', version: '1.0.0', name: 'solarized', description: 'A theme.', type: 'theme', contract: 1, defaultEnabled: false } })
   assert.deepEqual(readdirSync(s.dir), ['solarized'], 'neither the staged folder nor the one that stepped aside is left')
   assert.equal(JSON.parse(readFileSync(join(s.dir, 'solarized', 'manifest.json'), 'utf8')).version, '1.0.0')
   assert.equal(store.rescan(), false, 'the folder is as it was known')
@@ -464,10 +464,10 @@ test('bundle: a client.js edited in place is noticed: the new hash, the listener
   store.onChange((ids) => heard.push(ids))
   writeFileSync(join(s.dir, 'solarized', 'client.js'), 'export default 2')
   assert.equal(store.presence()[0].sha256, sha('export default 1'), 'not known yet')
-  assert.deepEqual(store.bundle('solarized'), { sha256: sha('export default 2'), client: 'export default 2' })
+  assert.deepEqual(store.bundle('solarized'), { sha256: sha('export default 2'), client: 'export default 2', manifest: { id: 'solarized', version: '1.0.0', name: 'solarized', description: 'A theme.', type: 'theme', contract: 1, defaultEnabled: false } })
   assert.deepEqual(heard, [['solarized']])
   assert.equal(store.presence()[0].sha256, sha('export default 2'))
-  assert.deepEqual(store.bundle('solarized'), { sha256: sha('export default 2'), client: 'export default 2' })
+  assert.deepEqual(store.bundle('solarized'), { sha256: sha('export default 2'), client: 'export default 2', manifest: { id: 'solarized', version: '1.0.0', name: 'solarized', description: 'A theme.', type: 'theme', contract: 1, defaultEnabled: false } })
   assert.equal(heard.length, 1, 'the same bytes again are no change')
 })
 

@@ -1318,7 +1318,7 @@ project's `plugins` setting turns it on.
 
 | Method | Params | Result |
 |---|---|---|
-| `plugins.bundle` | `{id}` | `{sha256, client}`: the client bundle's text as it is now, and its hash. A feature plugin with no `client.js` answers `NOT_FOUND` (`No installed plugin with id "<id>"`) |
+| `plugins.bundle` | `{id}` | `{sha256, client, manifest}`: the client bundle's text as it is now, its hash, and the plugin's stored, checked manifest (what `plugins.install` kept), which a client uses as the plugin's manifest. A feature plugin with no `client.js` answers `NOT_FOUND` (`No installed plugin with id "<id>"`) |
 | `plugins.install` | `{url}` or `{package}` (a `.trekplugin`'s text): one of the two | The plugin's welcome entry. Replaces an installed plugin of the same id |
 | `plugins.remove` | `{id}` | `{}` |
 | `plugins.status` | `{}` | `{plugins: [{id, version, state, reason?, linked, clientSha256?, serverSha256?}]}`: each installed plugin; `state` is `running` (its server half is set up), `failed` (with `reason`), `clientOnly` (a feature plugin with no server.js) or `theme` |

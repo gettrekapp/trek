@@ -46,8 +46,8 @@ export interface InstalledPlugins {
   link(id: string, folder: string): InstalledPlugin
   /** False when no plugin has the id */
   remove(id: string): boolean
-  /** client.js as it is now, with its hash. One edited in place since the last scan is a change (the listeners are told); undefined when it can no longer be installed. */
-  bundle(id: string): { sha256: string; client: string } | undefined
+  /** client.js as it is now, with its hash and the plugin's checked manifest. One edited in place since the last scan is a change (the listeners are told); undefined when it can no longer be installed. */
+  bundle(id: string): { sha256: string; client: string; manifest: PluginManifest } | undefined
   /** server.js as it is now, with its hash; undefined when it has none, or the file no longer has the listed hash (the next scan decides) */
   serverCode(id: string): { sha256: string; code: string } | undefined
   /** Reads the folder again; true (and the listeners are told) when it differs from what was known */
@@ -458,8 +458,9 @@ export function createInstalledPlugins(options: InstalledPluginsOptions): Instal
       // whether it is still a plugin, and the listeners hear of the new hash.
       if (sha256 !== plugin.sha256) adopt(scan())
       // The scan checked the bytes that have this hash. Changed again meanwhile: the asker asks again.
-      if (!bytes || known.get(id)?.sha256 !== sha256) return undefined
-      return { sha256, client: bytes.toString('utf8') }
+      const current = known.get(id)
+      if (!bytes || !current || current.sha256 !== sha256) return undefined
+      return { sha256, client: bytes.toString('utf8'), manifest: current.manifest }
     },
     serverCode(id) {
       const plugin = known.get(id)

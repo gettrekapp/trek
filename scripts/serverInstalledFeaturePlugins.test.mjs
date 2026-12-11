@@ -231,3 +231,16 @@ test('a folder source whose server.js is a dangling link is refused, not read as
   symlinkSync(join(s.root, 'nowhere.js'), join(folder, 'server.js'))
   await assert.rejects(readPluginSource(folder, fetch), /cannot be read/)
 })
+
+test('bundle carries the checked manifest beside the client bundle', (t) => {
+  const s = setup(t)
+  const store = s.make()
+  store.add(pkg({ projectSettings: { prappsUrl: 'string' } }, { client: 'export default {}' }))
+  const bundle = store.bundle('prapps')
+  assert.equal(typeof bundle.client, 'string')
+  assert.match(bundle.sha256, /^[0-9a-f]{64}$/)
+  assert.equal(bundle.manifest.id, 'prapps')
+  assert.equal(bundle.manifest.type, 'feature')
+  assert.deepEqual(bundle.manifest.projectSettings, { prappsUrl: 'string' })
+  assert.equal(bundle.manifest.defaultEnabled, false)
+})
