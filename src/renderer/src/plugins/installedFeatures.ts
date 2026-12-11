@@ -23,18 +23,25 @@ export interface InstalledFeature {
 const MAX_NAME_CHARS = 64
 const MAX_DESCRIPTION_CHARS = 300
 const clamp = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
+/** An installed plugin's name as Settings shows it: server data, clamped */
+export const clampFeatureName = (name: string): string => clamp(name, MAX_NAME_CHARS)
+/** An installed plugin's description as Settings shows it: server data, clamped */
+export const clampFeatureDescription = (description: string): string => clamp(description, MAX_DESCRIPTION_CHARS)
 
-/** The server's installed feature plugins, in its order. */
-export function installedFeatures(presence: readonly PluginPresence[] | undefined): InstalledFeature[] {
+/**
+ * The server's installed feature plugins, in its order. One with the id of a built-in client plugin
+ * (`builtinIds`) is left out: the app's built-in is the plugin of that id here.
+ */
+export function installedFeatures(presence: readonly PluginPresence[] | undefined, builtinIds?: ReadonlySet<string>): InstalledFeature[] {
   const out: InstalledFeature[] = []
   for (const p of presence ?? []) {
-    if (p.type !== 'feature') continue
+    if (p.type !== 'feature' || builtinIds?.has(p.id) === true) continue
     const client = p.clientSha256 ?? p.sha256
     out.push({
       id: p.id,
       version: p.version,
-      name: clamp(p.name?.trim() || p.id, MAX_NAME_CHARS),
-      description: clamp(p.description?.trim() ?? '', MAX_DESCRIPTION_CHARS),
+      name: clampFeatureName(p.name?.trim() || p.id),
+      description: clampFeatureDescription(p.description?.trim() ?? ''),
       contract: p.contract,
       ...(client !== undefined ? { clientSha256: client } : {}),
       ...(p.serverSha256 !== undefined ? { serverSha256: p.serverSha256 } : {}),

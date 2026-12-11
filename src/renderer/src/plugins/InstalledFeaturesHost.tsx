@@ -8,7 +8,7 @@ import { useAppSettings } from '../useAppSettings'
 import { installedFeatures } from './installedFeatures'
 import { exposePluginGlobals } from './pluginGlobals'
 import { welcomeKey } from './PluginHost'
-import { featureLoads, setFeatureBackend } from './windowPlugins'
+import { BUILTIN_CLIENT_PLUGIN_IDS, featureLoads, setFeatureBackend } from './windowPlugins'
 
 const NONE: Readonly<Record<string, string>> = Object.freeze({})
 
@@ -24,7 +24,7 @@ export function InstalledFeaturesHost(): null {
     exposePluginGlobals()
     setFeatureBackend(backend)
     const presence = backend.plugins.projectId ? backend.plugins.welcome()?.plugins : undefined
-    featureLoads.sync(backend, installedFeatures(presence), allowed)
+    featureLoads.sync(backend, installedFeatures(presence, BUILTIN_CLIENT_PLUGIN_IDS), allowed)
     // `welcome` stands for the server's list, `allowedKey` for `allowed`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [backend, welcome, allowedKey])

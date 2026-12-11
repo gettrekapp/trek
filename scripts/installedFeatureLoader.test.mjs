@@ -124,3 +124,16 @@ test('the manifest copy freezes its projectSettings too', async () => {
   const { plugin } = await loadInstalledFeature(feature, sha256, deps)
   assert.ok(Object.isFrozen(plugin.manifest.projectSettings))
 })
+
+test("the manifest copy's name and description are clamped as installed rows are (64 / 300 characters)", async () => {
+  const { feature, sha256, deps } = await fixture()
+  const long = { ...SERVER_MANIFEST, name: 'n'.repeat(200), description: 'd'.repeat(1000) }
+  deps.request = async () => ({ sha256, client: bundleOf(), manifest: long })
+  const { plugin } = await loadInstalledFeature(feature, sha256, deps)
+  assert.equal(plugin.manifest.name.length, 64)
+  assert.ok(plugin.manifest.name.endsWith('…'))
+  assert.equal(plugin.manifest.description.length, 300)
+  assert.ok(Object.isFrozen(plugin.manifest))
+  const short = await fixture()
+  assert.equal((await loadInstalledFeature(short.feature, short.sha256, short.deps)).plugin.manifest.name, 'PR Apps')
+})

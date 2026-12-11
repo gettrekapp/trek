@@ -169,7 +169,9 @@ export function installedRow(feature: InstalledFeature, info: InstalledRowInfo):
       line: `Could not load in this app: ${info.load.reason}${linked}`,
       actions: ['reload']
     }
-  if (info.load?.kind === 'loading' || info.load?.kind === 'stale') return { ...base, line: `Loading…${linked}`, actions: [] }
+  // Stale: the server's copy changed while it loaded (it loads again by itself on the next list; Reload now).
+  if (info.load?.kind === 'stale') return { ...base, line: `Changing on the server…${linked}`, actions: ['reload'] }
+  if (info.load?.kind === 'loading') return { ...base, line: `Loading…${linked}`, actions: [] }
   return {
     ...base,
     line: info.allowance === 'noClient' ? `Server only${linked}` : `Installed${linked}`,

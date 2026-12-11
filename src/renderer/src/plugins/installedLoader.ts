@@ -4,7 +4,7 @@
 // check of the default export. Pure but for the default importer: imported by tests.
 import type { ClientPlugin } from '../../../shared/plugins/client.ts'
 import { PLUGIN_CONTRACT_VERSION, PLUGIN_ID_RE, type PluginManifest } from '../../../shared/plugins/manifest.ts'
-import { markInstalled, type InstalledFeature } from './installedFeatures.ts'
+import { clampFeatureDescription, clampFeatureName, markInstalled, type InstalledFeature } from './installedFeatures.ts'
 import type { InstalledTheme } from './theme.ts'
 
 export type LoadResult =
@@ -255,7 +255,12 @@ function plainFeature(plugin: Record<string, unknown>, manifest: PluginManifest)
   const prProvider = plugin.prProvider
   if (prProvider != null && !isObject(prProvider)) return 'its prProvider is not an object'
   const copy: ClientPlugin = Object.freeze({
-    manifest: Object.freeze({ ...manifest, ...(manifest.projectSettings ? { projectSettings: Object.freeze({ ...manifest.projectSettings }) } : {}) }) as ClientPlugin['manifest'],
+    // Name and description clamped as the installed rows' are: Settings shows them.
+    manifest: Object.freeze({
+      ...manifest,
+      name: clampFeatureName(typeof manifest.name === 'string' ? manifest.name : manifest.id),
+      description: clampFeatureDescription(typeof manifest.description === 'string' ? manifest.description : ''),
+      ...(manifest.projectSettings ? { projectSettings: Object.freeze({ ...manifest.projectSettings }) } : {}) }) as ClientPlugin['manifest'],
     ...(Runtime != null ? { Runtime: Runtime as NonNullable<ClientPlugin['Runtime']> } : {}),
     slots: Object.freeze(copied) as ClientPlugin['slots'],
     ...(ticketProvider != null ? { ticketProvider: ticketProvider as unknown as NonNullable<ClientPlugin['ticketProvider']> } : {}),

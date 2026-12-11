@@ -100,3 +100,9 @@ test('installedFeatureStatus: a listed feature is on or off by the project setti
   // A server-only feature (no client hash) has a status too.
   assert.equal(installedFeatureStatus('srv', { plugins: [feature({ id: 'srv', sha256: undefined, clientSha256: undefined })] }, { srv: { enabled: true } }), 'on')
 })
+
+test("installedFeatures: a feature with a built-in client plugin's id is left out where the built-in ids are given", () => {
+  const presence = [feature(), feature({ id: 'voice' })]
+  assert.deepEqual(installedFeatures(presence).map((f) => f.id), ['prapps', 'voice'])
+  assert.deepEqual(installedFeatures(presence, new Set(['voice', 'linear'])).map((f) => f.id), ['prapps'])
+})

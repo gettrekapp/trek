@@ -188,6 +188,13 @@ test('installedDetailActions: Retry whenever the server half failed, no duplicat
   assert.deepEqual(installedDetailActions([], { state: 'running', linked: false }), [])
 })
 
+test('installedRow: a stale load offers Reload and says it is changing on the server', () => {
+  const row = installedRow(feat, { allowance: 'allowed', serverName: 'B', load: { kind: 'stale' } })
+  assert.equal(row.line, 'Changing on the server…')
+  assert.deepEqual(row.actions, ['reload'])
+  assert.deepEqual(installedRow(feat, { allowance: 'allowed', serverName: 'B', load: { kind: 'loading' } }).actions, [])
+})
+
 import { installedSwitchRow, installedSwitchNote } from '../src/renderer/src/plugins/pluginsTab.ts'
 
 test("installedSwitchRow: an installed-only feature's project switch: working while listed, disabled once missing, none before a welcome", () => {

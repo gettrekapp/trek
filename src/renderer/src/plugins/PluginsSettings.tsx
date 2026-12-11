@@ -16,7 +16,7 @@ import { MAX_ALLOWED_PER_SERVER } from '../../../shared/appSettings'
 import { PluginScope, usePluginEntries, welcomeKey, type PluginEntry } from './PluginHost'
 import { installedFeatureStatus, pluginActive, type PluginStatus } from './presence'
 import { allowConfirm, featureAllowance, installedFeatures, isInstalledPlugin, type InstalledFeature } from './installedFeatures'
-import { featureLoads } from './windowPlugins'
+import { BUILTIN_CLIENT_PLUGIN_IDS, featureLoads } from './windowPlugins'
 import { ThemeInstallRow } from './ThemeInstallRow'
 import { canInstallThemes } from './themeInstall'
 import { useInstalledStatus } from './useInstalledStatus'
@@ -41,12 +41,12 @@ export function hasPluginSettings(entries: readonly PluginEntry[], installed: re
   return installed.length > 0 || (entries.length > 0 && !entries.every((e) => e.status === 'unknown'))
 }
 
-/** The window's server's installed feature plugins (none in an empty window), following its list. */
+/** The window's server's installed feature plugins (none in an empty window, none with a built-in's id), following its list. */
 export function useInstalledFeatures(): InstalledFeature[] {
   const backend = useSyncExternalStore(subscribeBackend, getBackend)
   const key = useSyncExternalStore(subscribeBackend, welcomeKey)
   return useMemo(
-    () => installedFeatures(backend.plugins.projectId ? backend.plugins.welcome()?.plugins : undefined),
+    () => installedFeatures(backend.plugins.projectId ? backend.plugins.welcome()?.plugins : undefined, BUILTIN_CLIENT_PLUGIN_IDS),
     // `key` stands for the welcome, which the backend holds.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [backend, key]

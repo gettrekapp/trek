@@ -6,6 +6,9 @@ import { createFeatureLoads } from './featureLoads.ts'
 import { loadInstalledFeature } from './installedLoader.ts'
 import type { WindowBackend } from '../backend'
 
+/** The built-in client plugins' ids: an installed feature can't take one in this app (installedFeatures). */
+export const BUILTIN_CLIENT_PLUGIN_IDS: ReadonlySet<string> = new Set(BUILTIN_CLIENT_PLUGINS.map((p) => p.manifest.id))
+
 let current: WindowBackend | null = null
 
 export const featureLoads = createFeatureLoads({
