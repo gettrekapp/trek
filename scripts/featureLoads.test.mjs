@@ -83,3 +83,52 @@ test('retry loads a failed feature again', async () => {
   await settle()
   assert.equal(calls.length, 2)
 })
+
+test('a stale result is loaded again by the next sync with the same inputs', async () => {
+  let n = 0
+  const loads = createFeatureLoads({
+    load: async (feature) => (++n === 1 ? { kind: 'stale' } : { kind: 'loaded', plugin: { manifest: { id: feature.id, version: feature.version } } })
+  })
+  const backend = {}
+  loads.sync(backend, [f('one')], { one: A })
+  await settle()
+  assert.deepEqual(loads.states().one, { kind: 'stale' })
+  loads.sync(backend, [f('one')], { one: A })
+  await settle()
+  assert.equal(n, 2)
+  assert.deepEqual(loads.plugins().map((p) => p.manifest.id), ['one'])
+})
+
+test('a listener that throws does not stop the others hearing', async () => {
+  const { loads } = harness()
+  const origError = console.error
+  console.error = () => {}
+  try {
+    let heard = 0
+    loads.subscribe(() => {
+      throw new Error('boom')
+    })
+    loads.subscribe(() => heard++)
+    loads.sync({}, [f('one')], { one: A })
+    await settle()
+    assert.ok(heard >= 1)
+    assert.deepEqual(loads.plugins().map((p) => p.manifest.id), ['one'])
+  } finally {
+    console.error = origError
+  }
+})
+
+test('a backend switch mid-load drops the late settle of the old backend', async () => {
+  const releases = []
+  const loads = createFeatureLoads({ load: () => new Promise((r) => releases.push(r)) })
+  const plugin = (name) => ({ kind: 'loaded', plugin: { manifest: { id: 'one', version: '1.0.0', name } } })
+  loads.sync({}, [f('one')], { one: A })
+  loads.sync({}, [f('one')], { one: A })
+  assert.equal(releases.length, 2)
+  releases[0](plugin('from A'))
+  await settle()
+  assert.deepEqual(loads.plugins(), [])
+  releases[1](plugin('from B'))
+  await settle()
+  assert.deepEqual(loads.plugins().map((p) => p.manifest.name), ['from B'])
+})

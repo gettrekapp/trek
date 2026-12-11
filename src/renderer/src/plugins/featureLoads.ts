@@ -51,7 +51,13 @@ export function createFeatureLoads(deps: { load(feature: InstalledFeature, allow
     if (samePlugins && sameStates) return
     if (!samePlugins) pluginsSnapshot = Object.freeze(plugins)
     if (!sameStates) statesSnapshot = Object.freeze(states)
-    for (const listener of [...listeners]) listener()
+    for (const listener of [...listeners]) {
+      try {
+        listener()
+      } catch (err) {
+        console.error('a feature-load listener threw', err)
+      }
+    }
   }
 
   const start = (feature: InstalledFeature, sha: string): void => {
@@ -84,7 +90,8 @@ export function createFeatureLoads(deps: { load(feature: InstalledFeature, allow
       for (const id of [...slots.keys()]) {
         const f = wanted.get(id)
         const slot = slots.get(id)!
-        if (!f || slot.sha !== f.clientSha256 || slot.version !== f.version) slots.delete(id)
+        // A stale slot goes too, so this list's sync loads it again.
+        if (!f || slot.sha !== f.clientSha256 || slot.version !== f.version || slot.result.kind === 'stale') slots.delete(id)
       }
       for (const [id, f] of wanted) if (!slots.has(id)) start(f, f.clientSha256!)
       publish()

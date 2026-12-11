@@ -95,3 +95,18 @@ test('two loads at once share one fetch', async () => {
   assert.equal(a.plugin, b.plugin)
   assert.equal(deps.pending.size, 0)
 })
+
+test('a slot is checked by its name: an object where a component belongs is refused, a bare function where an object belongs too', async () => {
+  const bad = await fixture(bundleOf().replace('settings: Chip', 'settings: {}'))
+  assert.match((await loadInstalledFeature(bad.feature, bad.sha256, bad.deps)).reason, /settings/)
+  const fn = await fixture(bundleOf().replace('settings: Chip', 'worktreeMenu: Chip'))
+  assert.match((await loadInstalledFeature(fn.feature, fn.sha256, fn.deps)).reason, /worktreeMenu/)
+  const ok = await fixture(bundleOf().replace('settings: Chip', 'worktreeMenu: { items(){}, subscribe(){} }'))
+  assert.equal((await loadInstalledFeature(ok.feature, ok.sha256, ok.deps)).kind, 'loaded')
+})
+
+test('the manifest copy freezes its projectSettings too', async () => {
+  const { feature, sha256, deps } = await fixture()
+  const { plugin } = await loadInstalledFeature(feature, sha256, deps)
+  assert.ok(Object.isFrozen(plugin.manifest.projectSettings))
+})

@@ -227,8 +227,10 @@ async function fetchAndImport(theme: InstalledTheme, deps: LoaderDeps, cache: Ma
   }
 }
 
-/** A slot is a component, or (worktreeSide, worktreePanel, worktreeMenu, sessionTabs, legacyTeardown) an object the window reads. */
-const isSlot = (value: unknown): boolean => isComponent(value) || isObject(value)
+/** The slots (ClientPlugin['slots']) whose value is an object the window reads; every other slot is a component. */
+const OBJECT_SLOTS = new Set(['worktreeSide', 'worktreePanel', 'worktreeMenu', 'sessionTabs', 'repoSettings'])
+/** By name: an object slot is an object (a bare function is not one), any other, and any unknown name, a component. */
+const isSlot = (name: string, value: unknown): boolean => (OBJECT_SLOTS.has(name) ? isObject(value) && typeof value !== 'function' : isComponent(value))
 
 /**
  * The window's copy of a bundle's feature plugin, or why it is not one: the server's checked
@@ -245,7 +247,7 @@ function plainFeature(plugin: Record<string, unknown>, manifest: PluginManifest)
   for (const name of Object.keys(slots ?? {})) {
     const slot = (slots as Record<string, unknown>)[name]
     if (slot == null) continue
-    if (!isSlot(slot)) return `its ${clamp(name, MAX_NAME)} slot is not a component`
+    if (!isSlot(name, slot)) return `its ${clamp(name, MAX_NAME)} slot is not ${OBJECT_SLOTS.has(name) ? 'an object' : 'a component'}`
     copied[name] = slot
   }
   const ticketProvider = plugin.ticketProvider
@@ -253,7 +255,7 @@ function plainFeature(plugin: Record<string, unknown>, manifest: PluginManifest)
   const prProvider = plugin.prProvider
   if (prProvider != null && !isObject(prProvider)) return 'its prProvider is not an object'
   const copy: ClientPlugin = Object.freeze({
-    manifest: Object.freeze({ ...manifest }) as ClientPlugin['manifest'],
+    manifest: Object.freeze({ ...manifest, ...(manifest.projectSettings ? { projectSettings: Object.freeze({ ...manifest.projectSettings }) } : {}) }) as ClientPlugin['manifest'],
     ...(Runtime != null ? { Runtime: Runtime as NonNullable<ClientPlugin['Runtime']> } : {}),
     slots: Object.freeze(copied) as ClientPlugin['slots'],
     ...(ticketProvider != null ? { ticketProvider: ticketProvider as unknown as NonNullable<ClientPlugin['ticketProvider']> } : {}),
