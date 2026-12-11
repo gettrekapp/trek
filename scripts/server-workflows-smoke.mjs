@@ -41,6 +41,8 @@
 // Stack slots (section 12; a stub stack.sh whose `up` is a sleep, a stub docker, TREK_STACK_REGISTRY in the temp dir; skipped on Windows):
 // with maxRunningStacks 1, a run's Start stack takes the slot, a second run waits first in line (stackSlot), the first run
 // ending stops its stack (a note) and the second takes the slot; a cancelled run stops the stack it started.
+// Run handling (section 13), saved and run through the server: a Wait step paused (the run holds after it), Mark complete on
+// the Wait, resumed; a Run command that fails, fixed in the workflow, then Run from here succeeds on version 2.
 //
 // Prints SERVER WORKFLOWS SMOKE PASS (n checks) or SERVER WORKFLOWS SMOKE FAIL and exits 0 or 1.
 import './smokeGh.mjs'
@@ -1428,6 +1430,44 @@ try {
       }
     }
     check('no stub stack `up` is left running', [upPids.size, await until(async () => [...upPids].filter(aliveNow).length, 0, 15_000)], [2, 0])
+  }
+
+  // ---- 13. Run handling: pause, Mark complete, Run from here ------------------------------------------------------
+  {
+    check('the server offers run handling', sdk.welcome?.capabilities.includes('workflowRunHandling') ?? null, true)
+    const main = (await project()).repositories[0].worktrees.find((w) => w.branch === 'main')
+    const n = (id, kind, config = {}) => ({ id, kind, position: { x: 0, y: 0 }, config })
+    const e = (from, port, to) => ({ id: `${from}-${port}`, from: { node: from, port }, to: { node: to } })
+    const draft = (command) => ({
+      name: 'Handling', enabled: true, inputs: [], settings: { concurrency: 'skip' },
+      nodes: [n('t', 'trigger.manual'), n('w', 'logic.wait', { minutes: 60 }), n('sh', 'action.shell', { command }), n('end', 'logic.end')],
+      edges: [e('t', 'next', 'w'), e('w', 'next', 'sh'), e('sh', 'next', 'end')]
+    })
+    const saved = await sdk.request('workflow.save', { projectId, workflow: draft('exit 3') })
+    check('the handling workflow saves with no problems', saved.problems, [])
+    const { runId } = await sdk.request('workflow.run', { projectId, workflowId: saved.id, worktreeId: main.id, inputs: {} })
+    const runOf = async () => (await sdk.request('workflowRun.get', { projectId, runId })).run
+    const at = async () => {
+      const r = await runOf()
+      return [r.status, r.wait?.kind ?? null, r.steps.at(-1)?.nodeId ?? null]
+    }
+    check('the run waits on its Wait step', await until(at, ['waiting', 'time', 'w']), ['waiting', 'time', 'w'])
+    const paused = (await sdk.request('workflowRun.pause', { projectId, runId })).run
+    check('pause: the run says who paused it', [typeof paused.paused?.at, paused.paused?.by], ['number', 'desktop'])
+    check('…and the project summary says paused', await until(async () => (await project()).workflowRuns?.find((r) => r.id === runId)?.paused ?? null, true), true)
+    // Paused but not held yet (the Wait step is still the current one): Mark complete is allowed
+    const doneW = (await sdk.request('workflowRun.completeStep', { projectId, runId, step: 1 })).run
+    check('Mark complete on the Wait: it succeeded by hand', [doneW.steps[1].status, doneW.steps[1].manual?.action], ['succeeded', 'complete'])
+    check('…and the paused run holds before Run command', await until(at, ['waiting', 'paused', 'w']), ['waiting', 'paused', 'w'])
+    await sdk.request('workflowRun.resume', { projectId, runId })
+    check('resume: Run command fails the run (exit 3)', await until(async () => (await runOf()).status, 'failed', 30_000), 'failed')
+    const w1 = (await project()).workflows.find((w) => w.id === saved.id)
+    await sdk.request('workflow.save', { projectId, workflow: { ...draft('exit 0'), id: w1.id }, expectedVersion: w1.version })
+    const again = (await sdk.request('workflowRun.runFrom', { projectId, runId, step: 2 })).run
+    check('Run from here: running again on the saved version', [again.status, again.workflowVersion], ['running', w1.version + 1])
+    check('…it succeeds', await until(async () => (await runOf()).status, 'succeeded', 30_000), 'succeeded')
+    const final = await runOf()
+    check('…its failed record is set aside and the new one ran', final.steps.map((s) => `${s.nodeId}:${s.status}${s.setAside ? ':aside' : ''}`), ['t:succeeded', 'w:succeeded', 'sh:failed:aside', 'sh:succeeded', 'end:succeeded'])
   }
 
   check('no page errors', pageErrors, [])
