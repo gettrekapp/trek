@@ -5,6 +5,7 @@
 // from Trek's sources; installed, from its generated dist/ (the last test builds that form).
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -51,7 +52,9 @@ test('builds client.js, server.js, manifest.json and a .trekplugin the server ac
   const dir = fixture()
   try {
     const out = join(dir, 'dist')
-    const pkg = await buildFeaturePlugin({ manifest, client: join(dir, 'client/index.tsx'), server: join(dir, 'server/index.ts'), outDir: out })
+    const warnings = []
+    const pkg = await buildFeaturePlugin({ manifest, client: join(dir, 'client/index.tsx'), server: join(dir, 'server/index.ts'), outDir: out, onWarning: (w) => warnings.push(w) })
+    assert.deepEqual(warnings, [])
     assert.deepEqual(pkg.manifest, manifest, 'the fields the server accepts for a feature, as given')
     assert.doesNotMatch(pkg.client, /\bimport\b[^(]/, 'no imports left in client.js')
     assert.doesNotMatch(pkg.client, /\brequire\b/, 'no require in client.js')
@@ -109,15 +112,70 @@ test('a server-only plugin; a manifest the server would refuse fails with its re
   }
 })
 
-test("client.js can't use Node's built-ins or the server half; server.js can't use the client half", async () => {
+test("client.js can't use Node's built-ins, react-dom or the server half; server.js can't use the client half", async () => {
   const dir = fixture()
   try {
     writeFileSync(join(dir, 'client/node.tsx'), "import { readFileSync } from 'node:fs'\nexport default readFileSync")
+    writeFileSync(join(dir, 'client/util.tsx'), "import { format } from 'util'\nexport default format")
+    writeFileSync(join(dir, 'client/dom.tsx'), "import { createPortal } from 'react-dom'\nexport default createPortal")
+    writeFileSync(join(dir, 'client/domClient.tsx'), "import { createRoot } from 'react-dom/client'\nexport default createRoot")
     writeFileSync(join(dir, 'client/half.tsx'), "import { defineServerPlugin } from '@gettrek/plugin-sdk/server'\nexport default defineServerPlugin")
     writeFileSync(join(dir, 'server/half.ts'), "import { defineClientPlugin } from '@gettrek/plugin-sdk/client'\nexport default defineClientPlugin")
-    await assert.rejects(buildFeaturePlugin({ manifest, client: join(dir, 'client/node.tsx') }), /client\.js runs in the window: it cannot import "node:fs"/)
-    await assert.rejects(buildFeaturePlugin({ manifest, client: join(dir, 'client/half.tsx') }), /cannot import "@gettrek\/plugin-sdk\/server"/)
-    await assert.rejects(buildFeaturePlugin({ manifest, server: join(dir, 'server/half.ts') }), /cannot import "@gettrek\/plugin-sdk\/client"/)
+    const node = await buildFeaturePlugin({ manifest, client: join(dir, 'client/node.tsx') }).then(() => null, (err) => err)
+    assert.match(node.message, /^client\.js: "node:fs" is one of Node's built-ins, which the window doesn't have: use it from server\.js/)
+    assert.doesNotMatch(node.message, /client\.js: client\.js/, 'the file is named once')
+    await assert.rejects(buildFeaturePlugin({ manifest, client: join(dir, 'client/util.tsx') }), /client\.js: "util" is one of Node's built-ins.*or install a browser package of that name/)
+    await assert.rejects(buildFeaturePlugin({ manifest, client: join(dir, 'client/dom.tsx') }), /client\.js: "react-dom" is not shared with the window/)
+    await assert.rejects(buildFeaturePlugin({ manifest, client: join(dir, 'client/domClient.tsx') }), /client\.js: "react-dom\/client" is not shared with the window/)
+    await assert.rejects(buildFeaturePlugin({ manifest, client: join(dir, 'client/half.tsx') }), /client\.js: it cannot import "@gettrek\/plugin-sdk\/server"/)
+    await assert.rejects(buildFeaturePlugin({ manifest, server: join(dir, 'server/half.ts') }), /server\.js: it cannot import "@gettrek\/plugin-sdk\/client"/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a bare built-in name the project installs a browser package for is bundled into client.js', async () => {
+  const dir = fixture()
+  try {
+    mkdirSync(join(dir, 'node_modules/events'), { recursive: true })
+    writeFileSync(join(dir, 'node_modules/events/package.json'), JSON.stringify({ name: 'events', version: '3.3.0', main: 'index.js' }))
+    writeFileSync(join(dir, 'node_modules/events/index.js'), 'module.exports = function BrowserEvents() { return "browser events" }')
+    writeFileSync(join(dir, 'client/events.tsx'), "import Events from 'events'\nexport default Events")
+    const pkg = await buildFeaturePlugin({ manifest, client: join(dir, 'client/events.tsx') })
+    assert.match(pkg.client, /browser events/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("esbuild's warnings and an ignored defaultEnabled go to onWarning; the shipped manifest is the checker's", async () => {
+  const dir = fixture()
+  try {
+    writeFileSync(join(dir, 'server/meta.ts'), [
+      "import { defineServerPlugin } from '@gettrek/plugin-sdk/server'",
+      `const manifest = ${JSON.stringify(manifest)}`,
+      'const here = import.meta.url',
+      'export default defineServerPlugin({ manifest, setup: () => ({ handlers: { here: () => here } }) })'
+    ].join('\n'))
+    const warnings = []
+    const pkg = await buildFeaturePlugin({
+      manifest: { ...manifest, name: '  Fixture  ', defaultEnabled: true, extra: 'dropped' },
+      server: join(dir, 'server/meta.ts'),
+      onWarning: (w) => warnings.push(w)
+    })
+    assert.ok(warnings.some((w) => /^manifest: defaultEnabled is ignored: installed feature plugins start off; turn them on per project/.test(w)), warnings.join('\n'))
+    assert.ok(warnings.some((w) => /^server\.js: .*import\.meta/.test(w)), warnings.join('\n'))
+    assert.deepEqual(pkg.manifest, manifest, 'trimmed, no defaultEnabled, no unknown field')
+    // The default channel is console.warn.
+    const original = console.warn
+    const seen = []
+    console.warn = (w) => seen.push(w)
+    try {
+      await buildFeaturePlugin({ manifest, server: join(dir, 'server/meta.ts') })
+    } finally {
+      console.warn = original
+    }
+    assert.ok(seen.some((w) => /^server\.js: /.test(w)))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -131,17 +189,37 @@ test('the installed form: node_modules/@gettrek/plugin-sdk with its generated di
     mkdirSync(pkgDir, { recursive: true })
     cpSync(join(root, 'packages/plugin-sdk/package.json'), join(pkgDir, 'package.json'))
     cpSync(join(root, 'packages/plugin-sdk/build.mjs'), join(pkgDir, 'build.mjs'))
-    // Its peers, as the author's project has them.
-    for (const peer of ['esbuild', 'react']) symlinkSync(join(root, 'node_modules', peer), join(project, 'node_modules', peer), 'dir')
+    cpSync(join(root, 'packages/plugin-sdk/build.d.mts'), join(pkgDir, 'build.d.mts'))
+    const link = (peer) => symlinkSync(join(root, 'node_modules', peer), join(project, 'node_modules', peer), 'dir')
+    link('esbuild')
     const { buildFeaturePlugin: installed } = await import(pathToFileURL(join(pkgDir, 'build.mjs')).href)
     // Without dist/ it says what to do.
     await assert.rejects(installed({ manifest, server: join(dir, 'server/index.ts') }), /npm run build:plugin-sdk/)
     await buildSdk({ outDir: join(pkgDir, 'dist') })
+    // Without react (a peer), a client build says so.
+    await assert.rejects(installed({ manifest, client: join(dir, 'client/index.tsx') }), /client\.js needs react installed in your project \(a peer dependency of @gettrek\/plugin-sdk\)/)
+    link('react')
     const entries = { manifest, client: join(dir, 'client/index.tsx'), server: join(dir, 'server/index.ts') }
     const pkg = await installed(entries)
     assert.deepEqual(pkg, await buildFeaturePlugin(entries), 'the same bytes as the build from Trek sources')
     assertServerAccepts(pkg)
     await assert.rejects(installed({ ...entries, manifest: { ...manifest, type: 'widget' } }), /type must be "theme" or "feature"/)
+
+    // build.d.mts types @gettrek/plugin-sdk/build for a NodeNext consumer.
+    writeFileSync(join(project, 'tsconfig.json'), JSON.stringify({ compilerOptions: { module: 'nodenext', moduleResolution: 'nodenext', target: 'es2022', strict: true, noEmit: true, types: [] }, files: ['check.mts'] }))
+    writeFileSync(join(project, 'check.mts'), [
+      "import { buildFeaturePlugin, type FeaturePluginPackage } from '@gettrek/plugin-sdk/build'",
+      "const manifest = { id: 'x', version: '1.0.0', name: 'X', description: 'X', type: 'feature', contract: 1 } as const",
+      "const built: Promise<FeaturePluginPackage> = buildFeaturePlugin({ manifest, server: 'server/index.ts', onWarning: (w: string) => void w })",
+      "// @ts-expect-error a feature plugin's manifest has type 'feature'",
+      "void buildFeaturePlugin({ manifest: { ...manifest, type: 'theme' }, client: 'c.tsx' })",
+      'void built'
+    ].join('\n'))
+    try {
+      execFileSync(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'), '-p', project], { stdio: 'pipe' })
+    } catch (err) {
+      assert.fail(`build.d.mts doesn't type-check for a consumer:\n${err.stdout}${err.stderr}`)
+    }
   } finally {
     rmSync(project, { recursive: true, force: true })
     rmSync(dir, { recursive: true, force: true })

@@ -84,4 +84,4 @@ export async function buildSdk({ outDir = join(sdk, 'dist') } = {}) {
   return contract
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) await buildSdk()
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await buildSdk()

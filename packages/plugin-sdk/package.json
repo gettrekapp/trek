@@ -13,11 +13,15 @@
       "types": "./dist/types/packages/plugin-sdk/src/server.d.ts",
       "default": "./dist/runtime/server.js"
     },
-    "./build": "./build.mjs"
+    "./build": {
+      "types": "./build.d.mts",
+      "default": "./build.mjs"
+    }
   },
   "files": [
     "dist",
     "build.mjs",
+    "build.d.mts",
     "README.md"
   ],
   "peerDependencies": {
