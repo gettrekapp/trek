@@ -25,7 +25,7 @@ export interface PluginEntry {
   /** The server lists it as required (plugins A1b): its switch is locked on */
   required: boolean
   host: ClientPluginHost
-  /** The React key of the plugin's components: its id and its backend's generation (an installed one's version too) */
+  /** The React key of the plugin's components: its id and its backend's generation (an installed one's version and plugin object's number too) */
   key: string
   /** An installed feature plugin's (installable feature plugins 0b), not a built-in's */
   installed: boolean
@@ -129,19 +129,29 @@ const hostDeps = (): HostDeps => ({
 
 /**
  * Installed feature plugins' hosts, apart from the built-ins' (an installed plugin may carry any id),
- * by `${id}\n${version}`: a new version's manifest makes a new host.
+ * by the plugin object: the loader makes one frozen copy per bundle and manifest, so a new bundle or
+ * manifest gets a new host (and PluginRuntimes closes the old one's streams).
  */
-const featureHosts = new WeakMap<WindowBackend, Map<string, ClientPluginHost>>()
+const featureHosts = new WeakMap<WindowBackend, WeakMap<ClientPlugin, ClientPluginHost>>()
+
+/** Each installed plugin object's number, from a counter: part of its components' key, so an update always remounts them. */
+const featureNumbers = new WeakMap<ClientPlugin, number>()
+let nextFeatureNumber = 0
+
+function featureNumberOf(plugin: ClientPlugin): number {
+  let n = featureNumbers.get(plugin)
+  if (n === undefined) featureNumbers.set(plugin, (n = ++nextFeatureNumber))
+  return n
+}
 
 function hostFor(backend: WindowBackend, plugin: ClientPlugin): ClientPluginHost {
   if (isInstalledPlugin(plugin)) {
-    let byKey = featureHosts.get(backend)
-    if (!byKey) featureHosts.set(backend, (byKey = new Map()))
-    const key = `${plugin.manifest.id}\n${plugin.manifest.version}`
-    let host = byKey.get(key)
+    let byPlugin = featureHosts.get(backend)
+    if (!byPlugin) featureHosts.set(backend, (byPlugin = new WeakMap()))
+    let host = byPlugin.get(plugin)
     if (!host) {
       host = createClientHost(plugin.manifest, backend, hostDeps())
-      byKey.set(key, host)
+      byPlugin.set(plugin, host)
     }
     return host
   }
@@ -206,7 +216,7 @@ export const welcomeKey = (): string => {
   return welcome ? JSON.stringify([welcome.plugins ?? null, welcome.capabilities ?? []]) : ''
 }
 
-/** A plugin's entry in the window: its status, host and key (an installed one's keyed by its version too, so an update remounts it). */
+/** A plugin's entry in the window: its status, host and key (an installed one's keyed by its plugin object's number too, so an update remounts it). */
 function entryOf(plugin: ClientPlugin, backend: WindowBackend, welcome: ReturnType<WindowBackend['plugins']['welcome']>, settings: ProjectFile['plugins']): PluginEntry {
   const installed = isInstalledPlugin(plugin)
   return {
@@ -214,7 +224,7 @@ function entryOf(plugin: ClientPlugin, backend: WindowBackend, welcome: ReturnTy
     status: clientPluginStatus(plugin, welcome, settings),
     required: installed ? false : pluginRequired(plugin.manifest, welcome),
     host: hostFor(backend, plugin),
-    key: installed ? `feature:${plugin.manifest.id}:${plugin.manifest.version}:${generationOf(backend)}` : `${plugin.manifest.id}:${generationOf(backend)}`,
+    key: installed ? `feature:${plugin.manifest.id}:${plugin.manifest.version}:${featureNumberOf(plugin)}:${generationOf(backend)}` : `${plugin.manifest.id}:${generationOf(backend)}`,
     installed
   }
 }
@@ -256,19 +266,20 @@ class PluginBoundary extends Component<{ id: string; fallback?: ReactNode; child
   }
 }
 
-/** A plugin component inside its host and error boundary. */
+/** A plugin component inside its host and error boundary; `fallback` (null for none) replaces the installed plugin's Plugin error badge. */
 export function PluginScope({ entry, fallback, children }: { entry: PluginEntry; fallback?: ReactNode; children: ReactNode }): React.JSX.Element {
   return (
     <PluginBoundary
       id={entry.plugin.manifest.id}
       fallback={
-        fallback ??
-        // Only an installed plugin's failed UI says so; a built-in's hides silently.
-        (entry.installed ? (
-          <span className="plugin-error" title="This plugin's UI failed. See the developer console.">
-            Plugin error
-          </span>
-        ) : null)
+        fallback !== undefined
+          ? fallback
+          : // Only an installed plugin's failed slot says so; a built-in's hides silently.
+            entry.installed ? (
+              <span className="plugin-error" title="This plugin's UI failed. See the developer console.">
+                Plugin error
+              </span>
+            ) : null
       }
     >
       <PluginHostContext.Provider value={entry.host}>{children}</PluginHostContext.Provider>
@@ -281,7 +292,7 @@ export function PluginRuntimes(): React.JSX.Element {
   const entries = usePluginEntries()
   // A plugin turned off ends the streams it opened, each with a 4101 close its listeners hear.
   useEffect(() => closeInactiveStreams(entries), [entries])
-  // A feature plugin removed (or replaced by another version, or no longer allowed) leaves the list
+  // A feature plugin removed (or replaced by another bundle or manifest, or no longer allowed) leaves the list
   // instead of turning off: its host's streams end the same way.
   const previous = useRef<readonly PluginEntry[]>([])
   useEffect(() => {
@@ -296,7 +307,8 @@ export function PluginRuntimes(): React.JSX.Element {
         .map((e) => {
           const Runtime = e.plugin.Runtime!
           return (
-            <PluginScope key={e.key} entry={e}>
+            // A failed Runtime has no place on screen: no Plugin error badge.
+            <PluginScope key={e.key} entry={e} fallback={null}>
               <Runtime />
             </PluginScope>
           )
