@@ -22,3 +22,23 @@ test('runValues: set-aside records are left out of steps and passes', () => {
   assert.deepEqual(v.steps.a, { error: null, n: 1, passes: 1 })
   assert.equal(v.steps.b, undefined)
 })
+
+import { recordWorkflowRun } from '../server/src/workflows/history.ts'
+
+test('history: each end of a run that ran again is its own entry', () => {
+  const recorded = []
+  const history = { record: (_p, e) => recorded.push(e) }
+  const run = {
+    id: 'run1', projectId: 'p1', workflowId: 'w1', workflowName: 'Ship', status: 'failed', error: 'b: broke',
+    trigger: { kind: 'manual', by: 'user' }, startedAt: 1, updatedAt: 2, endedAt: 3,
+    steps: [{ nodeId: 'b', kind: 'action.shell', status: 'failed', startedAt: 1 }]
+  }
+  recordWorkflowRun(history, run)
+  run.steps[0].setAside = true
+  run.steps[0].manual = { action: 'runFrom', by: 'desktop', at: 4 }
+  run.steps.push({ nodeId: 'b', kind: 'action.shell', status: 'succeeded', startedAt: 5 })
+  Object.assign(run, { status: 'succeeded', endedAt: 6 })
+  delete run.error
+  recordWorkflowRun(history, run)
+  assert.deepEqual(recorded.map((e) => [e.id, e.to.text]), [['workflow-run:run1', 'failed'], ['workflow-run:run1:1', 'succeeded']])
+})
