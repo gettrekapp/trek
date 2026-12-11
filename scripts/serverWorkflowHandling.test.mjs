@@ -28,16 +28,23 @@ const line = (over = {}) => workflow(
   [edge('t', 'next', 'a'), edge('a', 'next', 'w'), edge('w', 'next', 'b'), edge('b', 'next', 'end')], over
 )
 
-function setup(workflows, { runsDir = tempDir(), projects: given, hang = {}, history, fail = {} } = {}) {
+const row = (id, branch, extra = {}) => ({ id, name: branch, path: `/${id}`, branch, isMain: false, loaded: true, sessions: [], ...extra })
+
+/**
+ * `env(projects, clock)`: env members to add or replace (a fake machine: see machine()); `handlers`: handlers to add or
+ * replace (after action.shell); `settings`: the project's
+ */
+function setup(workflows, { runsDir = tempDir(), projects: given, hang = {}, history, fail = {}, env: more, handlers: extra = {}, settings = {} } = {}) {
   const projects = given ?? new ProjectState({ hub: new TopicHub(), store: { save() {}, remove() {} }, onSummariesChange() {} }, [{
-    id: 'p1', name: 'Demo', settings: {}, globalSessions: [], workflows,
-    repositories: [{ id: 'r1', name: 'app', path: '/repo', branchData: {}, worktrees: [{ id: 'wt1', name: 'x', path: '/x', branch: 'x', isMain: false, loaded: true, sessions: [] }] }]
+    id: 'p1', name: 'Demo', settings, globalSessions: [], workflows,
+    repositories: [{ id: 'r1', name: 'app', path: '/repo', branchData: {}, worktrees: [{ id: 'wt1', name: 'x', path: '/x', branch: 'x', isMain: false, loaded: true, sessions: [] }, row('main1', 'main', { path: '/repo', isMain: true }), row('wt2', 'y')] }]
   }])
   const runs = new WorkflowRunStore(runsDir)
   let clock = 1_000
   const timers = []
   const ran = []
   const env = { now: () => clock, branchState: async () => 'none', call: async () => null, startSession: () => 's1', sessionStatus: () => undefined, shell: async () => ({ exitCode: 0, stdout: '', stderr: '', timedOut: false }) }
+  if (more) Object.assign(env, more(projects))
   const shell = {
     run: async (ctx) => {
       ran.push(ctx.node.id)
@@ -48,14 +55,91 @@ function setup(workflows, { runsDir = tempDir(), projects: given, hang = {}, his
   }
   let ids = 0
   const engine = new WorkflowEngine({
-    projects, runs, env, handlers: { ...NODE_HANDLERS, 'action.shell': shell }, newId: () => `run${++ids}`,
+    projects, runs, env, handlers: { ...NODE_HANDLERS, 'action.shell': shell, ...extra }, newId: () => `run${++ids}`,
     timers: { set: (fn, ms) => { const t = { fn, at: clock + ms }; timers.push(t); return t }, clear: (t) => { t.cleared = true } },
     ...(history ? { history } : {})
   })
   const tick = async (ms) => { clock += ms; for (const t of timers.filter((x) => !x.cleared && !x.fired && x.at <= clock)) { t.fired = true; t.fn() } await flush() }
   return { engine, projects, runs, ran, timers, tick, runsDir, project: () => projects.require('p1'), get: (id) => runs.get('p1', id) }
 }
-const start = (s) => s.engine.start('p1', 'w1', { subject: SUBJECT, inputs: {}, by: 'user' })
+const start = (s, subject = SUBJECT) => s.engine.start('p1', 'w1', { subject, inputs: {}, by: 'user' })
+/** Lets pending promises (queue looks, loops, returns) run */
+const settle = async () => { for (let i = 0; i < 30; i++) await flush() }
+
+/**
+ * A fake machine for the env (`m` is its state): agent sessions (startSession adds s1, s2… to their worktree; sessionStatus
+ * from `m.statuses`, absent: working), dev stacks (`m.state` worktreeId → its stack's state; stack.usage counts them
+ * against maxRunningStacks; `m.upGate`, stack.up waits for it; `m.sleepGate`, Start stack's poll) and the main checkout
+ * (main1, on `m.main`; promote takes the worktree's branch; demote, waiting for `m.demoteGate`, puts it in <branch>-back)
+ */
+function machine() {
+  const m = { started: [], statuses: new Map(), state: {}, calls: [], upGate: null, sleepGate: null, main: 'main', demoteGate: null, demotes: [] }
+  const stack = (id) => {
+    const st = m.state[id] ?? 'stopped'
+    return { available: true, slug: id, port: 4100, containers: st === 'running' ? 1 : 0, upRunning: st === 'starting' || st === 'running', stopping: st === 'stopping', hasAdmin: false, created: true }
+  }
+  m.env = (projects) => ({
+    startSession: (p) => {
+      m.started.push(p)
+      const id = `s${m.started.length}`
+      projects.apply('p1', (d) => { d.repositories[0].worktrees.find((w) => w.id === p.worktreeId).sessions.push({ id, title: p.title ?? 'Agent', llm: { provider: 'claude' }, status: 'working', queue: [] }) })
+      return id
+    },
+    sessionStatus: (_p, id) => {
+      const v = m.statuses.get(id) ?? 'working'
+      return v === 'gone' ? undefined : { status: v, running: true }
+    },
+    // As the real one: an aborted step stops waiting (a detached Start stack's poll ends)
+    sleep: async (_ms, signal) => { if (m.sleepGate) await m.sleepGate.p; signal?.throwIfAborted() },
+    call: async (_p, method, params) => {
+      m.calls.push([method, params.worktreeId])
+      if (method === 'stack.status') return stack(params.worktreeId)
+      if (method === 'stack.up') {
+        if (m.upGate) await m.upGate.p
+        m.state[params.worktreeId] = 'starting'
+        return null
+      }
+      if (method === 'stack.down') { m.state[params.worktreeId] = 'stopped'; return 0 }
+      if (method === 'stack.usage') {
+        const limit = projects.require('p1').settings.maxRunningStacks
+        return { running: Object.values(m.state).filter((x) => x === 'starting' || x === 'running').length, max: typeof limit === 'number' ? limit : null }
+      }
+      return null
+    },
+    primaryFree: async () => m.main === 'main',
+    promote: async (_p, worktreeId) => {
+      let branch = ''
+      projects.apply('p1', (d) => {
+        const repo = d.repositories[0]
+        branch = repo.worktrees.find((w) => w.id === worktreeId).branch
+        repo.worktrees.find((w) => w.isMain).branch = branch
+        repo.worktrees = repo.worktrees.filter((w) => w.id !== worktreeId)
+      })
+      m.main = branch
+      return { mainWorktreeId: 'main1', branch, moved: [], notes: [], ignoredCount: 0 }
+    },
+    demote: async (_p, _r, branch) => {
+      if (m.demoteGate) await m.demoteGate.p
+      projects.apply('p1', (d) => {
+        const repo = d.repositories[0]
+        repo.worktrees.find((w) => w.isMain).branch = 'main'
+        repo.worktrees.push(row(`${branch}-back`, branch))
+      })
+      m.main = 'main'
+      m.demotes.push(branch)
+      return { worktreeId: `${branch}-back`, path: `/${branch}-back`, moved: [], notes: [] }
+    }
+  })
+  return m
+}
+/** t → the steps in a line → end; a Request decision goes on by ok (no: end) */
+const steps = (list, over = {}) => {
+  const nodes = [node('t', 'trigger.manual'), ...list, node('end', 'logic.end')]
+  const edges = nodes.slice(0, -1).flatMap((n, i) => (n.kind === 'decide.request' ? [edge(n.id, 'ok', nodes[i + 1].id), edge(n.id, 'no', 'end')] : [edge(n.id, 'next', nodes[i + 1].id)]))
+  return workflow(nodes, edges, over)
+}
+const ask = (id = 'ask') => node(id, 'decide.request', { question: 'Go on?', options: [{ key: 'ok', label: 'OK' }, { key: 'no', label: 'No' }] })
+const answerOk = (s, id) => s.engine.answer('p1', id, s.get(id).steps.at(-1).nodeId, s.get(id).steps.length - 1, 'ok', 'desktop')
 const shape = (r) => [r.status, r.wait?.kind ?? null, r.steps.map((x) => `${x.nodeId}:${x.status}${x.setAside ? ':aside' : ''}`)]
 
 test('pause: the running step finishes, the run holds before its next step; resume goes on', async () => {
@@ -351,4 +435,154 @@ test('Retry step survives a restart before its new record', async () => {
   again.engine.recover()
   const now = await again.engine.settled('p1', r.id)
   assert.deepEqual(shape(now), ['waiting', 'time', ['t:succeeded', 'a:succeeded', 'w:cancelled:aside', 'w:waiting']])
+})
+
+test('step actions are refused while a Return moves the branch out of the main checkout', async () => {
+  const m = machine()
+  const s = setup([steps([node('pr', 'action.promote', { timeoutMinutes: 5 }), ask(), node('ret', 'action.returnFromPrimary'), ask('ask2')])], { env: m.env })
+  const r = start(s)
+  await s.engine.settled('p1', r.id)
+  assert.equal(s.get(r.id).primary?.branch, 'x')
+  m.demoteGate = latch()
+  answerOk(s, r.id)
+  await settle()
+  const at = s.get(r.id).steps.length - 1
+  assert.equal(s.get(r.id).steps[at].nodeId, 'ret')
+  assert.equal(typeof s.get(r.id).steps[at].demotingAt, 'number')
+  const refused = "CONFLICT: the step is moving the branch out of the main checkout and can't be stopped half-way: wait for it"
+  assert.equal(code(() => s.engine.completeStep('p1', r.id, at, undefined, 'desktop')), refused)
+  assert.equal(code(() => s.engine.retryStep('p1', r.id, at, 'desktop')), refused)
+  assert.equal(code(() => s.engine.markStepFailed('p1', r.id, at, 'desktop')), refused)
+  m.demoteGate.open()
+  const now = await s.engine.settled('p1', r.id)
+  assert.deepEqual([now.wait?.kind, now.steps.at(-1).nodeId, now.primary, now.subject.worktreeId, m.demotes], ['decision', 'ask2', undefined, 'x-back', ['x']])
+})
+
+test('Retry a Start agents step with reuse: the set-aside pass is not reused, the retry starts fresh sessions', async () => {
+  const m = machine()
+  const team = node('team', 'action.startAgents', { agents: [{ key: 'luffy', prompt: 'Review' }, { key: 'nami', prompt: 'Plan' }], wait: true, reuse: true })
+  const s = setup([steps([team])], { env: m.env })
+  const r = start(s)
+  await s.engine.settled('p1', r.id)
+  assert.equal(s.get(r.id).wait.kind, 'sessions')
+  s.engine.retryStep('p1', r.id, 1, 'desktop')
+  const now = await s.engine.settled('p1', r.id)
+  assert.deepEqual(shape(now), ['waiting', 'sessions', ['t:succeeded', 'team:cancelled:aside', 'team:waiting']])
+  assert.equal(m.started.length, 4, 'two new sessions')
+  assert.deepEqual(now.wait.sessionIds, ['s3', 's4'])
+})
+
+test('Retry a Start agent step with reuse starts a fresh session', async () => {
+  const m = machine()
+  const s = setup([steps([node('one', 'action.startAgent', { prompt: 'Review', wait: true, reuse: true })])], { env: m.env })
+  const r = start(s)
+  await s.engine.settled('p1', r.id)
+  s.engine.retryStep('p1', r.id, 1, 'desktop')
+  const now = await s.engine.settled('p1', r.id)
+  assert.deepEqual([shape(now), now.wait.sessionId, m.started.length], [['waiting', 'session', ['t:succeeded', 'one:cancelled:aside', 'one:waiting']], 's2', 2])
+})
+
+test('Start stack: refused while stack.up runs; Mark complete is allowed while it waits for the stack to run', async () => {
+  const m = machine()
+  const s = setup([steps([node('st', 'action.startStack', {}), ask()])], { env: m.env, settings: { maxRunningStacks: 2 } })
+  m.upGate = latch()
+  m.sleepGate = latch()
+  const r = start(s)
+  await settle()
+  assert.ok(m.calls.some(([method]) => method === 'stack.up'), 'stack.up began')
+  assert.equal(code(() => s.engine.completeStep('p1', r.id, 1, undefined, 'desktop')), "CONFLICT: the step is starting a dev stack and can't be stopped half-way: wait for it")
+  m.upGate.open()
+  await settle()
+  // stack.up returned: the step polls (its sleep hangs) until the stack runs
+  assert.equal(s.get(r.id).steps[1].status, 'running')
+  s.engine.completeStep('p1', r.id, 1, undefined, 'desktop')
+  const now = await s.engine.settled('p1', r.id)
+  assert.deepEqual(shape(now), ['waiting', 'decision', ['t:succeeded', 'st:succeeded', 'ask:waiting']])
+  assert.deepEqual(now.stacks?.map((x) => x.worktreeId), ['wt1'], 'the stack it started is still the run\'s to stop')
+  m.sleepGate.open()
+  await settle()
+  assert.deepEqual(shape(s.get(r.id)), ['waiting', 'decision', ['t:succeeded', 'st:succeeded', 'ask:waiting']], 'the old loop wrote nothing')
+})
+
+test('Mark complete on a session wait and on a sessions wait: the sessions stay, the run goes on', async () => {
+  for (const step of [node('one', 'action.startAgent', { prompt: 'Review', wait: true }), node('team', 'action.startAgents', { agents: [{ key: 'luffy', prompt: 'Review' }, { key: 'nami', prompt: 'Plan' }], wait: true })]) {
+    const m = machine()
+    const s = setup([steps([step, ask()])], { env: m.env })
+    const r = start(s)
+    await s.engine.settled('p1', r.id)
+    assert.equal(s.get(r.id).wait.kind, step.kind === 'action.startAgent' ? 'session' : 'sessions')
+    s.engine.completeStep('p1', r.id, 1, undefined, 'desktop')
+    const now = await s.engine.settled('p1', r.id)
+    assert.deepEqual(shape(now), ['waiting', 'decision', ['t:succeeded', `${step.id}:succeeded`, 'ask:waiting']])
+    // A session settling later doesn't move the run
+    for (const id of ['s1', 's2']) m.statuses.set(id, 'done')
+    await s.tick(60 * 60_000)
+    assert.deepEqual(shape(s.get(r.id)), shape(now))
+  }
+})
+
+test('Mark complete on a run wait: the child keeps running, the parent gets a note, the child ending later leaves it be', async () => {
+  const parent = steps([node('sub', 'action.runWorkflow', { workflowId: 'w2', wait: true }), ask()])
+  const child = { ...steps([node('w', 'logic.wait', { minutes: 5 })]), id: 'w2', name: 'Child' }
+  const s = setup([parent, child])
+  const r = start(s)
+  await s.engine.settled('p1', r.id)
+  const childId = s.get(r.id).wait.runId
+  assert.equal(s.get(childId).status, 'waiting')
+  s.engine.completeStep('p1', r.id, 1, undefined, 'desktop')
+  let now = await s.engine.settled('p1', r.id)
+  assert.deepEqual(shape(now), ['waiting', 'decision', ['t:succeeded', 'sub:succeeded', 'ask:waiting']])
+  assert.ok(now.notes.some((n) => (n.text ?? n).includes(`Left the run ${childId} going: sub no longer waits on it`)), JSON.stringify(now.notes))
+  assert.equal(s.get(childId).status, 'waiting', 'the child keeps going')
+  await s.tick(5 * 60_000)
+  assert.equal((await s.engine.settled('p1', childId)).status, 'succeeded')
+  await settle()
+  now = s.get(r.id)
+  assert.deepEqual(shape(now), ['waiting', 'decision', ['t:succeeded', 'sub:succeeded', 'ask:waiting']])
+})
+
+test('Mark complete on a stack slot queue wait: the next in line goes', async () => {
+  const m = machine()
+  const s = setup([steps([node('st', 'action.startStack', { waitUntilRunning: false }), ask()], { settings: { concurrency: 'parallel' } })], { env: m.env, settings: { maxRunningStacks: 1 } })
+  m.state.other = 'running'
+  const a = start(s)
+  await s.engine.settled('p1', a.id)
+  const b = start(s, { repositoryId: 'r1', worktreeId: 'wt2' })
+  await s.engine.settled('p1', b.id)
+  assert.deepEqual([s.get(a.id).wait.kind, s.get(b.id).wait.kind], ['stackSlot', 'stackSlot'])
+  m.state.other = 'stopped'
+  s.engine.completeStep('p1', a.id, 1, undefined, 'desktop')
+  await settle()
+  assert.deepEqual(shape(s.get(a.id)), ['waiting', 'decision', ['t:succeeded', 'st:succeeded', 'ask:waiting']])
+  assert.deepEqual(shape(s.get(b.id)), ['waiting', 'decision', ['t:succeeded', 'st:succeeded', 'ask:waiting']])
+  assert.deepEqual(m.calls.filter(([method]) => method === 'stack.up').map(([, id]) => id), ['wt2'])
+})
+
+test('Mark complete on a main checkout queue wait: the next in line goes', async () => {
+  const m = machine()
+  const s = setup([steps([node('pr', 'action.promote', { timeoutMinutes: 5 }), ask()], { settings: { concurrency: 'parallel' } })], { env: m.env })
+  m.main = 'busy'
+  const a = start(s)
+  await s.engine.settled('p1', a.id)
+  const b = start(s, { repositoryId: 'r1', worktreeId: 'wt2' })
+  await s.engine.settled('p1', b.id)
+  assert.deepEqual([s.get(a.id).wait.kind, s.get(b.id).wait.kind], ['primary', 'primary'])
+  m.main = 'main'
+  s.engine.completeStep('p1', a.id, 1, undefined, 'desktop')
+  await settle()
+  assert.deepEqual([shape(s.get(a.id)), s.get(a.id).primary], [['waiting', 'decision', ['t:succeeded', 'pr:succeeded', 'ask:waiting']], undefined])
+  assert.deepEqual([shape(s.get(b.id)), s.get(b.id).primary?.branch], [['waiting', 'decision', ['t:succeeded', 'pr:succeeded', 'ask:waiting']], 'y'])
+})
+
+test('Fail step with On error route goes by the error port', async () => {
+  const w = workflow(
+    [node('t', 'trigger.manual'), node('w', 'logic.wait', { minutes: 5 }, { onError: 'route' }), node('b', 'action.shell', { command: 'two' }), node('x', 'action.shell', { command: 'fix' }), node('end', 'logic.end')],
+    [edge('t', 'next', 'w'), edge('w', 'next', 'b'), edge('w', 'error', 'x'), edge('b', 'next', 'end'), edge('x', 'next', 'end')]
+  )
+  const s = setup([w])
+  const r = start(s)
+  await s.engine.settled('p1', r.id)
+  s.engine.markStepFailed('p1', r.id, 1, 'desktop')
+  const now = await s.engine.settled('p1', r.id)
+  assert.deepEqual([now.status, now.steps[1].status, now.steps[1].port, s.ran], ['succeeded', 'failed', 'error', ['x']])
 })

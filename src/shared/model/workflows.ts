@@ -575,6 +575,11 @@ export interface StepRecord {
    */
   stackStartingAt?: number
   /**
+   * Run handling: a Return from primary step's demote began then (ms; stored just before it starts). A demote can't be
+   * stopped half-way, so hand actions on the step are refused while it runs
+   */
+  demotingAt?: number
+  /**
    * W7b: Work through findings: the finding it is on (0-based; `total` once all are done), how many it works through, and
    * which (`ids`, the run's finding ids in the order worked, fixed on its first pass so a later report never shifts them).
    * A restart keeps it (the step fails there, PROTOCOL.md "Findings")

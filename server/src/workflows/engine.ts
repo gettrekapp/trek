@@ -170,6 +170,11 @@ export class WorkflowEngine {
    * copy it saves (the paused value, or null: resumed) until the run ends
    */
   private readonly pauses = new Map<string, NonNullable<WorkflowRun['paused']> | null>()
+  /**
+   * Run handling: runIds whose Start stack's stack.up runs now (from starting() until its release()): it can't be stopped
+   * half-way, so hand actions wait, and a cancel keeps its stack slot turn until it returns (end)
+   */
+  private readonly stackUp = new Set<string>()
   /** Run handling: the last loop generation handed out (engine-wide, so a cleared `loops` entry never matches a stale loop) */
   private gen = 0
   private stopped = false
@@ -486,7 +491,8 @@ export class WorkflowEngine {
     }
     const stepping = this.stepping.has(run.id)
     if (stepping && record.promotingAt !== undefined) throw codedError('CONFLICT', "the step is moving a branch into the main checkout and can't be stopped half-way: wait for it")
-    if (stepping && record.stackStartingAt !== undefined) throw codedError('CONFLICT', "the step is starting a dev stack and can't be stopped half-way: wait for it")
+    if (stepping && record.demotingAt !== undefined) throw codedError('CONFLICT', "the step is moving the branch out of the main checkout and can't be stopped half-way: wait for it")
+    if (stepping && this.stackUp.has(run.id)) throw codedError('CONFLICT', "the step is starting a dev stack and can't be stopped half-way: wait for it")
     const node = this.nodeOf(run, record.nodeId)
     if (!node) throw codedError('TOOL_ERROR', 'internal error: the step is missing from the run')
     return { run, record, node }
@@ -504,6 +510,8 @@ export class WorkflowEngine {
     run.status = 'running'
     const record = run.steps.at(-1)
     if (record) delete record.offline
+    // W5: a ticket step taken by hand may have changed the ticket (apply's invalidation is skipped): the next step reads again
+    if (node.kind === 'action.setTicketStatus' || node.kind === 'action.setTicketAssignee') delete this.readCache.get(run.id)?.ticket
     // Run workflow: the child is its own run; it keeps going and the parent no longer waits on it
     if (wait?.kind === 'run') addRunNote(run, `Left the run ${wait.runId} going: ${node.id} no longer waits on it`)
     return wait
@@ -972,6 +980,8 @@ export class WorkflowEngine {
           continue
         } finally {
           if (this.stepping.get(run.id)?.controller === controller) this.stepping.delete(run.id)
+          // Run handling: a stack.up that threw past release() (or a handler that never released) is over with its step
+          if (mine()) this.stackUp.delete(run.id)
         }
         // A step that finished after a stop is kept (a wait is stored, and armed by recover()). W6b: a step that finished
         // after its run ended (a cancel mid-promote or mid-demote) keeps what it did to the subject and hold, and a hold
@@ -1009,7 +1019,8 @@ export class WorkflowEngine {
             signal,
             primary: {
               claim: (repositoryId: string, queuedAt: number, server?: string) => (held(), this.claim(run, primaryKey(run.projectId, repositoryId, server), queuedAt)),
-              promoting: (provisional: RunPrimary) => (held(), this.promoting(run, provisional))
+              promoting: (provisional: RunPrimary) => (held(), this.promoting(run, provisional)),
+              demoting: () => (held(), this.demoting(run))
             },
             stacks: this.stackSlotsFor(run, mine),
             subruns: { start: (workflowId: string, inputs: Record<string, unknown>) => (held(), this.startChild(run, node, workflowId, inputs)) }
@@ -1643,6 +1654,7 @@ export class WorkflowEngine {
         held()
         const step = run.steps.at(-1)
         if (!step) return
+        this.stackUp.add(run.id)
         step.stackStartingAt = this.deps.env.now()
         this.save(run)
       },
@@ -1652,6 +1664,7 @@ export class WorkflowEngine {
       release: (server) => {
         // Run handling: the detach released its turns; a turn under its key now is another loop's
         if (!mine()) return
+        this.stackUp.delete(run.id)
         const k = key(server)
         if (this.taking.get(k) !== run.id) return
         this.taking.delete(k)
@@ -1693,6 +1706,14 @@ export class WorkflowEngine {
     if (!step) return
     step.promotingAt = this.deps.env.now()
     run.primary = provisional
+    this.save(run)
+  }
+
+  /** PrimaryQueue.demoting for `run`: its Return step's demote begins now (stored before env.demote starts) */
+  private demoting(run: WorkflowRun): void {
+    const step = run.steps.at(-1)
+    if (!step) return
+    step.demotingAt = this.deps.env.now()
     this.save(run)
   }
 
@@ -2047,10 +2068,10 @@ export class WorkflowEngine {
     // then. Otherwise (a step only looking, or a run woken from its queue wait whose loop hasn't started) it goes now.
     // A Promote only looking (no promotingAt) can't promote after the abort below, so its turn goes at once
     const keepTurn = this.stepping.has(run.id) && run.steps.at(-1)?.promotingAt !== undefined
-    // Stack slots: a Start stack whose stack.up began (stackStartingAt) keeps its stack slot turn until it returns (its
-    // loop releases it then): stack.up can't be stopped half-way, and a stack still starting may not count in stack.usage
+    // Stack slots: a Start stack whose stack.up runs now (stackUp, until its release) keeps its stack slot turn until it
+    // returns (its loop releases it then): stack.up can't be stopped half-way, and a stack still starting may not count in stack.usage
     // yet, so a look now could start one stack too many. One only looking can't start after the abort below: its turn goes
-    const keepStackTurn = this.stepping.has(run.id) && this.inFlight.get(run.id) === 'action.startStack' && run.steps.at(-1)?.stackStartingAt !== undefined
+    const keepStackTurn = this.stepping.has(run.id) && this.stackUp.has(run.id)
     this.disarm(run.id)
     this.abortStep(run.id)
     this.readCache.delete(run.id)
@@ -2261,9 +2282,10 @@ function stackKey(projectId: string, server?: string): string {
 /** A wait in one of the engine's queues */
 type QueueWait = Extract<WaitCondition, { kind: 'primary' | 'stackSlot' }>
 
-/** Whether the wait is in one of the engine's queues: a main checkout's (Promote) or the project's stack slots (Start stack) */
 /** Run handling: what a detached step's callbacks throw (contextFor) */
 const TAKEN_BY_HAND = 'the step was taken by hand'
+
+/** Whether the wait is in one of the engine's queues: a main checkout's (Promote) or the project's stack slots (Start stack) */
 const isQueueWait = (w: WaitCondition | undefined): w is QueueWait => w?.kind === 'primary' || w?.kind === 'stackSlot'
 
 /** The key of the queue a wait is in */
