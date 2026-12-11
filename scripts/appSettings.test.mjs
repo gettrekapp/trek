@@ -2,9 +2,9 @@
 // the plugins' per-app preferences (plugin system phase 1), with 0.2.x's voiceActive moved into them.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { DEFAULT_APP_SETTINGS, MAX_PLUGIN_PREFS, MAX_THEME_CHOICES, parseAppSettings } from '../src/shared/appSettings.ts'
+import { DEFAULT_APP_SETTINGS, MAX_ALLOWED_SERVERS, MAX_PLUGIN_PREFS, MAX_THEME_CHOICES, parseAppSettings } from '../src/shared/appSettings.ts'
 
-const DEFAULTS = { showNotifications: true, stopLocalServerOnQuit: false, plugins: {}, update: {}, themes: {} }
+const DEFAULTS = { showNotifications: true, stopLocalServerOnQuit: false, plugins: {}, update: {}, themes: {}, allowedPlugins: {} }
 
 test('notifications are on and stopping Local on quit is off by default; a missing, corrupt or mistyped file reads as the defaults', () => {
   assert.deepEqual(DEFAULT_APP_SETTINGS, DEFAULTS)
@@ -15,7 +15,7 @@ test('notifications are on and stopping Local on quit is off by default; a missi
 })
 
 test('a patch changes only the fields it carries, over the current settings', () => {
-  const current = { showNotifications: false, stopLocalServerOnQuit: true, plugins: { voice: { active: true } }, update: {}, themes: {} }
+  const current = { showNotifications: false, stopLocalServerOnQuit: true, plugins: { voice: { active: true } }, update: {}, themes: {}, allowedPlugins: {} }
   assert.deepEqual(parseAppSettings({}, current), current)
   assert.deepEqual(parseAppSettings({ showNotifications: true }, current), { ...current, showNotifications: true })
   assert.deepEqual(parseAppSettings({ stopLocalServerOnQuit: false }, current), { ...current, stopLocalServerOnQuit: false })
@@ -130,4 +130,30 @@ test('a stored file with more theme choices than the cap reads as its last ones'
   assert.deepEqual(Object.keys(read), Object.keys(stored).slice(-MAX_THEME_CHOICES))
   assert.equal(Object.keys(read)[0], 's:p7')
   assert.equal(Object.keys(read).at(-1), `s:p${MAX_THEME_CHOICES + 6}`)
+})
+
+const HASH_A = 'a'.repeat(64)
+const HASH_B = 'b'.repeat(64)
+
+test('allowedPlugins: allowed client hashes per server entry and plugin; null removes a plugin, or a whole server', () => {
+  let s = parseAppSettings({ allowedPlugins: { 'local': { prapps: HASH_A } } })
+  assert.deepEqual(s.allowedPlugins, { local: { prapps: HASH_A } })
+  s = parseAppSettings({ allowedPlugins: { local: { other: HASH_B } } }, s)
+  assert.deepEqual(s.allowedPlugins, { local: { prapps: HASH_A, other: HASH_B } }, 'merged per plugin')
+  s = parseAppSettings({ allowedPlugins: { local: { prapps: null } } }, s)
+  assert.deepEqual(s.allowedPlugins, { local: { other: HASH_B } })
+  s = parseAppSettings({ allowedPlugins: { local: null } }, s)
+  assert.deepEqual(s.allowedPlugins, {})
+})
+
+test('allowedPlugins: ids that are not plugin ids, hashes that are not sha256 hex and bad server keys are ignored', () => {
+  const s = parseAppSettings({ allowedPlugins: { local: { 'Bad Id': HASH_A, ok: 'nothex', fine: HASH_A }, '': { x: HASH_A }, __proto__: { y: HASH_A }, nope: 'x' } })
+  assert.deepEqual(s.allowedPlugins, { local: { fine: HASH_A } })
+})
+
+test('allowedPlugins: past the cap of servers, the oldest set go first', () => {
+  let s = parseAppSettings({})
+  for (let i = 0; i <= MAX_ALLOWED_SERVERS; i++) s = parseAppSettings({ allowedPlugins: { [`s${i}`]: { p: HASH_A } } }, s)
+  assert.equal(Object.keys(s.allowedPlugins).length, MAX_ALLOWED_SERVERS)
+  assert.equal(Object.hasOwn(s.allowedPlugins, 's0'), false)
 })
