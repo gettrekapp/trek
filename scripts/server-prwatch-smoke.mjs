@@ -343,6 +343,31 @@ try {
   await win.evaluate(() => document.querySelectorAll('.smoke-rogue-webview').forEach((el) => el.remove()))
   await prTabBtn.click()
   check('pressed again: back to the sessions; the page stays loaded', [(await prTabBtn.getAttribute('class')).trim(), await detail.locator('.pr-panel').isVisible(), await prView.count()], ['panel-btn', false, 1])
+  check('the loaded page is shown (no longer hidden over the panel background)', await prView.evaluate((el) => el.classList.contains('pr-webview-pending')), false)
+  check('the panel background is the app’s while a page loads, not white', await detail.locator('.pr-webview-host').evaluate((el) => getComputedStyle(el).backgroundColor !== 'rgb(255, 255, 255)'), true)
+  // The PR chip: a click shows the tab; Ctrl/Cmd-click opens the PR in the browser instead.
+  await detail.locator('.chip-pr').click()
+  check('the PR chip shows the Pull request tab', [(await prTabBtn.getAttribute('class')).trim(), await detail.locator('.pr-panel').isVisible()], ['panel-btn active', true])
+  await prTabBtn.click()
+  await app.evaluate(() => { globalThis.__opened = [] })
+  await detail.locator('.chip-pr').click({ modifiers: ['ControlOrMeta'] })
+  check('Ctrl/Cmd-click on the chip opens the PR in the browser, the tab stays shut', [await until(() => app.evaluate(() => globalThis.__opened), [PR_URL]), (await prTabBtn.getAttribute('class')).trim()], [[PR_URL], 'panel-btn'])
+  // Load in the background (a setting of this computer): selecting the worktree loads the page fresh, before the tab opens.
+  await win.evaluate(() => {
+    localStorage.setItem('trek.prTabPreload', '1')
+    window.dispatchEvent(new StorageEvent('storage', { key: 'trek.prTabPreload' }))
+  })
+  await rows.filter({ hasText: 'primary' }).click()
+  await detail.locator('.detail-path', { hasText: repo }).waitFor({ timeout: 10_000 })
+  check('(another worktree selected: no PR page)', await detail.locator('.pr-panel webview').count(), 0)
+  await app.evaluate(() => { globalThis.__prLoads = [] })
+  await featureRow.click()
+  await detail.locator('.detail-path', { hasText: worktree }).waitFor({ timeout: 10_000 })
+  check('preload: selecting the worktree loads its PR page with the tab shut', [await until(() => app.evaluate(() => globalThis.__prLoads), [PR_URL]), await detail.locator('.pr-panel').isVisible(), (await prTabBtn.getAttribute('class')).trim()], [[PR_URL], false, 'panel-btn'])
+  await win.evaluate(() => {
+    localStorage.removeItem('trek.prTabPreload')
+    window.dispatchEvent(new StorageEvent('storage', { key: 'trek.prTabPreload' }))
+  })
   await app.evaluate(({ session }, partition) => session.fromPartition(partition).protocol.unhandle('https'), 'persist:trek-pr')
 
   // ---- 4. Checks fail: a prompt on the newest session, the notice in the menu and the sidebar --------

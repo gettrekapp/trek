@@ -36,6 +36,7 @@ import { changesTabLabel } from '../../../shared/changes'
 import { HistoryPanel } from './HistoryPanel'
 import { PullRequestPanel, webviewSupported } from './PullRequestPanel'
 import { prTabUrl } from '../../../shared/prTab'
+import { usePrTabPreload } from '../prTabPreload'
 import { TerminalPane } from './TerminalPane'
 import { TicketModal } from './TicketModal'
 import { PullRequestModal } from './PullRequestModal'
@@ -131,6 +132,7 @@ export function WorktreeDetail({
   const catalog = useAgentCatalog()
 
   const [panel, setPanel] = useState<Panel>('sessions')
+  const prTabPreload = usePrTabPreload()
   const [menuOpen, setMenuOpen] = useState(false)
   // "Run workflow ▸" folded open inside the menu; the picked workflow's run (or its Run dialog, which holds its own row).
   const [workflowsOpen, setWorkflowsOpen] = useState(false)
@@ -350,6 +352,12 @@ export function WorktreeDetail({
   const ticketInfo = ticket ? ticketViewOf(ticket) : undefined
   const issue = ticketInfo?.info
   const linkedTicketUrl = ticketInfo?.url ?? null
+  /** The PR chip (or the notice's Open PR), clicked: the Pull request tab, or the browser with Ctrl/Cmd held or where the window has no tab. */
+  const openPrChip = (e: React.MouseEvent): void => {
+    if (!pullRequest) return
+    if (prTab && !(e.metaKey || e.ctrlKey)) setPanel('pr')
+    else window.open(pullRequest)
+  }
   /** The header's ticket chip, clicked or keyed: its link, else (no link yet: its tracker's setting is missing, or no tracker on owns it) the dialog that says what it needs. */
   const openTicketChip = (): void => {
     if (linkedTicketUrl) window.open(linkedTicketUrl)
@@ -605,8 +613,8 @@ export function WorktreeDetail({
             {pullRequest && (
               <span
                 className={`chip chip-pr${prNotice ? ' notice' : ''}`}
-                title={`${prNotice ? `${prNotice}\n` : ''}Open pull request — ${pullRequest}`}
-                onClick={() => window.open(pullRequest)}
+                title={`${prNotice ? `${prNotice}\n` : ''}${prTab ? `Show the pull request tab (Ctrl/⌘-click: open in the browser)` : 'Open pull request'} — ${pullRequest}`}
+                onClick={openPrChip}
               >
                 PR {prLabel(prProviders, pullRequest)}
                 {watchingPr && (
@@ -684,7 +692,7 @@ export function WorktreeDetail({
         <div className="detail-notice">
           <span className="chip-pr-notice">{prNotice}</span>
           {pullRequest && (
-            <button className="detail-notice-link" onClick={() => window.open(pullRequest)}>
+            <button className="detail-notice-link" onClick={openPrChip}>
               Open PR
             </button>
           )}
@@ -1211,6 +1219,7 @@ export function WorktreeDetail({
               visible={panel === 'pr'}
               url={prTab}
               label={prLabel(prProviders, prTab)}
+              preload={prTabPreload}
             />
           )}
           {showDocker && <DockerPanel key={repo.id} visible={panel === 'docker'} />}
