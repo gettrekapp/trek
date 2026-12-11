@@ -9,7 +9,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { createInstalledPlugins } from '../server/src/plugins/installed.ts'
-import { checkPluginPackage } from '../src/shared/plugins/manifest.ts'
+import { checkPluginPackage, MAX_PLUGIN_CLIENT_BYTES, MAX_PLUGIN_SERVER_BYTES, MAX_PLUGIN_MANIFEST_BYTES } from '../src/shared/plugins/manifest.ts'
+import { readPluginSource, parsePluginPackageText, MAX_PACKAGE_BYTES } from '../server/src/plugins/source.ts'
 import { removeDir } from './testPlatform.mjs'
 
 const sha = (text) => createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex')
@@ -96,4 +97,24 @@ test('a changed server.js is a change the listeners hear', (t) => {
   writeFileSync(join(s.dir, 'prapps', 'server.js'), 'module.exports = 3')
   store.rescan()
   assert.deepEqual(heard, [['prapps']])
+})
+
+test('a folder source with server.js only, and with both bundles', async (t) => {
+  const s = setup(t)
+  const folder = join(s.root, 'src')
+  mkdirSync(folder)
+  writeFileSync(join(folder, 'manifest.json'), JSON.stringify(MANIFEST))
+  writeFileSync(join(folder, 'server.js'), 'module.exports = 1')
+  const serverOnly = await readPluginSource(folder, fetch)
+  assert.equal(serverOnly.server, 'module.exports = 1')
+  assert.equal(serverOnly.client, undefined)
+  writeFileSync(join(folder, 'client.js'), 'export default {}')
+  const both = await readPluginSource(folder, fetch)
+  assert.equal(both.client, 'export default {}')
+})
+
+test('a .trekplugin text with a server bundle; the package limit allows both bundles', () => {
+  const parsed = parsePluginPackageText(JSON.stringify({ manifest: MANIFEST, server: 'module.exports = 1' }))
+  assert.equal(parsed.server, 'module.exports = 1')
+  assert.equal(MAX_PACKAGE_BYTES, 6 * (MAX_PLUGIN_CLIENT_BYTES + MAX_PLUGIN_SERVER_BYTES) + MAX_PLUGIN_MANIFEST_BYTES + 1024)
 })
