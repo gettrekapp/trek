@@ -32,14 +32,28 @@ function jsSpecifier(file, spec) {
 
 const names = (mod) => Object.keys(mod).filter((n) => typeof mod[n] !== 'undefined').sort()
 
-/** `export const <name> = global.<name>` for each name: an ES module of the provided contract. */
-const shim = (global, list) =>
-  [`// Provided at run time by Trek (${global}); a plugin's bundle maps its imports here.`, `const provided = globalThis.${global}`, ...list.map((n) => `export const ${n} = provided.${n}`)].join('\n') + '\n'
+/**
+ * `export const <name> = provided.<name>` for each name: an ES module of the contract Trek provides
+ * on `global`. Imported anywhere else (no global), it throws a message that says so.
+ */
+const shim = (entry, global, list) =>
+  [
+    `// Provided at run time by Trek (globalThis.${global}); a plugin's bundle maps its imports here.`,
+    `const provided = globalThis.${global.replace('.', '?.')} ?? (() => { throw new Error(${JSON.stringify(shimError(entry))}) })()`,
+    ...list.map((n) => `export const ${n} = provided.${n}`)
+  ].join('\n') + '\n'
+
+/** What a shim throws outside Trek. */
+export const shimError = (entry) => `@gettrek/plugin-sdk/${entry} is provided by Trek at run time: import it only from a plugin bundle Trek loads`
 
 export async function buildSdk({ outDir = join(sdk, 'dist') } = {}) {
   rmSync(outDir, { recursive: true, force: true })
   const types = join(outDir, 'types')
-  execFileSync(process.execPath, [join(repo, 'node_modules/typescript/bin/tsc'), '-p', join(sdk, 'tsconfig.sdk.json'), '--outDir', types], { stdio: 'pipe' })
+  try {
+    execFileSync(process.execPath, [join(repo, 'node_modules/typescript/bin/tsc'), '-p', join(sdk, 'tsconfig.sdk.json'), '--outDir', types], { stdio: 'pipe' })
+  } catch (err) {
+    throw new Error(`tsc failed:\n${err.stdout ?? ''}${err.stderr ?? ''}`)
+  }
   for (const file of files(types)) {
     if (!file.endsWith('.d.ts')) continue
     const text = readFileSync(file, 'utf8')
@@ -50,8 +64,8 @@ export async function buildSdk({ outDir = join(sdk, 'dist') } = {}) {
   const server = await import(pathToFileURL(join(repo, 'src/shared/plugins/server.ts')).href)
   const contract = { client: names(client), server: names(server) }
   mkdirSync(join(outDir, 'runtime'), { recursive: true })
-  writeFileSync(join(outDir, 'runtime/client.js'), shim('__trekPlugin.client', contract.client))
-  writeFileSync(join(outDir, 'runtime/server.js'), shim('__trekServerPlugin', contract.server))
+  writeFileSync(join(outDir, 'runtime/client.js'), shim('client', '__trekPlugin.client', contract.client))
+  writeFileSync(join(outDir, 'runtime/server.js'), shim('server', '__trekServerPlugin', contract.server))
   writeFileSync(join(outDir, 'contract.json'), JSON.stringify(contract, null, 2) + '\n')
   return contract
 }

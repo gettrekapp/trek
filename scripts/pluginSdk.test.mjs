@@ -7,11 +7,11 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, mkdirSync, cpSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { PLUGIN_CONTRACT_VERSION } from '../src/shared/plugins/manifest.ts'
 import * as clientContract from '../src/shared/plugins/client.ts'
 import * as serverContract from '../src/shared/plugins/server.ts'
-import { buildSdk } from '../packages/plugin-sdk/scripts/build-sdk.mjs'
+import { buildSdk, shimError } from '../packages/plugin-sdk/scripts/build-sdk.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const sdkPackage = JSON.parse(readFileSync(join(root, 'packages/plugin-sdk/package.json'), 'utf8'))
@@ -49,41 +49,63 @@ test('the generated SDK: self-contained declarations, runtime shims with the con
     const runtimeNames = (mod) => Object.keys(mod).filter((n) => typeof mod[n] !== 'undefined').sort()
     assert.deepEqual(contract.client, runtimeNames(clientContract))
     assert.deepEqual(contract.server, runtimeNames(serverContract))
-    const clientShim = readFileSync(join(out, 'runtime/client.js'), 'utf8')
-    for (const name of contract.client) assert.match(clientShim, new RegExp(`export const ${name} =`))
-    assert.match(clientShim, /globalThis\.__trekPlugin/)
-    assert.match(readFileSync(join(out, 'runtime/server.js'), 'utf8'), /globalThis\.__trekServerPlugin/)
 
-    // A fresh consumer: the package as an author installs it, checked by this repo's tsc.
+    // The package as an author installs it (node_modules/@gettrek/plugin-sdk), in a fresh project.
     const consumer = mkdtempSync(join(tmpdir(), 'trek-sdk-consumer-'))
     try {
       const pkgDir = join(consumer, 'node_modules/@gettrek/plugin-sdk')
       mkdirSync(pkgDir, { recursive: true })
       cpSync(join(root, 'packages/plugin-sdk/package.json'), join(pkgDir, 'package.json'))
       cpSync(out, join(pkgDir, 'dist'), { recursive: true })
-      // React's and Node's types (and their own dependencies), as the author's own dependencies: the
-      // server half re-exports Node helpers (writeFileAtomic, readBodyCapped, isInside).
-      for (const dep of ['@types/react', 'csstype', '@types/node', 'undici-types']) {
-        cpSync(join(root, 'node_modules', dep), join(consumer, 'node_modules', dep), { recursive: true })
-      }
-      writeFileSync(join(consumer, 'tsconfig.json'), JSON.stringify({ compilerOptions: { target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', strict: true, noEmit: true, jsx: 'react-jsx', skipLibCheck: false, types: ['node'] }, include: ['index.tsx'] }))
-      writeFileSync(join(consumer, 'package.json'), JSON.stringify({ type: 'module' }))
-      writeFileSync(
-        join(consumer, 'index.tsx'),
-        [
-          "import { defineClientPlugin, usePluginHost } from '@gettrek/plugin-sdk/client'",
-          "import { defineServerPlugin, type ServerPluginHost } from '@gettrek/plugin-sdk/server'",
-          "const manifest = { id: 'x', version: '1.0.0', name: 'X', description: '', defaultEnabled: false, type: 'feature' as const, contract: 1 }",
-          'function Chip() { const host = usePluginHost(); return <span>{host.id}</span> }',
-          'export const client = defineClientPlugin({ manifest, slots: { settings: Chip } })',
-          'export const server = defineServerPlugin({ manifest, setup: (host: ServerPluginHost) => ({ handlers: { ping: () => host.id } }) })'
-        ].join('\n')
-      )
+
+      // The runtime shims, run: each export is the contract's own value, read from Trek's globals.
+      const shimUrl = (entry, fresh) => `${pathToFileURL(join(pkgDir, 'dist/runtime', `${entry}.js`)).href}?${fresh}`
       try {
-        execFileSync(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'), '-p', consumer], { stdio: 'pipe' })
-      } catch (err) {
-        assert.fail(`the consumer doesn't type-check:\n${err.stdout}${err.stderr}`)
+        globalThis.__trekPlugin = { client: clientContract }
+        globalThis.__trekServerPlugin = serverContract
+        for (const [entry, expected] of [['client', clientContract], ['server', serverContract]]) {
+          const shim = await import(shimUrl(entry, 'provided'))
+          assert.deepEqual(Object.keys(shim).sort(), contract[entry], `${entry} shim's exports`)
+          for (const name of contract[entry]) assert.equal(shim[name], expected[name], `${entry} shim's ${name}`)
+        }
+      } finally {
+        delete globalThis.__trekPlugin
+        delete globalThis.__trekServerPlugin
       }
+      // Outside Trek (no global), importing a shim says why it fails.
+      for (const entry of ['client', 'server']) {
+        await assert.rejects(import(shimUrl(entry, 'absent')), { message: shimError(entry) })
+      }
+
+      writeFileSync(join(consumer, 'package.json'), JSON.stringify({ type: 'module' }))
+      const typeCheck = (name, compilerOptions, source) => {
+        writeFileSync(join(consumer, `${name}.tsx`), source.join('\n'))
+        writeFileSync(join(consumer, `tsconfig.${name}.json`), JSON.stringify({ compilerOptions: { target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', strict: true, noEmit: true, jsx: 'react-jsx', skipLibCheck: false, ...compilerOptions }, files: [`${name}.tsx`] }))
+        try {
+          execFileSync(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'), '-p', join(consumer, `tsconfig.${name}.json`)], { stdio: 'pipe' })
+        } catch (err) {
+          assert.fail(`the ${name} consumer doesn't type-check:\n${err.stdout}${err.stderr}`)
+        }
+      }
+      for (const dep of ['@types/react', 'csstype']) cpSync(join(root, 'node_modules', dep), join(consumer, 'node_modules', dep), { recursive: true })
+      // A client-only plugin: React's types only (no @types/node in node_modules at all), DOM without its iterables.
+      typeCheck('client-only', { types: [], lib: ['ES2022', 'DOM'] }, [
+        "import { defineClientPlugin, usePluginHost } from '@gettrek/plugin-sdk/client'",
+        "const manifest = { id: 'x', version: '1.0.0', name: 'X', description: '', defaultEnabled: false, type: 'feature' as const, contract: 1 }",
+        'function Chip() { const host = usePluginHost(); return <span>{host.id}</span> }',
+        'export const client = defineClientPlugin({ manifest, slots: { settings: Chip } })'
+      ])
+      for (const dep of ['@types/node', 'undici-types']) cpSync(join(root, 'node_modules', dep), join(consumer, 'node_modules', dep), { recursive: true })
+      // A plugin with both halves: React's and Node's types are the author's own dependencies (the
+      // server half re-exports Node helpers: writeFileAtomic, readBodyCapped, isInside).
+      typeCheck('both', { types: ['node'] }, [
+        "import { defineClientPlugin, usePluginHost } from '@gettrek/plugin-sdk/client'",
+        "import { defineServerPlugin, type ServerPluginHost } from '@gettrek/plugin-sdk/server'",
+        "const manifest = { id: 'x', version: '1.0.0', name: 'X', description: '', defaultEnabled: false, type: 'feature' as const, contract: 1 }",
+        'function Chip() { const host = usePluginHost(); return <span>{host.id}</span> }',
+        'export const client = defineClientPlugin({ manifest, slots: { settings: Chip } })',
+        'export const server = defineServerPlugin({ manifest, setup: (host: ServerPluginHost) => ({ handlers: { ping: () => host.id } }) })'
+      ])
     } finally {
       rmSync(consumer, { recursive: true, force: true })
     }
