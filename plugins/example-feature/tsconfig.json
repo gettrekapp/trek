@@ -1,0 +1,17 @@
+{
+  // For a copy of this folder as a plugin project of its own (npx tsc -p .): esbuild doesn't
+  // type-check. Inside Trek's repository the root tsconfig.json type-checks this folder.
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "skipLibCheck": true,
+    "types": ["node"]
+  },
+  "include": ["manifest.ts", "client", "server"]
+}

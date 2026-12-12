@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { useAppStore } from '../store'
-import { PluginsSettings, hasPluginSettings } from '../plugins/PluginsSettings'
+import { PluginsSettings, hasPluginSettings, useInstalledFeatures } from '../plugins/PluginsSettings'
 import { usePluginEntries } from '../plugins/PluginHost'
 import type { PluginSelection } from '../plugins/pluginsTab'
 import { getBackend, subscribeBackend, type WindowBackend } from '../backend'
@@ -38,6 +38,8 @@ export function SettingsPanel({ visible }: Props): React.JSX.Element {
   // Reload remounts the tab on screen.
   const reload = useAppStore((s) => s.settingsReload)
   const pluginEntries = usePluginEntries()
+  // The server's installed feature plugins: listed in the Plugins tab even where none has loaded.
+  const installedPlugins = useInstalledFeatures()
   const pluginTabs = usePluginSettingsTabs()
   // Default applied outside the selector — `?? []` inside it would return a
   // fresh array every snapshot and loop React's store re-render (error #185).
@@ -58,7 +60,7 @@ export function SettingsPanel({ visible }: Props): React.JSX.Element {
   const [pluginPick, setPluginPick] = useState<{ backend: WindowBackend; selection: PluginSelection } | null>(null)
   const pluginSelection = pluginPick?.backend === backend ? pluginPick.selection : null
   const tabs = visibleSettingsTabs({
-    plugins: hasPluginSettings(pluginEntries),
+    plugins: hasPluginSettings(pluginEntries, installedPlugins),
     usage: features.agentUsage,
     servers: features.worker,
     pluginTabs

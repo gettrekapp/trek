@@ -406,8 +406,8 @@ export interface ServerPluginHost {
    */
   session(projectId: string, terminalId: unknown): { sessionId: string; global: boolean; worktreeId: string | null }
   /**
-   * Ptys this plugin owns (shell terminals; PluginTerminals). Undefined on a server without sessions. The registry is
-   * built only from BUILTIN_SERVER_PLUGINS, so only a built-in plugin ever has it.
+   * Ptys this plugin owns (shell terminals; PluginTerminals). Undefined on a server without sessions. Installed plugins
+   * get it too (the same full trust as the built-ins).
    */
   readonly terminals?: PluginTerminals
   /** The project's values of this plugin's manifest `projectSettings` keys that hold a string; NOT_FOUND for a project that is not there */
@@ -571,8 +571,8 @@ export interface PluginInstance {
   labels?(): string[] | Promise<string[]>
   /**
    * WebSocket endpoints at `/<id>/<name>` on the server's HTTP listener(s), with the same hello and token check as
-   * the main socket (PROTOCOL.md, "Plugin streams"). A built-in plugin's only, by construction: the server's registry
-   * is built only from BUILTIN_SERVER_PLUGINS (like `outlive` and `binaryStdio`), so there is no runtime gate. The
+   * the main socket (PROTOCOL.md, "Plugin streams"). Not gated: an installed plugin, run with
+   * the built-ins' full trust, may serve them too (like `outlive` and `binaryStdio`). The
    * server doesn't check that the plugin is on for any project: `query` is client-supplied, so a handler that serves
    * project data checks host.isEnabled(projectId) and the worktree itself.
    */

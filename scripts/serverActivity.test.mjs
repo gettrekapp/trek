@@ -55,7 +55,7 @@ function registryWith(t, feed, more = {}) {
     setup(host) {
       seen.host = host
       more.onSetup?.(host)
-      return more.instance ?? {}
+      return { handlers: {}, ...more.instance }
     }
   }
   const registry = createPluginRegistry({

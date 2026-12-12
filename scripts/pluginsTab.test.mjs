@@ -112,3 +112,108 @@ test('legacy rows on a server that lists plugins (plugins A2): in the On group, 
     ['off', [['azure-devops', 'switch']]]
   ])
 })
+
+import { installedRow, installedDetail } from '../src/renderer/src/plugins/pluginsTab.ts'
+
+const feat = { id: 'prapps', version: '1.0.0', name: 'PR Apps', description: 'VMs', contract: 1, clientSha256: 'a'.repeat(64), serverSha256: 'c'.repeat(64) }
+
+test('installedRow: what a feature row says before it is allowed, after an update, and when its server half failed', () => {
+  assert.equal(installedRow(feat, { allowance: 'notAllowed', serverName: 'Build box' }).line, 'Installed on Build box · not allowed in this app')
+  assert.equal(installedRow(feat, { allowance: 'updated', serverName: 'Build box' }).line, 'Updated · allow again')
+  assert.equal(installedRow(feat, { allowance: 'allowed', serverName: 'Build box', load: { kind: 'failed', reason: 'boom' } }).line, 'Could not load in this app: boom')
+  assert.equal(installedRow(feat, { allowance: 'noClient', serverName: 'Build box', server: { state: 'failed', reason: 'setup threw', linked: false } }).line, 'Failed on the server: setup threw')
+  assert.equal(installedRow(feat, { allowance: 'noClient', serverName: 'Build box', server: { state: 'running', linked: true } }).line, 'Server only · linked')
+  assert.equal(installedRow(feat, { allowance: 'notAllowed', serverName: '' }).line, 'Installed on this server · not allowed in this app')
+})
+
+test('installedRow: the actions a row offers', () => {
+  assert.deepEqual(installedRow(feat, { allowance: 'notAllowed', serverName: 's' }).actions, ['allow'])
+  assert.deepEqual(installedRow(feat, { allowance: 'updated', serverName: 's' }).actions, ['allow'])
+  assert.deepEqual(installedRow(feat, { allowance: 'allowed', serverName: 's', load: { kind: 'failed', reason: 'x' } }).actions, ['reload'])
+  assert.deepEqual(installedRow(feat, { allowance: 'noClient', serverName: 's', server: { state: 'failed', reason: 'x', linked: false } }).actions, ['retry'])
+  assert.deepEqual(installedRow(feat, { allowance: 'noClient', serverName: 's', server: { state: 'running', linked: false } }).actions, [])
+})
+
+test('installedDetail: version line and the server half', () => {
+  assert.equal(installedDetail(feat, { state: 'running', linked: true }).version, '1.0.0 · Installed · linked')
+  assert.equal(installedDetail(feat, { state: 'running', linked: false }).server, 'Its server half is running.')
+  assert.equal(installedDetail(feat, { state: 'failed', reason: 'boom', linked: false }).server, 'Its server half failed: boom')
+  assert.equal(installedDetail(feat, { state: 'clientOnly', linked: false }).server, null)
+  assert.equal(installedDetail(feat, undefined).server, null)
+})
+
+test('resolveSelection: an installed-only row can be chosen, and is the fallback when the groups have none', () => {
+  const groups = pluginGroups([linear], 'p', false)
+  assert.deepEqual(resolveSelection(groups, { kind: 'plugin', id: 'prapps' }, ['prapps']), { kind: 'plugin', id: 'prapps' })
+  assert.deepEqual(resolveSelection(groups, { kind: 'plugin', id: 'gone' }, ['prapps']), { kind: 'plugin', id: 'linear' })
+  assert.deepEqual(resolveSelection([], null, ['prapps']), { kind: 'plugin', id: 'prapps' })
+  assert.equal(resolveSelection([], null, []), null)
+})
+
+import { installedDetailActions, installedServerSuffix } from '../src/renderer/src/plugins/pluginsTab.ts'
+
+const failedS = { state: 'failed', reason: 'setup threw', linked: false }
+
+test('installedRow: Retry is offered whenever the server half failed, with the failure in the line', () => {
+  const na = installedRow(feat, { allowance: 'notAllowed', serverName: 'Build box', server: failedS })
+  assert.equal(na.line, 'Installed on Build box · not allowed in this app · failed on the server')
+  assert.deepEqual(na.actions, ['allow', 'retry'])
+  const up = installedRow(feat, { allowance: 'updated', serverName: 'Build box', server: failedS })
+  assert.equal(up.line, 'Updated · allow again · failed on the server')
+  assert.deepEqual(up.actions, ['allow', 'retry'])
+})
+
+test('installedRow: linked shows on every row line', () => {
+  const linked = { state: 'running', linked: true }
+  assert.equal(installedRow(feat, { allowance: 'notAllowed', serverName: 'B', server: linked }).line, 'Installed on B · not allowed in this app · linked')
+  assert.equal(installedRow(feat, { allowance: 'updated', serverName: 'B', server: linked }).line, 'Updated · allow again · linked')
+  assert.equal(installedRow(feat, { allowance: 'noClient', serverName: 'B', server: { state: 'failed', reason: 'x', linked: true } }).line, 'Failed on the server: x · linked')
+  assert.equal(installedRow(feat, { allowance: 'allowed', serverName: 'B', load: { kind: 'failed', reason: 'boom' }, server: linked }).line, 'Could not load in this app: boom · linked')
+  assert.equal(installedRow(feat, { allowance: 'allowed', serverName: 'B', load: { kind: 'loading' }, server: linked }).line, 'Loading… · linked')
+  assert.equal(installedRow(feat, { allowance: 'notAllowed', serverName: 'B', server: { state: 'failed', reason: 'x', linked: true } }).line, 'Installed on B · not allowed in this app · linked · failed on the server')
+})
+
+test('installedServerSuffix: what a loaded feature row adds to its line', () => {
+  assert.equal(installedServerSuffix(undefined), '')
+  assert.equal(installedServerSuffix({ state: 'running', linked: false }), '')
+  assert.equal(installedServerSuffix({ state: 'running', linked: true }), ' · linked')
+  assert.equal(installedServerSuffix({ state: 'failed', linked: true }), ' · linked · failed on the server')
+})
+
+test('installedDetailActions: Retry whenever the server half failed, no duplicates', () => {
+  assert.deepEqual(installedDetailActions(['allow'], failedS), ['allow', 'retry'])
+  assert.deepEqual(installedDetailActions(['retry'], failedS), ['retry'])
+  assert.deepEqual(installedDetailActions([], failedS), ['retry'])
+  assert.deepEqual(installedDetailActions(['reload'], undefined), ['reload'])
+  assert.deepEqual(installedDetailActions([], { state: 'running', linked: false }), [])
+})
+
+test('installedRow: a stale load offers Reload and says it is changing on the server', () => {
+  const row = installedRow(feat, { allowance: 'allowed', serverName: 'B', load: { kind: 'stale' } })
+  assert.equal(row.line, 'Changing on the server…')
+  assert.deepEqual(row.actions, ['reload'])
+  assert.deepEqual(installedRow(feat, { allowance: 'allowed', serverName: 'B', load: { kind: 'loading' } }).actions, [])
+})
+
+import { installedSwitchRow, installedSwitchNote } from '../src/renderer/src/plugins/pluginsTab.ts'
+
+test("installedSwitchRow: an installed-only feature's project switch: working while listed, disabled once missing, none before a welcome", () => {
+  const on = installedSwitchRow(feat, 'on')
+  assert.equal(on.id, feat.id)
+  assert.equal(on.name, feat.name)
+  assert.equal(on.status, 'on')
+  assert.equal(on.control, 'switch')
+  assert.equal(installedSwitchRow(feat, 'off').control, 'switch')
+  assert.equal(installedSwitchRow(feat, 'missing').control, 'disabled')
+  assert.equal(installedSwitchRow(feat, 'unknown').control, 'none')
+})
+
+test("installedSwitchNote: what the switch of an installed-only feature does, by whether its UI can run here", () => {
+  const ui = 'On or off here turns its server half on or off for this project. Its UI also needs Allow in this app.'
+  assert.equal(installedSwitchNote('notAllowed', 'off'), ui)
+  assert.equal(installedSwitchNote('updated', 'on'), ui)
+  assert.equal(installedSwitchNote('noClient', 'off'), 'It runs on the server only: on or off here turns it on or off for this project.')
+  assert.equal(installedSwitchNote('allowed', 'off'), 'On or off here turns its server half on or off for this project. Its UI shows here once it loads.')
+  assert.equal(installedSwitchNote('notAllowed', 'missing'), null)
+  assert.equal(installedSwitchNote('notAllowed', 'unknown'), null)
+})

@@ -1,5 +1,5 @@
 // Where a plugin package comes from (theme plugins phase 1): a folder with manifest.json and
-// client.js, a `.trekplugin` file (the two as one JSON document), or an https URL of one. Every
+// client.js and/or server.js, a `.trekplugin` file (the two as one JSON document), or an https URL of one. Every
 // refusal is a BAD_REQUEST with the reason: the protocol sends it as it is, the command prints it.
 //
 // By URL, the server fetches an https address a signed-in client chose (`plugins.install`): a GET
@@ -7,13 +7,13 @@
 // reason is given). That the address may be one only this machine can reach is accepted, as for
 // `update.apply`: a token already holds shell-level power on this machine. A weaker kind of token,
 // if there ever is one, would need the addresses filtered: after DNS resolution, on every hop.
-import { readFileSync, statSync } from 'node:fs'
+import { lstatSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { MAX_PLUGIN_CLIENT_BYTES, MAX_PLUGIN_MANIFEST_BYTES, checkPluginPackage, type PluginPackage } from '../../../src/shared/plugins/manifest.ts'
+import { MAX_PLUGIN_CLIENT_BYTES, MAX_PLUGIN_MANIFEST_BYTES, MAX_PLUGIN_SERVER_BYTES, checkPluginPackage, type PluginPackage } from '../../../src/shared/plugins/manifest.ts'
 import { codedError } from '../errors.ts'
 
-/** A `.trekplugin`: the bundle, JSON-escaped (at worst six bytes a byte), and the manifest. */
-export const MAX_PACKAGE_BYTES = 6 * MAX_PLUGIN_CLIENT_BYTES + MAX_PLUGIN_MANIFEST_BYTES + 1024
+/** A `.trekplugin`: both bundles, JSON-escaped (at worst six bytes a byte), and the manifest. A protocol frame (16 MB) bounds one sent by `plugins.install` lower. */
+export const MAX_PACKAGE_BYTES = 6 * (MAX_PLUGIN_CLIENT_BYTES + MAX_PLUGIN_SERVER_BYTES) + MAX_PLUGIN_MANIFEST_BYTES + 1024
 const MAX_REDIRECTS = 5
 
 const BOM_BYTES = 3
@@ -128,7 +128,7 @@ export async function fetchPluginPackage(source: string, fetchFn: typeof fetch, 
 }
 
 /**
- * `trek-server plugin add <source>`: an http(s) URL, a folder, or a `.trekplugin` file. It reads
+ * `trek-server plugin add <source>`: an http(s) URL, a folder (manifest.json with client.js, server.js or both), or a `.trekplugin` file. It reads
  * any path it is given, through symbolic links too: for the command on the machine, whose user
  * could read the file anyway, and never to be reached from the protocol.
  */
@@ -159,5 +159,9 @@ export async function readPluginSource(source: string, fetchFn: typeof fetch): P
   } catch {
     throw bad(`${join(source, 'manifest.json')} is not JSON`)
   }
-  return checked({ manifest, client: text(join(source, 'client.js'), MAX_PLUGIN_CLIENT_BYTES) })
+  // A feature plugin may have either bundle: each is read when the folder has it.
+  const optional = (file: string, maxBytes: number): string | undefined => (lstatSync(join(source, file), { throwIfNoEntry: false }) !== undefined ? text(join(source, file), maxBytes) : undefined)
+  const client = optional('client.js', MAX_PLUGIN_CLIENT_BYTES)
+  const server = optional('server.js', MAX_PLUGIN_SERVER_BYTES)
+  return checked({ manifest, ...(client !== undefined ? { client } : {}), ...(server !== undefined ? { server } : {}) })
 }

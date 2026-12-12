@@ -1157,11 +1157,11 @@ try {
   // default, saved by main (app-settings.json), and back on for the checks after this one.
   const notifySwitch = settings.locator('input[aria-label="Show notifications"]')
   const appSettingsNow = () => w1.evaluate(() => window.api.appSettings.get())
-  check('Show notifications is on by default', [await notifySwitch.isChecked(), await appSettingsNow()], [true, { showNotifications: true, stopLocalServerOnQuit: false, plugins: {}, update: {}, themes: {} }])
+  check('Show notifications is on by default', [await notifySwitch.isChecked(), await appSettingsNow()], [true, { showNotifications: true, stopLocalServerOnQuit: false, plugins: {}, update: {}, themes: {}, allowedPlugins: {} }])
   await notifySwitch.click()
-  check('turned off, main keeps it off', await until(appSettingsNow, { showNotifications: false, stopLocalServerOnQuit: false, plugins: {}, update: {}, themes: {} }), { showNotifications: false, stopLocalServerOnQuit: false, plugins: {}, update: {}, themes: {} })
+  check('turned off, main keeps it off', await until(appSettingsNow, { showNotifications: false, stopLocalServerOnQuit: false, plugins: {}, update: {}, themes: {}, allowedPlugins: {} }), { showNotifications: false, stopLocalServerOnQuit: false, plugins: {}, update: {}, themes: {}, allowedPlugins: {} })
   await notifySwitch.click()
-  check('and on again', await until(appSettingsNow, { showNotifications: true, stopLocalServerOnQuit: false, plugins: {}, update: {}, themes: {} }), { showNotifications: true, stopLocalServerOnQuit: false, plugins: {}, update: {}, themes: {} })
+  check('and on again', await until(appSettingsNow, { showNotifications: true, stopLocalServerOnQuit: false, plugins: {}, update: {}, themes: {}, allowedPlugins: {} }), { showNotifications: true, stopLocalServerOnQuit: false, plugins: {}, update: {}, themes: {}, allowedPlugins: {} })
   await openSettingsTab(settings, 'Sessions')
   const prompt = settings.locator('.session-prompt-input')
   const settingsNow = async () => (await projectNow()).settings

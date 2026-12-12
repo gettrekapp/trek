@@ -147,6 +147,8 @@ export interface V2BackendDeps {
   capabilities(): readonly string[] | undefined
   /** The last welcome's plugins; undefined before the first one and from a server older than plugins */
   welcomePlugins(): readonly PluginPresence[] | undefined
+  /** The last welcome's server name (installable feature plugins 0b: rows that name the server); optional for callers without one */
+  welcomeServerName?(): string | undefined
   /** The window's entry is the Local server's: with `local` in the welcome, its paths are this machine's (`v2Features`) */
   localEntry: boolean
   /** The server's events of one name on the window's connection (`docker.log`; the plugins' own); returns the unsubscribe */
@@ -1177,7 +1179,8 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
         const capabilities = deps.capabilities()
         if (!capabilities) return undefined
         const plugins = deps.welcomePlugins()
-        return plugins ? { plugins, capabilities } : { capabilities }
+        const serverName = deps.welcomeServerName?.()
+        return { ...(plugins ? { plugins } : {}), capabilities, ...(serverName ? { serverName } : {}) }
       },
       request: (method, params, options) =>
         (deps.request as unknown as (m: string, p: Record<string, unknown>, o?: { timeoutMs?: number }) => Promise<unknown>)(method, params, options),

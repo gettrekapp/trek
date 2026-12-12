@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "rootDir": "../.."
+  },
+  "include": [
+    "src/client.ts",
+    "src/server.ts"
+  ],
+  "exclude": []
+}

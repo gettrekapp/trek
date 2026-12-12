@@ -6,7 +6,7 @@ import type { ProjectPluginSettings } from '../../../shared/plugins/manifest.ts'
 import type { TicketInfo, TicketProvider } from '../../../shared/plugins/tickets.ts'
 import { ticketView, type TicketView } from '../../../shared/tickets.ts'
 import type { TicketInfoStore } from './ticketInfo.ts'
-import { pluginActive, pluginStatus, type PluginWelcome } from './presence.ts'
+import { clientPluginStatus, pluginActive, type PluginWelcome } from './presence.ts'
 
 /** Plugins already warned about a provider whose id is not theirs. */
 const warnedIds = new Set<string>()
@@ -22,7 +22,7 @@ export function activeTicketProviders(
 ): TicketProvider[] {
   return plugins.flatMap((p) => {
     const provider = p.ticketProvider
-    if (!provider || !pluginActive(pluginStatus(p.manifest, welcome, settings))) return []
+    if (!provider || !pluginActive(clientPluginStatus(p, welcome, settings))) return []
     if (provider.id !== p.manifest.id) {
       if (!warnedIds.has(p.manifest.id)) {
         warnedIds.add(p.manifest.id)

@@ -36,13 +36,23 @@ export interface AppSettings {
    * same project are unaffected.
    */
   themes: ThemeChoices
+  /**
+   * Installed feature plugins' client bundles this app allows to run, per server entry and plugin id
+   * (installable feature plugins): a changed hash is not allowed until the user allows it again.
+   * This app's choice only.
+   */
+  allowedPlugins: AllowedPlugins
 }
 
+/** The client bundles this app allows (installable feature plugins): per server entry id, each plugin's allowed client.js SHA-256. */
+export type AllowedPlugins = Record<string, Record<string, string>>
+
 /** A change to the app settings: any of its fields; `plugins` is merged per plugin and key, `update` per key, `themes` per key, and a key set to null is removed. */
-export type AppSettingsPatch = Partial<Omit<AppSettings, 'plugins' | 'update' | 'themes'>> & {
+export type AppSettingsPatch = Partial<Omit<AppSettings, 'plugins' | 'update' | 'themes' | 'allowedPlugins'>> & {
   plugins?: Record<string, Record<string, PluginPrefValue | null>>
   update?: { skippedVersion?: string | null; lastCheckAt?: number | null }
   themes?: Record<string, ThemeChoice | null>
+  allowedPlugins?: Record<string, Record<string, string | null> | null>
 }
 
 export const DEFAULT_APP_SETTINGS: Readonly<AppSettings> = Object.freeze({
@@ -50,7 +60,8 @@ export const DEFAULT_APP_SETTINGS: Readonly<AppSettings> = Object.freeze({
   stopLocalServerOnQuit: false,
   plugins: Object.freeze({}) as PluginPrefs,
   update: Object.freeze({}) as AppUpdatePrefs,
-  themes: Object.freeze({}) as ThemeChoices
+  themes: Object.freeze({}) as ThemeChoices,
+  allowedPlugins: Object.freeze({}) as AllowedPlugins
 })
 
 /** The most preferences a plugin keeps, and the longest key or string value. */
@@ -131,6 +142,40 @@ function mergeThemes(base: ThemeChoices | undefined, patch: unknown): ThemeChoic
   return out
 }
 
+/** The most server entries kept in allowedPlugins, and the most plugins per server. */
+export const MAX_ALLOWED_SERVERS = 64
+export const MAX_ALLOWED_PER_SERVER = 64
+
+/**
+ * `patch` over `base`: per server entry, per plugin id; null removes a plugin, or the whole entry.
+ * A plugin id must be a plugin id and its hash 64 lowercase hex, else it is ignored. A server
+ * entry that is set moves to the end, and past the cap the oldest go first; a server left with no
+ * plugin is dropped.
+ */
+function mergeAllowedPlugins(base: AllowedPlugins | undefined, patch: unknown): AllowedPlugins {
+  const out: AllowedPlugins = { ...base }
+  if (!isObject(patch)) return out
+  for (const [server, plugins] of Object.entries(patch)) {
+    if (!server || server.length > MAX_THEME_KEY_CHARS || server === '__proto__') continue
+    if (plugins === null) {
+      delete out[server]
+      continue
+    }
+    if (!isObject(plugins)) continue
+    const next: Record<string, string> = { ...(Object.hasOwn(out, server) ? out[server] : {}) }
+    for (const [id, hash] of Object.entries(plugins)) {
+      if (!PLUGIN_ID_RE.test(id)) continue
+      if (hash === null) delete next[id]
+      else if (typeof hash === 'string' && SHA256_RE.test(hash) && (Object.hasOwn(next, id) || Object.keys(next).length < MAX_ALLOWED_PER_SERVER)) next[id] = hash
+    }
+    delete out[server]
+    if (Object.keys(next).length > 0) out[server] = next
+  }
+  const keys = Object.keys(out)
+  for (const key of keys.slice(0, Math.max(0, keys.length - MAX_ALLOWED_SERVERS))) delete out[key]
+  return out
+}
+
 /**
  * A stored file (or a patch): known fields of the right type are kept, the rest fall back to `base`.
  * The 0.2.x `voiceActive` reads as the voice plugin's `active` when it has none of its own (so the
@@ -147,6 +192,7 @@ export function parseAppSettings(raw: unknown, base: Readonly<AppSettings> = DEF
     stopLocalServerOnQuit: flag('stopLocalServerOnQuit'),
     plugins,
     update: mergeUpdatePrefs(base.update, from.update),
-    themes: mergeThemes(base.themes, from.themes)
+    themes: mergeThemes(base.themes, from.themes),
+    allowedPlugins: mergeAllowedPlugins(base.allowedPlugins, from.allowedPlugins)
   }
 }

@@ -10,6 +10,7 @@ import { PluginRuntimes, PluginSlot } from './plugins/PluginHost'
 import { closePluginTab } from './plugins/pluginTabs'
 import { rowPluginTabs } from './plugins/pluginTabIds.ts'
 import { ThemeHost } from './plugins/ThemeHost'
+import { InstalledFeaturesHost } from './plugins/InstalledFeaturesHost'
 import { titleBarForeground } from '../../shared/appearance'
 import { isDrawerTab } from './globalTabs'
 import { consoleTab } from './automationConsole'
@@ -146,6 +147,7 @@ export default function App(): React.JSX.Element {
       <PluginRuntimes />
       <PluginSlot name="overlay" />
       <ThemeHost />
+      <InstalledFeaturesHost />
     </div>
   )
 }

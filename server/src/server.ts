@@ -55,6 +55,7 @@ import { createAgentRegistry, type AgentRegistry } from './agents/registry.ts'
 import { DEFAULT_AGENT_ID } from '../../src/shared/plugins/agents.ts'
 import { pluginPathChecks } from './plugins/coreChecks.ts'
 import { createInstalledPlugins, type InstalledPlugins } from './plugins/installed.ts'
+import { createInstalledRuntime, type InstalledRuntime } from './plugins/installedRuntime.ts'
 import { installedIdReserved } from './plugins/reserved.ts'
 import { mcpContext } from './plugins/mcp.ts'
 import { PrWatcher } from './prWatch/watcher.ts'
@@ -316,9 +317,9 @@ export function startServer(
     }
   }
   const access = mcpAccess
-  // The installed plugins (theme plugins phase 1): stored and handed to clients, never run here.
+  // The installed plugins (theme plugins phase 1; feature plugins 0a): stored and handed to clients; a feature plugin's server.js runs here (installedRuntime.ts).
   const installedPlugins: InstalledPlugins | undefined = options.plugins
-    ? createInstalledPlugins({ dir: join(options.plugins.dataDir, 'plugins-installed'), reserved: installedIdReserved(options.plugins.list) })
+    ? createInstalledPlugins({ dir: join(options.plugins.dataDir, 'plugins-installed'), reserved: installedIdReserved(options.plugins.list), serverVersion: daemonVersion })
     : undefined
   const remoteInstall = (): boolean => store.config.plugins?.remoteInstall !== false
   /** The welcome's `plugins`: the built-ins, then the installed ones. */
@@ -685,6 +686,26 @@ export function startServer(
     for (const ws of authed.keys()) sendFrame(ws, { type: 'event', event: 'server.labelsChanged', payload: { labels: current } })
     workers?.homeLabelsChanged()
   })
+  // Installed feature plugins' server halves (installable feature plugins 0a): set up now (the
+  // session manager exists, for host.terminals), and reloaded on each store change before the
+  // listener below tells the clients.
+  const installedRuntime: InstalledRuntime | undefined =
+    installedPlugins && plugins
+      ? createInstalledRuntime({
+          store: installedPlugins,
+          registry: plugins,
+          changed: (id) => {
+            for (const ws of authed.keys()) sendFrame(ws, { type: 'event', event: 'plugins.changed', payload: { id } })
+          }
+        })
+      : undefined
+  installedRuntime?.start()
+  // The first labels pass (above) read the plugins' label hooks before the installed ones were set
+  // up. A pass in flight is shared, so a second one waits for it to end, then runs with the full list.
+  if (installedRuntime?.status().some((s) => s.state === 'running')) {
+    const again = (): void => void labels.detect()
+    void labels.detect().then(again, again)
+  }
   // An installed plugin added, replaced or removed, here or by `trek-server plugin` on this machine:
   // the list (a welcome is sent once), then each one's plugins.changed.
   installedPlugins?.onChange((ids) => {
@@ -1235,7 +1256,7 @@ export function startServer(
         requestStop: options.local && options.onStopRequest ? requestStop : undefined,
         push: pushGrants ? { grants: pushGrants } : undefined,
         plugins,
-        installed: installedPlugins ? { store: installedPlugins, remoteInstall, fetch: options.plugins?.fetch ?? fetch } : undefined,
+        installed: installedPlugins ? { store: installedPlugins, remoteInstall, fetch: options.plugins?.fetch ?? fetch, runtime: installedRuntime } : undefined,
         history,
         update: updateService,
         workers,
@@ -1397,6 +1418,7 @@ export function startServer(
     pusher?.stop()
     workers?.closeAll()
     sessions.stopAll()
+    installedRuntime?.dispose()
     const pluginsStopped = plugins?.dispose()
     installedPlugins?.dispose()
     // A move's staged histories (5d) are only of use to the connection that was sending them.

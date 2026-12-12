@@ -1,6 +1,8 @@
 // A Trek plugin's identity and defaults, shared by its server and client halves (plugin system
 // phase 1). Pure: imported by the server, the renderer, the web client and the tests.
 
+import { compareVersions } from '../versions.ts'
+
 export interface PluginManifest {
   /** Also the namespace of its methods and events on the wire (`voice` → `voice.setKey`, `voice.summary`) */
   id: string
@@ -50,10 +52,12 @@ export interface PluginManifest {
    * counts it `legacy` there (on, no switch). Built-in only; a server ignores it.
    */
   coreBefore?: string
-  /** `theme`: restyles a project window; at most one is active in a window (theme plugins). Absent: a feature plugin. */
-  type?: 'theme'
+  /** `theme`: restyles a project window; at most one is active in a window (theme plugins). `feature`: an installed plugin with a server half and/or client slots (installable feature plugins). Absent: a built-in feature plugin. */
+  type?: 'theme' | 'feature'
   /** The plugin contract's version its bundle was built for (PLUGIN_CONTRACT_VERSION); required of an installed plugin */
   contract?: number
+  /** An installed feature plugin's oldest trek-server (semver): an older server refuses it */
+  requiresServer?: string
 }
 
 /** A per-app preference value (the app settings' `plugins[id]`). */
@@ -167,12 +171,21 @@ export interface PluginPresence {
   /** Always on (its manifest's `required`): a client shows its switch on and disabled */
   required?: true
   /** An installed plugin's (theme plugins): what a client that was not built with it needs to list and load it */
-  type?: 'theme'
+  type?: 'theme' | 'feature'
   name?: string
   description?: string
   contract?: number
   /** Of its client bundle's bytes, lowercase hex */
   sha256?: string
+  /** An installed feature plugin's client bundle's hash (also in `sha256`, for apps that read only that) */
+  clientSha256?: string
+  /** An installed feature plugin's server bundle's hash */
+  serverSha256?: string
+  /**
+   * An installed feature plugin's: of its checked manifest as the server stores it (JSON.stringify's
+   * UTF-8), lowercase hex. A manifest-only change (same version and bundles) changes it, so an app reloads the plugin.
+   */
+  manifestSha256?: string
 }
 
 /** A project's `plugins` setting: each plugin's on/off there. A plugin it doesn't name uses its `defaultEnabled`. */
@@ -196,11 +209,14 @@ export function parsePluginPresence(raw: unknown): PluginPresence[] | undefined 
     const presence: PluginPresence = { id: e.id, version: e.version, defaultEnabled: e.defaultEnabled }
     if (e.available === false) presence.available = false
     if (e.required === true) presence.required = true
-    if (e.type === 'theme') presence.type = 'theme'
+    if (e.type === 'theme' || e.type === 'feature') presence.type = e.type
     if (typeof e.name === 'string') presence.name = e.name
     if (typeof e.description === 'string') presence.description = e.description
     if (typeof e.contract === 'number') presence.contract = e.contract
     if (typeof e.sha256 === 'string' && /^[0-9a-f]{64}$/.test(e.sha256)) presence.sha256 = e.sha256
+    if (typeof e.clientSha256 === 'string' && /^[0-9a-f]{64}$/.test(e.clientSha256)) presence.clientSha256 = e.clientSha256
+    if (typeof e.manifestSha256 === 'string' && /^[0-9a-f]{64}$/.test(e.manifestSha256)) presence.manifestSha256 = e.manifestSha256
+    if (typeof e.serverSha256 === 'string' && /^[0-9a-f]{64}$/.test(e.serverSha256)) presence.serverSha256 = e.serverSha256
     out.push(presence)
   }
   return out
@@ -223,11 +239,14 @@ export function pluginSettingsProblem(value: Record<string, unknown>): string | 
 export const PLUGIN_CONTRACT_VERSION = 1
 export const MAX_PLUGIN_CLIENT_BYTES = 1024 * 1024
 export const MAX_PLUGIN_MANIFEST_BYTES = 16 * 1024
+/** An installed feature plugin's server.js (installable feature plugins): one bundled CommonJS file */
+export const MAX_PLUGIN_SERVER_BYTES = 5 * 1024 * 1024
 
-/** An installable plugin: its manifest and the text of its client bundle (a `.trekplugin` file is this as JSON). */
+/** An installable plugin: its manifest and the text of its bundles (a `.trekplugin` file is this as JSON). A theme has `client`; a feature has `client`, `server` or both. */
 export interface PluginPackage {
   manifest: PluginManifest
-  client: string
+  client?: string
+  server?: string
 }
 
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
@@ -251,16 +270,48 @@ function echoedId(id: unknown): string {
   return JSON.stringify(id.length > 40 ? `${id.slice(0, 40)}…` : id)
 }
 
+/** What an installed feature plugin may declare beside the basic fields (installable feature plugins). */
+const FEATURE_MAY_DECLARE: readonly string[] = ['secrets', 'projectSettings']
+const SECRET_NAME_RE = /^[a-z][a-z0-9-]{0,63}$/
+const SETTING_KEY_RE = /^[a-zA-Z][a-zA-Z0-9]{0,63}$/
+const MAX_DECLARED = 16
+
+/** An installed plugin's secret names: its id, or `<id>-…` (secrets.json is shared with the built-ins). */
+function secretsProblem(id: string, value: unknown): string | null {
+  if (!Array.isArray(value) || value.length > MAX_DECLARED) return `secrets must be a list of at most ${MAX_DECLARED} names`
+  for (const name of value) {
+    if (typeof name !== 'string' || !SECRET_NAME_RE.test(name) || (name !== id && !name.startsWith(`${id}-`))) {
+      return `secret ${JSON.stringify(name)} must be the plugin's id or start with "${id}-" (lowercase letters, digits and -, at most 64)`
+    }
+  }
+  return null
+}
+
+function projectSettingsProblem(value: unknown): string | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return 'projectSettings must be an object of setting names to "string"'
+  const keys = Object.keys(value)
+  if (keys.length > MAX_DECLARED) return `projectSettings has more than ${MAX_DECLARED} settings`
+  for (const key of keys) {
+    if (!SETTING_KEY_RE.test(key)) return `project setting ${JSON.stringify(key)} must be a name of letters and digits, starting with a letter, at most 64`
+    if ((value as Record<string, unknown>)[key] !== 'string') return `project setting ${key} must be of the kind "string"`
+  }
+  return null
+}
+
 /**
  * A package as it may be installed, or why it can't be. The manifest it returns has the known
- * fields only, and `defaultEnabled: false` (a theme is never on until a client picks it). Whether
- * the id is free (not a built-in's, not a core namespace) is the server's to check.
+ * fields only, and `defaultEnabled: false` (a theme is never on until a client picks it; a feature
+ * is off in every project until turned on). Whether the id is free (not a built-in's, not a core
+ * namespace) is the server's to check. With `serverVersion`, a feature's `requiresServer` is held to it.
  */
-export function checkPluginPackage(raw: unknown): { package: PluginPackage; problem?: undefined } | { problem: string } {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { problem: 'a plugin package must be an object with a manifest and a client' }
-  const { manifest: m, client } = raw as { manifest?: unknown; client?: unknown }
+export function checkPluginPackage(raw: unknown, opts: { serverVersion?: string } = {}): { package: PluginPackage; problem?: undefined } | { problem: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { problem: 'a plugin package must be an object with a manifest and a client and/or server bundle' }
+  const { manifest: m, client, server } = raw as { manifest?: unknown; client?: unknown; server?: unknown }
   if (!m || typeof m !== 'object' || Array.isArray(m)) return { problem: 'manifest must be an object' }
-  if (typeof client !== 'string' || !client) return { problem: 'client must be a non-empty string (the bundle)' }
+  if (client !== undefined || server === undefined) {
+    if (typeof client !== 'string' || !client) return { problem: 'client must be a non-empty string (the bundle)' }
+  }
+  if (server !== undefined && (typeof server !== 'string' || !server)) return { problem: 'server must be a non-empty string (the bundle)' }
   const f = m as Record<string, unknown>
   let manifestBytes: number
   try {
@@ -277,15 +328,48 @@ export function checkPluginPackage(raw: unknown): { package: PluginPackage; prob
   if (name === undefined) return { problem: 'name must be 1 to 64 visible characters, with no control or invisible characters' }
   const description = visibleText(f.description, 300)
   if (description === undefined) return { problem: 'description must be 1 to 300 visible characters, with no control or invisible characters' }
-  if (f.type !== 'theme') return { problem: 'type must be "theme": only theme plugins can be installed' }
+  if (f.type !== 'theme' && f.type !== 'feature') return { problem: 'type must be "theme" or "feature": only theme and feature plugins can be installed' }
   if (f.contract !== PLUGIN_CONTRACT_VERSION) return { problem: `contract must be ${PLUGIN_CONTRACT_VERSION}: this Trek does not load a plugin built for another plugin contract` }
-  for (const key of BUILT_IN_ONLY) if (f[key] !== undefined) return { problem: `an installed plugin cannot declare ${key}` }
+  const mayDeclare = f.type === 'feature' ? FEATURE_MAY_DECLARE : []
+  for (const key of BUILT_IN_ONLY) if (f[key] !== undefined && !mayDeclare.includes(key)) return { problem: `an installed plugin cannot declare ${key}` }
   // Its UTF-8 size is never less than its length: one that long is refused without a copy being made.
-  if (client.length > MAX_PLUGIN_CLIENT_BYTES || utf8Bytes(client) > MAX_PLUGIN_CLIENT_BYTES) return { problem: 'the client bundle is larger than 1 MB' }
+  if (typeof client === 'string' && (client.length > MAX_PLUGIN_CLIENT_BYTES || utf8Bytes(client) > MAX_PLUGIN_CLIENT_BYTES)) return { problem: 'the client bundle is larger than 1 MB' }
+  if (f.type === 'theme') {
+    // A theme sent with a server bundle only skipped the early client check above.
+    if (typeof client !== 'string') return { problem: 'client must be a non-empty string (the bundle)' }
+    if (server !== undefined) return { problem: 'a theme has no server bundle' }
+    return {
+      package: {
+        manifest: { id: f.id, version: f.version, name, description, defaultEnabled: false, type: 'theme', contract: PLUGIN_CONTRACT_VERSION },
+        client: client as string
+      }
+    }
+  }
+  if (typeof server === 'string' && (server.length > MAX_PLUGIN_SERVER_BYTES || utf8Bytes(server) > MAX_PLUGIN_SERVER_BYTES)) return { problem: 'the server bundle is larger than 5 MB' }
+  if (f.secrets !== undefined) {
+    const p = secretsProblem(f.id, f.secrets)
+    if (p) return { problem: p }
+  }
+  if (f.projectSettings !== undefined) {
+    const p = projectSettingsProblem(f.projectSettings)
+    if (p) return { problem: p }
+  }
+  if (f.requiresServer !== undefined) {
+    if (typeof f.requiresServer !== 'string' || f.requiresServer.length > MAX_VERSION_CHARS || !SEMVER_RE.test(f.requiresServer)) return { problem: 'requiresServer must be a semver version (1.2.3)' }
+    // A prerelease server (0.23.0-beta) counts as its release: compareVersions ignores the prerelease part.
+    if (opts.serverVersion !== undefined && compareVersions(opts.serverVersion, f.requiresServer) < 0) {
+      return { problem: `it needs trek-server ${f.requiresServer} or newer; this one is ${opts.serverVersion}` }
+    }
+  }
+  const manifest: PluginManifest = { id: f.id, version: f.version, name, description, defaultEnabled: false, type: 'feature', contract: PLUGIN_CONTRACT_VERSION }
+  if (f.secrets !== undefined) manifest.secrets = [...(f.secrets as string[])]
+  if (f.projectSettings !== undefined) manifest.projectSettings = Object.fromEntries(Object.keys(f.projectSettings as object).map((k) => [k, 'string' as const]))
+  if (f.requiresServer !== undefined) manifest.requiresServer = f.requiresServer as string
   return {
     package: {
-      manifest: { id: f.id, version: f.version, name, description, defaultEnabled: false, type: 'theme', contract: PLUGIN_CONTRACT_VERSION },
-      client
+      manifest,
+      ...(typeof client === 'string' ? { client } : {}),
+      ...(typeof server === 'string' ? { server } : {})
     }
   }
 }

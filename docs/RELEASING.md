@@ -40,7 +40,7 @@ version (0.2.0 today). A version with a prerelease part (`0.3.0-rc.1`) makes a p
 
 3. Watch **Actions → Release**. It takes the longest of: the Electron smokes (about an hour), the
    signed apps (notarization usually takes 5–15 minutes), the server tarballs.
-   The `trek-sim`, `mac-app`, `server-mac`, `windows-app` (its `signed` job), `server-win` and `release` jobs run in the `release` environment: if you gave
+   The `trek-sim`, `mac-app`, `server-mac`, `windows-app` (its `signed` job), `server-win`, `plugin-sdk` and `release` jobs run in the `release` environment: if you gave
    it a required reviewer, each waits for an approval (**Review deployments** on the run's page)
    before it starts. `trek-sim`, `windows-app` and `server-win` ask at the start of the run, `mac-app` and `server-mac` once
    `trek-sim` (the signed iOS Simulator helper they ship) is done; `release` asks once
@@ -318,6 +318,33 @@ updated by hand once: say so in the release notes. After a leak, those servers a
 the leaked key until then; an update is only ever read from this repository's releases over
 https, so the leaked key alone does not let anyone install something on them.
 
+## @gettrek/plugin-sdk
+
+`packages/plugin-sdk` is published to npm as `@gettrek/plugin-sdk`, with its own version: its major
+is the plugin contract (`PLUGIN_CONTRACT_VERSION`), and a test fails when they differ.
+
+- **The bump rule.** `packages/plugin-sdk/contract.sha256` fingerprints the SDK's generated API
+  (`contract.json`, `check.js` and every `.d.ts`) at the version it was taken at. When a change to
+  the plugin contract's sources changes that API, `scripts/pluginSdk.test.mjs` fails until you bump
+  `packages/plugin-sdk/package.json`'s version (patch for a fix, minor for an addition, **major for
+  a new contract**, together with `PLUGIN_CONTRACT_VERSION`) and rewrite the file with
+  `npm run build:plugin-sdk -- --fingerprint`. Commit both.
+- **Publishing.** The release's `plugin-sdk` job builds it and, after the gate (`ci` and
+  `macos-smokes`), runs `npm publish --provenance --access public` with the `release`
+  environment's `NPM_TOKEN`, when that version is not on npm yet. It skips publishing without the
+  secret (a warning) and on a prerelease tag (`vX.Y.Z-…`). The package isn't part of the draft
+  release, and an npm version can't be taken back.
+- **The first publish is by hand**, since it creates the `@gettrek` scope (an npm organization
+  named `gettrek` must exist and you must be a member):
+
+  ```sh
+  npm login
+  cd packages/plugin-sdk && npm publish --access public   # prepublishOnly builds dist/ first
+  ```
+
+  Then create a granular access token on npmjs.com that can publish `@gettrek/plugin-sdk` and save
+  it as `NPM_TOKEN` in the `release` environment.
+
 ## One-time GitHub setup
 
 The signing and notarization secrets live in a GitHub **environment** named `release`, not in the
@@ -374,6 +401,7 @@ macOS server tarball. Windows signing is optional: `windows-app` and `server-win
 | `APPLE_ID` | Alternative to the API key: the Apple ID email of a team member |
 | `APPLE_APP_SPECIFIC_PASSWORD` | That Apple ID's app-specific password |
 | `APPLE_TEAM_ID` | The team ID (10 characters); needed with `APPLE_ID` |
+| `NPM_TOKEN` | An npm granular access token that can publish `@gettrek/plugin-sdk` (see "@gettrek/plugin-sdk"). Optional: without it the SDK is built, not published |
 | `UPDATE_SIGNING_KEY` | The Ed25519 private key (PEM) that signs `SHA256SUMS`, for `trek-server update` (see "The update signing key"). Optional: without it and without a committed public key, releases build with unsigned checksums and no server can update itself |
 
 | `AZURE_TENANT_ID` | The Microsoft Entra tenant (directory) ID of the app registration below |

@@ -77,7 +77,9 @@ test('plugins.install by package and by URL answers the presence entry; plugins.
   const byUrl = await dispatchV2('plugins.install', { url: 'https://themes.test/nord.trekplugin' }, ctx)
   assert.deepEqual([byUrl.ok, byUrl.result.id, byUrl.result.name], [true, 'nord', 'Nord'])
   const bundle = await dispatchV2('plugins.bundle', { id: 'nord' }, ctx)
-  assert.deepEqual(bundle, { ok: true, result: { sha256: byUrl.result.sha256, client: 'export default 2' } })
+  assert.deepEqual(bundle, { ok: true, result: { sha256: byUrl.result.sha256, client: 'export default 2', manifest: bundle.result.manifest } })
+  assert.equal(bundle.result.manifest.id, 'nord')
+  assert.equal(bundle.result.manifest.type, 'theme')
   assert.deepEqual(await dispatchV2('plugins.remove', { id: 'nord' }, ctx), { ok: true, result: {} })
   assert.deepEqual(store.list().map((p) => p.manifest.id), ['solarized'])
 })
@@ -93,7 +95,7 @@ test('the refusals', async (t) => {
   assert.match(await code('plugins.install', { package: 5 }), /^BAD_REQUEST/)
   assert.match(await code('plugins.install', { url: 5 }), /^BAD_REQUEST: url must be a string/)
   assert.match(await code('plugins.install', { package: '{' }), /^BAD_REQUEST: .*not JSON/)
-  assert.match(await code('plugins.install', { package: packageText({ type: 'feature' }) }), /^BAD_REQUEST: .*type must be "theme"/)
+  assert.match(await code('plugins.install', { package: packageText({ type: 'widget' }) }), /^BAD_REQUEST: .*type must be/)
   assert.match(await code('plugins.install', { package: packageText({ id: 'voice' }) }), /^BAD_REQUEST: .*built-in plugin/)
   assert.match(await code('plugins.install', { url: 'http://a.test/x' }), /^BAD_REQUEST: .*https/)
   assert.match(await code('plugins.install', { url: 'https://a.test/missing' }), /^BAD_REQUEST: .*HTTP 404/)
@@ -186,6 +188,21 @@ test('an install and a removal are logged with the token that asked; a refusal i
   assert.equal(printed.length, 2, JSON.stringify(printed))
   assert.match(printed[0], /^\[plugins\] token "laptop" installed solarized 1\.0\.0 \(sha256 [0-9a-f]{64}\) from a package$/)
   assert.equal(printed[1], '[plugins] token "laptop" removed solarized')
+})
+
+test('a feature install logs its client and server hashes, none for a half it lacks', async (t) => {
+  const { logged, ctx } = installCtx(t)
+  const feature = { id: 'prapps', version: '1.0.0', name: 'PR Apps', description: 'Test envs.', type: 'feature', contract: 1 }
+  const sha = (text) => createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex')
+  const serverOnly = await dispatchV2('plugins.install', { package: JSON.stringify({ manifest: feature, server: 'module.exports = 1' }) }, ctx)
+  assert.equal(serverOnly.ok, true, JSON.stringify(serverOnly))
+  assert.equal(logged[0], `[plugins] token "laptop" installed prapps 1.0.0 (client none server ${sha('module.exports = 1')}) from a package`)
+  const both = await dispatchV2('plugins.install', { package: JSON.stringify({ manifest: { ...feature, version: '1.0.1' }, server: 'module.exports = 2', client: 'export default {}' }) }, ctx)
+  assert.equal(both.ok, true, JSON.stringify(both))
+  assert.equal(logged[1], `[plugins] token "laptop" installed prapps 1.0.1 (client ${sha('export default {}')} server ${sha('module.exports = 2')}) from a package`)
+  const clientOnly = await dispatchV2('plugins.install', { package: JSON.stringify({ manifest: { ...feature, version: '1.0.2' }, client: 'export default 1' }) }, ctx)
+  assert.equal(clientOnly.ok, true, JSON.stringify(clientOnly))
+  assert.equal(logged[2], `[plugins] token "laptop" installed prapps 1.0.2 (client ${sha('export default 1')} server none) from a package`)
 })
 
 test('text that is not ASCII keeps its bytes: the hash a client computes of the bundle it is sent is the one announced', async (t) => {
@@ -326,7 +343,8 @@ test('on the wire: the welcome lists installed plugins after the built-ins, and 
   const late = await s.connect()
   assert.deepEqual(late.welcome.plugins.at(-1), res.result, 'a later welcome lists it')
   const bundle = await late.request('plugins.bundle', { id: 'solarized' })
-  assert.deepEqual(bundle.result, { sha256: res.result.sha256, client: 'export default {}' })
+  assert.deepEqual(bundle.result, { sha256: res.result.sha256, client: 'export default {}', manifest: bundle.result.manifest })
+  assert.equal(bundle.result.manifest.id, 'solarized')
 
   // The removal's own frames: only those after this point count (the install's would satisfy a search from the start).
   const from = new Map([a, b, late].map((c) => [c, c.frames.length]))

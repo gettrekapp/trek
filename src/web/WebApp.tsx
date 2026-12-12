@@ -10,6 +10,7 @@ import { requestSessionSelect, watchAttention } from '../renderer/src/attentionS
 import { selectFor } from '../main/attentionRules.ts'
 import { PluginRuntimes, PluginSlot } from '../renderer/src/plugins/PluginHost'
 import { ThemeHost } from '../renderer/src/plugins/ThemeHost'
+import { InstalledFeaturesHost } from '../renderer/src/plugins/InstalledFeaturesHost'
 import { titleBarForeground } from '../shared/appearance'
 import { STATUS_LABELS } from '../shared/appServerRules.ts'
 import type { RegisteredServer } from '../shared/client/index.ts'
@@ -149,6 +150,7 @@ export function WebApp({ web }: { web: WebApi }): React.JSX.Element {
       <PluginRuntimes />
       <PluginSlot name="overlay" />
       <ThemeHost />
+      <InstalledFeaturesHost />
       <WebDialogHost />
     </div>
   )

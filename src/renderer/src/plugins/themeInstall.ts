@@ -2,12 +2,13 @@
 // before the window's server is asked, and the words shown. The server stays the authority: these
 // checks repeat its own rules (PROTOCOL.md, Installed plugins) only to answer at once. Pure:
 // imported by tests.
-import { MAX_PLUGIN_CLIENT_BYTES, MAX_PLUGIN_MANIFEST_BYTES, parsePluginPresence } from '../../../shared/plugins/manifest.ts'
+import { MAX_PLUGIN_CLIENT_BYTES, MAX_PLUGIN_MANIFEST_BYTES, MAX_PLUGIN_SERVER_BYTES, parsePluginPresence } from '../../../shared/plugins/manifest.ts'
 import type { PluginWelcome } from './presence.ts'
+import { installedFeatures } from './installedFeatures.ts'
 import { installedThemes, type InstalledTheme } from './theme.ts'
 
 /** The server's limit on a package's text when a client sends it (server/src/plugins/source.ts, MAX_PACKAGE_BYTES). */
-export const MAX_PACKAGE_CHARS = 6 * MAX_PLUGIN_CLIENT_BYTES + MAX_PLUGIN_MANIFEST_BYTES + 1024
+export const MAX_PACKAGE_CHARS = 6 * (MAX_PLUGIN_CLIENT_BYTES + MAX_PLUGIN_SERVER_BYTES) + MAX_PLUGIN_MANIFEST_BYTES + 1024
 const MAX_URL_CHARS = 2048
 const MAX_REASON_CHARS = 300
 
@@ -22,27 +23,27 @@ export function canInstallThemes(welcome: PluginWelcome | undefined): boolean {
   return welcome?.plugins !== undefined && welcome.capabilities?.includes('pluginInstall') === true
 }
 
-const TOO_LARGE = `That file is larger than a plugin package may be (${Math.floor(MAX_PACKAGE_CHARS / (1024 * 1024))} MB).`
-
 /**
  * The most a package's text may come to as a JSON string, in UTF-8 bytes: `plugins.install`
  * carries it as one, in a socket frame, and the server closes the socket on a frame over 16 MB
- * (server/src/server.ts, MAX_FRAME_BYTES). Twice the character limit, about 12 MB: every character
- * of JSON text is at most doubled as a string's content (a quote, a backslash, a line end), so no
- * ASCII package the server accepts is refused here (the largest real one, a 1 MB client of \uXXXX
- * escapes, comes to about 7 MB), and 4 MB of the frame are left for the rest of the request.
+ * (server/src/server.ts, MAX_FRAME_BYTES). So 12 MB: the frame less 4 MB for the rest of the
+ * request. This is below the server's own limit (MAX_PACKAGE_CHARS, 36 MB; twice that no longer
+ * fits a frame): a package larger than 12 MB cannot be sent from the app, and the command line
+ * (trek-server) can still install it.
  */
-export const MAX_PACKAGE_ESCAPED_BYTES = 2 * MAX_PACKAGE_CHARS
+export const MAX_PACKAGE_ESCAPED_BYTES = 16 * 1024 * 1024 - 4 * 1024 * 1024
+
+const TOO_LARGE = `That file is larger than this app can send a plugin package (${Math.floor(MAX_PACKAGE_ESCAPED_BYTES / (1024 * 1024))} MB). Install it with the trek-server command line instead.`
 
 /**
- * Why a picked file is not read, or null: by its size in bytes, before its text is known. The
- * server's limit is in characters, and a character is at most three bytes of a UTF-8 file, so a
- * file over three times the limit cannot be under it; packageTextProblem applies the limit itself
- * once the file is read.
+ * Why a picked file is not read, or null: by its size in bytes, before its text is known. A
+ * UTF-8 file's size is never more than its JSON-escaped size, so a file over the frame's cap
+ * (MAX_PACKAGE_ESCAPED_BYTES, below the server's own limit times three) cannot be sent;
+ * packageTextProblem applies the limits itself once the file is read.
  */
 export function packageFileProblem(file: { size: number }): string | null {
   if (file.size === 0) return 'That file is empty.'
-  if (file.size > 3 * MAX_PACKAGE_CHARS) return TOO_LARGE
+  if (file.size > MAX_PACKAGE_ESCAPED_BYTES) return TOO_LARGE
   return null
 }
 
@@ -70,13 +71,14 @@ export function jsonEscapedBytes(text: string, stopAbove = Infinity): number {
 }
 
 /**
- * Why a picked file's text is not sent, or null: longer than the server takes from a client, or
- * text that as a JSON string would overflow the socket's frame (a file of NUL bytes, say), which
- * would drop the window's link instead of being refused.
+ * Why a picked file's text is not sent, or null: too large to send, either as characters or once
+ * escaped as a JSON string (a file of NUL bytes, say, which would overflow the socket's frame and
+ * drop the window's link instead of being refused). Real packages up to the server's limit
+ * (MAX_PACKAGE_CHARS) exist, so an escaped overflow is a size problem, never "not a package".
  */
 export function packageTextProblem(text: string): string | null {
-  if (text.length > MAX_PACKAGE_CHARS) return TOO_LARGE
-  if (jsonEscapedBytes(text, MAX_PACKAGE_ESCAPED_BYTES) > MAX_PACKAGE_ESCAPED_BYTES) return 'That file is not a plugin package.'
+  if (text.length > MAX_PACKAGE_ESCAPED_BYTES) return TOO_LARGE
+  if (jsonEscapedBytes(text, MAX_PACKAGE_ESCAPED_BYTES) > MAX_PACKAGE_ESCAPED_BYTES) return TOO_LARGE
   return null
 }
 
@@ -96,10 +98,38 @@ export function installUrlProblem(input: string): string | null {
   return null
 }
 
-/** What the row says after `plugins.install` answered: the theme by its entry (server data, clamped). */
+/** What the row says after `plugins.install` answered: the plugin by its entry (server data, clamped). */
 export function installedNote(result: unknown): string {
-  const [theme] = installedThemes(parsePluginPresence([result]))
+  const presence = parsePluginPresence([result])
+  const [feature] = installedFeatures(presence)
+  if (feature) {
+    const what = `Installed ${feature.name} ${clamp(feature.version, 64)}.`
+    return feature.clientSha256 ? `${what} Allow it in Settings → Plugins to use it in this app.` : what
+  }
+  const [theme] = installedThemes(presence)
   return theme ? `Installed ${theme.name} ${clamp(theme.version, 64)}.` : 'Installed.'
+}
+
+/** Whether a package's text carries server code (a feature plugin's server.js): asked about before it is sent. */
+export function packageServerCode(text: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(text)
+    return !!parsed && typeof parsed === 'object' && typeof (parsed as { server?: unknown }).server === 'string'
+  } catch {
+    return false
+  }
+}
+
+/** The question asked before a plugin with server code is sent; `maybe` for a URL, whose package the server has yet to fetch. */
+export function serverCodeConfirm(serverName: string, maybe = false): { title: string; message: string; detail: string; confirmLabel: string; defaultCancel: true } {
+  const where = serverName || 'this server'
+  return {
+    title: 'Install plugin',
+    message: maybe ? 'A plugin may have server code.' : 'This plugin has server code.',
+    detail: `It runs code on ${where} with the server's full access: its files, its network and its keys. Install only what you trust.`,
+    confirmLabel: 'Install',
+    defaultCancel: true
+  }
 }
 
 /** Why an install or a removal failed, as one line: the server's reason (clamped), or the app's own words for a dropped link. */

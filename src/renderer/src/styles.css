@@ -4361,6 +4361,41 @@ body.resizing-col {
   gap: 6px;
 }
 
+/* An installed feature's buttons (Allow, Retry, Reload): beside its row's text, and under its server line in the detail. */
+.plugins-row-actions {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.plugins-row-actions .btn {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.plugins-row-actions .btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.plugins-row-actions .btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.plugins-row-notice {
+  color: var(--text);
+}
+
+.plugins-installed {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
 .plugins-version {
   margin-left: 6px;
   font-size: 12px;
@@ -7791,4 +7826,14 @@ body.resizing-row {
 
 .folder-browser-note {
   padding: 8px;
+}
+
+/* An installed feature plugin's UI that failed (installable feature plugins 0b): in its place, a small muted badge */
+.plugin-error {
+  display: inline-block;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: var(--text-muted);
+  border: 1px dashed var(--border);
 }

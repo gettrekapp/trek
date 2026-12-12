@@ -188,7 +188,7 @@ export interface PluginRegistry {
   /** The plugin method this name calls, if a plugin has it */
   handler(method: string): ((params: unknown, caller?: string) => Promise<unknown>) | undefined
   /**
-   * The stream a built-in plugin serves at this URL path (`/<id>/<name>`), if any. `path` is the URL's pathname
+   * The stream a plugin (a built-in or an installed one: the same full trust) serves at this URL path (`/<id>/<name>`), if any. `path` is the URL's pathname
    * without the query (the caller strips it); no trailing slash.
    */
   stream(path: string): PluginStreamHandler | undefined
@@ -237,6 +237,12 @@ export interface PluginRegistry {
   onChanged(listener: (manifest: PluginManifest) => void): void
   /** Stops every plugin; resolves once their programs (host.run's, and host.spawn's but detached and outlive ones, each with its whole group) are gone or SIGKILLed, at most PLUGIN_STOP_MS later */
   dispose(): Promise<void>
+  /** Sets up an installed plugin (installable feature plugins 0a) with the built-ins' checks: null, or why it is refused (then nothing of it stays) */
+  addInstalled(plugin: ServerPlugin): string | null
+  /** Takes an installed plugin out: its methods, tools, settings and listeners, its programs stopped (SIGTERM), its dispose run. False for a built-in or an unknown id */
+  removeInstalled(id: string): boolean
+  /** Whether the id is an installed plugin's that is set up here */
+  isInstalled(id: string): boolean
 }
 
 interface Entry {
@@ -287,6 +293,8 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
   const platform = options.platform ?? process.platform
   const changedListeners: ((manifest: PluginManifest) => void)[] = []
   const coreTools = new Set(options.coreToolNames)
+  /** The ids of the installed plugins set up here: removable, and left out of presence (the store lists them) */
+  const installedIds = new Set<string>()
   const toolOwners = new Map<string, string>()
   /** A plugin project setting's key → the plugin that owns it */
   const settingOwners = new Map<string, string>()
@@ -308,7 +316,17 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
   const activityOffs = new Map<string, (() => void)[]>()
   /** Plugins disposed (or refused): a later host.onActivity of theirs subscribes nothing */
   const activityDropped = new Set<string>()
+  /**
+   * Each set-up host's revoke, by plugin id: a removed or refused plugin's host (a stray timer of the
+   * old instance) then emits, subscribes and announces nothing, even once a new instance has the id.
+   */
+  const revokes = new Map<string, () => void>()
+  const revoke = (id: string): void => {
+    revokes.get(id)?.()
+    revokes.delete(id)
+  }
   const dropActivity = (id: string): void => {
+    revoke(id)
     activityDropped.add(id)
     for (const off of activityOffs.get(id) ?? []) off()
     activityOffs.delete(id)
@@ -326,11 +344,17 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
     return pluginEnabled(settings.plugins, entry.manifest)
   }
 
-  const hostFor = (manifest: PluginManifest): ServerPluginHost => {
+  /** `installed`: an installed plugin's secrets live in their own key space (plugin:<name>), apart from every built-in's */
+  const hostFor = (manifest: PluginManifest, installed: boolean): ServerPluginHost => {
     const dir = join(options.dataDir, 'plugins', manifest.id)
     const allowedSecrets = new Set(manifest.secrets ?? [])
     const abort = new AbortController()
     aborts.set(manifest.id, abort)
+    /** This host's instance was removed or refused: see revokes */
+    let revoked = false
+    revokes.set(manifest.id, () => {
+      revoked = true
+    })
     /** When this plugin's onActivity listener failure was last logged */
     let activityWarnedAt: number | undefined
     /**
@@ -366,7 +390,8 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
       id: manifest.id,
       secret: (name) => {
         if (!allowedSecrets.has(name)) throw new Error(`plugin ${manifest.id} has no secret named ${name} in its manifest`)
-        return keySlot(secrets, name)
+        // A built-in's secret names are not always its id (voice's is elevenlabs): an installed plugin of that id never reaches it.
+        return keySlot(secrets, installed ? `plugin:${name}` : name)
       },
       dataFile: (name) => {
         mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -400,7 +425,7 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
           signal,
           detached,
           onOutput: opts.onOutput,
-          // Built-in plugins only (the registry holds no others), as outlive
+          // Every plugin the registry holds, installed ones too (full trust), as outlive
           binaryStdio: opts.binaryStdio,
           onStdout: opts.onStdout,
           warn: (message) => warn(`[plugin ${manifest.id}] ${message}`)
@@ -410,16 +435,17 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
         return { pid, done, kill, ...(stdin ? { stdin } : {}) }
       },
       testCommand: (envName, fallback) => commandFromEnv(envName, env[envName], fallback, warn),
-      emit: (projectId, event, data) => (enabled(projectId, manifest.id) ? options.hub.emit(projectTopic(projectId), `${manifest.id}.${event}`, data) : 0),
+      emit: (projectId, event, data) => (!revoked && enabled(projectId, manifest.id) ? options.hub.emit(projectTopic(projectId), `${manifest.id}.${event}`, data) : 0),
       emitAll: (event, data) => {
         let reached = 0
+        if (revoked) return reached
         for (const project of options.projects.all()) {
           if (enabled(project.id, manifest.id)) reached += options.hub.emit(projectTopic(project.id), `${manifest.id}.${event}`, data)
         }
         return reached
       },
       onActivity: (listener) => {
-        if (activityDropped.has(manifest.id)) return () => {}
+        if (revoked || activityDropped.has(manifest.id)) return () => {}
         const off =
           options.activity?.subscribe((e) => {
             if (!enabled(e.projectId, manifest.id)) return
@@ -446,11 +472,12 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
         if (!event.startsWith(`${manifest.id}.`) || event.length === manifest.id.length + 1) {
           throw new Error(`plugin ${manifest.id} sends only its own events (${manifest.id}.*), not ${JSON.stringify(event)}`)
         }
-        callers.get(caller)?.(event, payload)
+        if (!revoked) callers.get(caller)?.(event, payload)
       },
       subscriberCount: (projectId) => options.hub.eventSubscriberCount(projectTopic(projectId)),
       isEnabled: (projectId) => enabled(projectId, manifest.id),
       changed: () => {
+        if (revoked) return
         for (const listener of changedListeners) listener(manifest)
       },
       session: (projectId, terminalId) => {
@@ -461,12 +488,14 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
       worktreeSessions: (projectId, worktreeId) => options.sessionAccess?.worktreeSessions(projectId, worktreeId) ?? [],
       agentTranscript: async (provider, cwd, agentSessionId) => (options.sessionAccess ? options.sessionAccess.agentTranscript(provider, cwd, agentSessionId) : null),
       startGlobalSession: (projectId, p) => {
+        if (revoked) throw new Error(`plugin ${manifest.id} was removed`)
         if (!options.sessionAccess) throw pluginError('NOT_CONFIGURED', 'This server runs no sessions')
         return options.sessionAccess.startGlobalSession(projectId, p)
       },
       terminals: options.terminals
         ? {
             spawn: (projectId, start, onEnd) => {
+              if (revoked) throw new Error(`plugin ${manifest.id} was removed`)
               if (!enabled(projectId, manifest.id)) throw codedError('BAD_REQUEST', `${manifest.name} is turned off in this project`)
               const worker = start.worktreeId === null ? undefined : options.workerOf?.(projectId, start.worktreeId)
               if (worker !== undefined) {
@@ -538,98 +567,74 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
     }
   }
 
-  for (const plugin of options.plugins) {
+  /** Sets the plugin up and registers it: null, or why it is refused (then nothing of it is registered). */
+  const admit = (plugin: ServerPlugin, installed: boolean): string | null => {
     const { manifest } = plugin
-    const refuse = (why: string): void => warn(`[plugins] ${manifest.id || '(no id)'} not loaded: ${why}`)
-    if (!isUsablePluginId(manifest.id)) {
-      refuse('its id is not a usable plugin id')
-      continue
-    }
-    if (entries.has(manifest.id) || unavailable.some((m) => m.id === manifest.id)) {
-      refuse('another plugin has that id')
-      continue
-    }
-    if (RESERVED_IDS.has(manifest.id) || options.isCoreMethod(`${manifest.id}.`)) {
-      refuse('its id is a core namespace')
-      continue
-    }
+    if (!isUsablePluginId(manifest.id)) return 'its id is not a usable plugin id'
+    if (entries.has(manifest.id) || unavailable.some((m) => m.id === manifest.id)) return 'another plugin has that id'
+    if (RESERVED_IDS.has(manifest.id) || options.isCoreMethod(`${manifest.id}.`)) return 'its id is a core namespace'
     const declared = manifest.projectSettings ?? {}
     const keys = Object.keys(declared)
-    if (keys.some((key) => !key)) {
-      refuse('it declares a project setting with an empty key')
-      continue
-    }
+    if (keys.some((key) => !key)) return 'it declares a project setting with an empty key'
     const badKind = keys.find((key) => (declared as Record<string, unknown>)[key] !== 'string')
-    if (badKind !== undefined) {
-      refuse(`its project setting ${badKind} is of a kind other than 'string'`)
-      continue
-    }
+    if (badKind !== undefined) return `its project setting ${badKind} is of a kind other than 'string'`
     const taken = keys.find((key) => isCoreSettingsKey(key) || settingOwners.has(key) || key === '__proto__')
-    if (taken) {
-      refuse(`its project setting ${taken} is a core setting's or another plugin's`)
-      continue
-    }
+    if (taken) return `its project setting ${taken} is a core setting's or another plugin's`
     const fieldsProblem = (['repoSettings', 'branchSettings'] as const)
       .map((scope) => {
         const problem = pluginFieldsProblem(manifest[scope])
         return problem ? `its ${scope} ${problem}` : null
       })
       .find((problem) => problem !== null)
-    if (fieldsProblem) {
-      refuse(fieldsProblem)
-      continue
+    if (fieldsProblem) return fieldsProblem
+    // The package checks refuse these too; the registry doesn't rely on them (built-in plugins only).
+    if (installed) {
+      const builtInOnly = (['platforms', 'required', 'legacyCapability', 'legacyBuiltIn', 'coreBefore'] as const).find((key) => manifest[key] !== undefined)
+      if (builtInOnly) return `an installed plugin cannot declare ${builtInOnly}`
     }
     // Not for this server's platform (plugins E1): listed as unavailable, never set up.
     if (manifest.platforms && !manifest.platforms.includes(platform)) {
       unavailable.push(manifest)
-      continue
+      return null
+    }
+    // A plugin removed before (an installed one replaced): its new listeners are heard.
+    activityDropped.delete(manifest.id)
+    /** Undoes what a set-up-but-refused plugin started: its listeners and its programs (SIGTERM) */
+    const stopRefused = (): void => {
+      dropActivity(manifest.id)
+      aborts.get(manifest.id)?.abort()
+      aborts.delete(manifest.id)
     }
     let instance: PluginInstance
     try {
-      instance = plugin.setup(hostFor(manifest))
+      instance = plugin.setup(hostFor(manifest, installed))
     } catch (err) {
-      dropActivity(manifest.id)
-      refuse(`its setup failed: ${err instanceof Error ? err.message : String(err)}`)
-      continue
+      stopRefused()
+      return `its setup failed: ${err instanceof Error ? err.message : String(err)}`
     }
+    const rejectAfterSetup = (why: string): string => {
+      stopRefused()
+      try {
+        instance.dispose?.()
+      } catch (err) {
+        warn(`[plugin ${manifest.id}] dispose failed: ${err instanceof Error ? err.message : String(err)}`)
+      }
+      return why
+    }
+    if (!instance || typeof instance !== 'object' || !instance.handlers || typeof instance.handlers !== 'object') {
+      // Not a plugin instance, so there is no dispose to trust: only what the registry started is stopped.
+      stopRefused()
+      return 'its setup did not return a plugin instance (an object with handlers)'
+    }
+    if (installed && (instance.agentProviders?.length ?? 0) > 0) return rejectAfterSetup("an installed plugin cannot offer agents: the server's agents are fixed when it starts")
     const clash = (instance.mcpTools ?? []).map((t) => t.definition.name).find((name) => coreTools.has(name) || toolOwners.has(name))
-    if (clash) {
-      refuse(`its MCP tool ${clash} has the name of another tool`)
-      dropActivity(manifest.id)
-      instance.dispose?.()
-      continue
-    }
-    if (instance.ticketProvider && instance.ticketProvider.id !== manifest.id) {
-      refuse(`its ticket provider's id ${JSON.stringify(instance.ticketProvider.id)} is not the plugin's id`)
-      dropActivity(manifest.id)
-      instance.dispose?.()
-      continue
-    }
-    if (instance.prProvider && instance.prProvider.id !== manifest.id) {
-      refuse(`its pull request provider's id ${JSON.stringify(instance.prProvider.id)} is not the plugin's id`)
-      dropActivity(manifest.id)
-      instance.dispose?.()
-      continue
-    }
+    if (clash) return rejectAfterSetup(`its MCP tool ${clash} has the name of another tool`)
+    if (instance.ticketProvider && instance.ticketProvider.id !== manifest.id) return rejectAfterSetup(`its ticket provider's id ${JSON.stringify(instance.ticketProvider.id)} is not the plugin's id`)
+    if (instance.prProvider && instance.prProvider.id !== manifest.id) return rejectAfterSetup(`its pull request provider's id ${JSON.stringify(instance.prProvider.id)} is not the plugin's id`)
     const decisions = instance.decisionProvider
-    if (decisions && decisions.id !== manifest.id) {
-      refuse(`its decision provider's id ${JSON.stringify(decisions.id)} is not the plugin's id`)
-      dropActivity(manifest.id)
-      instance.dispose?.()
-      continue
-    }
-    if (decisions && (typeof decisions.available !== 'function' || typeof decisions.ask !== 'function')) {
-      refuse('its decision provider has no available or ask function')
-      dropActivity(manifest.id)
-      instance.dispose?.()
-      continue
-    }
-    if (instance.speaker && typeof instance.speaker.speak !== 'function') {
-      refuse('its speaker has no speak function')
-      dropActivity(manifest.id)
-      instance.dispose?.()
-      continue
-    }
+    if (decisions && decisions.id !== manifest.id) return rejectAfterSetup(`its decision provider's id ${JSON.stringify(decisions.id)} is not the plugin's id`)
+    if (decisions && (typeof decisions.available !== 'function' || typeof decisions.ask !== 'function')) return rejectAfterSetup('its decision provider has no available or ask function')
+    if (instance.speaker && typeof instance.speaker.speak !== 'function') return rejectAfterSetup('its speaker has no speak function')
     // Workflows W3b: a ticket writer writes its own tracker's tickets, so it comes with that tracker's provider
     const writer = instance.ticketWriter
     const writerProblem = !writer
@@ -647,19 +652,9 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
                 : null
     const commentProblem =
       instance.prProvider && instance.prProvider.comment !== undefined && typeof instance.prProvider.comment !== 'function' ? "its pull request provider's comment is not a function" : null
-    if (writerProblem || commentProblem) {
-      refuse((writerProblem ?? commentProblem)!)
-      dropActivity(manifest.id)
-      instance.dispose?.()
-      continue
-    }
+    if (writerProblem || commentProblem) return rejectAfterSetup((writerProblem ?? commentProblem)!)
     const agentRefusal = agentsRefusal(manifest, instance.agentProviders, agentOwners, mcpSuffixes)
-    if (agentRefusal) {
-      refuse(agentRefusal)
-      dropActivity(manifest.id)
-      instance.dispose?.()
-      continue
-    }
+    if (agentRefusal) return rejectAfterSetup(agentRefusal)
     for (const tool of instance.mcpTools ?? []) toolOwners.set(tool.definition.name, manifest.id)
     for (const key of keys) settingOwners.set(key, manifest.id)
     for (const agent of instance.agentProviders ?? []) {
@@ -667,6 +662,13 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
       if (agent.mcpFile) mcpSuffixes.set(agent.mcpFile.suffix, agent.id)
     }
     entries.set(manifest.id, { manifest, instance })
+    if (installed) installedIds.add(manifest.id)
+    return null
+  }
+
+  for (const plugin of options.plugins) {
+    const why = admit(plugin, false)
+    if (why !== null) warn(`[plugins] ${plugin.manifest.id || '(no id)'} not loaded: ${why}`)
   }
 
   const on = (projectId: string): Entry[] => [...entries.values()].filter((e) => enabled(projectId, e.manifest.id))
@@ -703,7 +705,9 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
 
   return {
     presence: () => [
-      ...[...entries.values()].map((e) => ({ id: e.manifest.id, version: e.manifest.version, defaultEnabled: e.manifest.defaultEnabled, ...(e.manifest.required ? { required: true as const } : {}) })),
+      ...[...entries.values()]
+        .filter((e) => !installedIds.has(e.manifest.id))
+        .map((e) => ({ id: e.manifest.id, version: e.manifest.version, defaultEnabled: e.manifest.defaultEnabled, ...(e.manifest.required ? { required: true as const } : {}) })),
       ...unavailable.map((m) => ({ id: m.id, version: m.version, defaultEnabled: m.defaultEnabled, available: false as const }))
     ],
     legacyCapabilities: () => [...entries.values()].flatMap((e) => legacyCapabilitiesOf(e.manifest)),
@@ -823,15 +827,39 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
     onChanged: (listener) => {
       changedListeners.push(listener)
     },
+    // A refusal is not logged here: the caller (installedRuntime.ts) logs it once, with the state plugins.status reports.
+    addInstalled: (plugin) => admit(plugin, true),
+    removeInstalled: (id) => {
+      const entry = entries.get(id)
+      if (!entry || !installedIds.has(id)) return false
+      entries.delete(id)
+      installedIds.delete(id)
+      for (const [name, owner] of [...toolOwners]) if (owner === id) toolOwners.delete(name)
+      for (const [key, owner] of [...settingOwners]) if (owner === id) settingOwners.delete(key)
+      dropActivity(id)
+      options.terminals?.()?.killPluginPtys((p) => p.pluginId === id)
+      // Its programs get SIGTERM now and SIGKILL after the grace (run.ts); the registry's dispose still waits for them.
+      aborts.get(id)?.abort()
+      aborts.delete(id)
+      try {
+        entry.instance.dispose?.()
+      } catch (err) {
+        warn(`[plugin ${id}] dispose failed: ${err instanceof Error ? err.message : String(err)}`)
+      }
+      return true
+    },
+    isInstalled: (id) => installedIds.has(id),
     dispose: () => {
       // Each plugin once: after it the registry is empty, and a second dispose does nothing.
       const disposing = [...entries.values()]
       entries.clear()
+      installedIds.clear()
       unavailable.length = 0
       changedListeners.length = 0
       for (const a of aborts.values()) a.abort()
       aborts.clear()
       for (const id of new Set([...disposing.map((e) => e.manifest.id), ...activityOffs.keys()])) dropActivity(id)
+      for (const id of [...revokes.keys()]) revoke(id)
       for (const e of disposing) {
         try {
           e.instance.dispose?.()
