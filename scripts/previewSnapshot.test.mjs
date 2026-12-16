@@ -126,3 +126,17 @@ test('a cap crossed in the final flush: rejects too-large at once, the partial f
   const exact = await writeSnapshot(dir, files, join(dir, 'exact.tgz'), { maxBytes: full.bytes })
   assert.equal(exact.bytes, full.bytes)
 })
+
+test('backpressure: waiting for drain leaves no listeners behind (no MaxListenersExceededWarning)', { skip }, async (t) => {
+  const { randomBytes } = await import('node:crypto')
+  const dir = mkdtempSync(join(tmpdir(), 'trek-preview-drain-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(join(dir, 'noise.bin'), randomBytes(4 * 1024 * 1024))
+  const warnings = []
+  const onWarning = (w) => warnings.push(w)
+  process.on('warning', onWarning)
+  t.after(() => process.off('warning', onWarning))
+  await writeSnapshot(dir, ['noise.bin'], join(dir, 'out.tgz'), { maxBytes: 1e9 })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(warnings.filter((w) => w.name === 'MaxListenersExceededWarning').map((w) => w.message), [])
+})

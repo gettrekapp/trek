@@ -5,8 +5,7 @@
 // submodule (a directory). The gzip bytes are counted while writing and the write stops past the
 // cap. Long names and link targets go in PAX headers.
 import { createReadStream, createWriteStream, lstatSync, readlinkSync, rmSync, type Stats } from 'node:fs'
-import { once } from 'node:events'
-import { Transform } from 'node:stream'
+import { Transform, type Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { createGzip } from 'node:zlib'
 import { join } from 'node:path'
@@ -103,7 +102,7 @@ export async function writeSnapshot(root: string, files: readonly string[], outF
 
   const write = async (buf: Buffer): Promise<void> => {
     if (failure || gzip.destroyed) throw await settled()
-    if (!gzip.write(buf)) await Promise.race([once(gzip, 'drain'), done])
+    if (!gzip.write(buf)) await drainOrClose(gzip)
     if (failure || gzip.destroyed) throw await settled()
   }
 
@@ -154,6 +153,20 @@ export async function writeSnapshot(root: string, files: readonly string[], outF
     if (tooLarge) throw pluginError('BAD_REQUEST', `the snapshot is over ${mbOrKb(opts.maxBytes)} (gzip); add big folders to .gitignore`, { reason: 'too-large' })
     throw err
   }
+}
+
+/** Resolves on the stream's next 'drain' or 'close' (pipeline destroys it on any error), removing both listeners: nothing piles up per wait. */
+function drainOrClose(stream: Writable): Promise<void> {
+  if (stream.destroyed) return Promise.resolve()
+  return new Promise((resolve) => {
+    const done = () => {
+      stream.off('drain', done)
+      stream.off('close', done)
+      resolve()
+    }
+    stream.on('drain', done)
+    stream.on('close', done)
+  })
 }
 
 async function writeEntryHeader(
