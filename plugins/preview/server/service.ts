@@ -15,6 +15,8 @@ import { listSnapshotFiles, writeSnapshot } from './snapshot.ts'
 
 export const OFF_MESSAGE = 'Preview environments are turned off for this project'
 export const SECRET = 'preview'
+/** The cloud's log page size: a shorter page is the log's end for now */
+const LOG_PAGE = 1000
 
 type Host = Pick<ServerPluginHost, 'secret' | 'dataFile' | 'run' | 'isEnabled' | 'repoSettings' | 'branchSettings' | 'checkedWorktree' | 'worktree' | 'log'>
 
@@ -248,17 +250,31 @@ export class PreviewService {
     }
   }
 
-  /** The last `n` lines of the record's last deploy (MCP tools) */
+  /** The last `n` lines of the record's last deploy (MCP tools): pages through to the log's end
+   *  (a short or `done` page; at most 200 pages), keeping only the last `n` lines */
   async logTail(projectId: string, worktreeId: unknown, n = 40): Promise<string[]> {
-    const lines: PreviewLogLine[] = []
+    const w = await this.host.checkedWorktree(projectId, worktreeId)
+    const record = this.records.get(this.#keyOf(projectId, w))
+    if (!record?.lastDeployId) return []
+    const client = this.#client()
+    const keep = Math.max(0, Math.floor(n))
+    let tail: PreviewLogLine[] = []
     let after = 0
-    for (let page = 0; page < 10; page++) {
-      const r = await this.log(projectId, worktreeId, { after })
-      lines.push(...r.lines)
-      if (r.lines.length === 0 || r.done) break
-      after = r.lines[r.lines.length - 1].seq
+    for (let page = 0; page < 200; page++) {
+      let r: { lines: PreviewLogLine[]; done: boolean }
+      try {
+        r = await client.log(record.environmentId, record.lastDeployId, after)
+      } catch (err) {
+        throw mapCloudError(err)
+      }
+      if (r.lines.length > 0) {
+        tail = tail.concat(r.lines)
+        if (tail.length > keep) tail = tail.slice(tail.length - keep)
+        after = r.lines[r.lines.length - 1].seq
+      }
+      if (r.done || r.lines.length < LOG_PAGE) break
     }
-    return lines.slice(-n).map((l) => l.text)
+    return tail.map((l) => l.text)
   }
 
   async delete(projectId: string, worktreeId: unknown): Promise<void> {

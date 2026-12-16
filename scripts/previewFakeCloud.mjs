@@ -115,7 +115,8 @@ export async function startFakeCloud({ key = 'test-key-123', maxSnapshotBytes = 
         const d = e?.deploys.find((x) => x.id === m[2])
         if (!d) return fail(res, 404, 'NOT_FOUND', `no deploy ${m[2]}`)
         const after = Number(url.searchParams.get('after') ?? 0)
-        return send(res, 200, { lines: d.lines.filter((l) => l.seq > after), done: d.state !== 'building' })
+        const lines = d.lines.filter((l) => l.seq > (Number.isFinite(after) ? after : 0)).slice(0, 1000) // pages of 1000, like the real cloud
+        return send(res, 200, { lines, done: d.state !== 'building' && lines.length < 1000 })
       }
       return fail(res, 404, 'NOT_FOUND', `no route ${req.method} ${path}`)
     } catch (err) {

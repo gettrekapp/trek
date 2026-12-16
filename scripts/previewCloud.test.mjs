@@ -127,3 +127,19 @@ test('a 2xx answer Trek cannot read is INTERNAL; 204 is fine; a snapshot file th
   await assert.rejects(async () => c.uploadSnapshot('e1', join(dir, 'missing.tar.gz')), notCloud)
   await assert.rejects(c.uploadSnapshot('e1', dir), notCloud) // a folder: stat works, reading fails
 })
+
+test('log pages hold 1000 lines; done only on a short page of a finished deploy', async (t) => {
+  const cloud = await fake(t)
+  const c = new CloudClient({ url: cloud.url, key: cloud.key })
+  const env = await c.create({ label: 'x', size: 'shared-1x' })
+  const dir = mkdtempSync(join(tmpdir(), 'trek-preview-cloud-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(join(dir, 's'), Buffer.alloc(5))
+  const snap = await c.uploadSnapshot(env.id, join(dir, 's'))
+  const { deployId } = await c.deploy(env.id, { snapshotId: snap.snapshotId, composeFiles: ['c.yml'], service: 'web', port: 80, env: {} })
+  cloud.finish(env.id, 'live', { lines: Array.from({ length: 1500 }, (_, i) => `l${i + 1}`) })
+  const p1 = await c.log(env.id, deployId, 0)
+  assert.deepEqual([p1.lines.length, p1.done, p1.lines.at(-1).seq], [1000, false, 1000])
+  const p2 = await c.log(env.id, deployId, 1000)
+  assert.deepEqual([p2.lines.length, p2.done], [500, true])
+})

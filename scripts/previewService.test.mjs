@@ -274,3 +274,26 @@ test("deploy: a NOT_FOUND that isn't the environment (a lost snapshot) doesn't m
   assert.deepEqual([...s.cloud.envs.keys()], [envId])
   assert.equal(s.svc.recordOf('p', s.wt).environmentId, envId)
 })
+
+test('logTail: the real end of a long log, paged', async (t) => {
+  const s = await setup(t)
+  await s.svc.deploy('p', s.wt.id)
+  const envId = [...s.cloud.envs.keys()][0]
+  s.cloud.log(envId, ...Array.from({ length: 2500 }, (_, i) => `line ${i + 1}`))
+  const building = await s.svc.logTail('p', s.wt.id, 40)
+  assert.equal(building.length, 40)
+  assert.deepEqual([building[0], building.at(-1)], ['line 2461', 'line 2500'])
+  s.cloud.finish(envId, 'live', { lines: ['done'] })
+  const live = await s.svc.logTail('p', s.wt.id)
+  assert.deepEqual(live.slice(-2), ['line 2500', 'done'])
+  assert.equal(live.length, 40)
+})
+
+test('logTail: past ten pages (12,500 lines)', async (t) => {
+  const s = await setup(t)
+  await s.svc.deploy('p', s.wt.id)
+  const envId = [...s.cloud.envs.keys()][0]
+  s.cloud.finish(envId, 'live', { lines: Array.from({ length: 12_500 }, (_, i) => `line ${i + 1}`) })
+  const tail = await s.svc.logTail('p', s.wt.id, 3)
+  assert.deepEqual(tail, ['line 12498', 'line 12499', 'line 12500'])
+})
