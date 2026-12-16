@@ -33,6 +33,7 @@ export const VIEW_RESET: Partial<AppState> = {
   globalPanelOpen: false,
   globalView: 'sessions',
   automationChosen: null,
+  pluginSettingsRequest: null,
   automationEditing: false,
   workflowChosen: null,
   workflowRunChosen: null,
