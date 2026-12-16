@@ -6,6 +6,7 @@ import { KNOWLEDGE_KINDS, type KnowledgeKind, type PassMode } from '../shared/ty
 import {
   SUGGESTION_STATUSES,
   SUGGESTION_TARGETS,
+  TARGET_NAMES,
   type AutomationDraft,
   type EditableTarget,
   type QuickButtonDraft,
@@ -24,7 +25,7 @@ import type { Passes } from './passes.ts'
 const LIST_LIMIT = 200
 
 export function learnHandlers(deps: {
-  host: Pick<ServerPluginHost, 'isEnabled' | 'emit' | 'worktreeSessions' | 'addQuickButton' | 'addAutomation' | 'addSessionType' | 'addTask'>
+  host: Pick<ServerPluginHost, 'isEnabled' | 'emit' | 'log' | 'worktreeSessions' | 'addQuickButton' | 'addAutomation' | 'addSessionType' | 'addTask'>
   store: KnowledgeStore
   suggestions: SuggestionStore
   passes: Passes
@@ -153,7 +154,16 @@ export function learnHandlers(deps: {
         } catch (err) {
           return asWireError(err, 'add to the project')
         }
-        const updated = suggestions.update(projectId, s.id, { status: 'accepted', applied: { id: applied.id, at: now() } })
+        let updated: Suggestion
+        try {
+          updated = suggestions.update(projectId, s.id, { status: 'accepted', applied: { id: applied.id, at: now() } })
+        } catch (err) {
+          // The item is in the project already: say so, rather than leave it looking unaccepted with no word why
+          const name = TARGET_NAMES[s.target][0]
+          host.log.warn(`[learn] suggestion ${s.id} (${name} ${applied.id}) was added but its record could not be saved: ${(err as Error).message}`)
+          changed(projectId)
+          throw pluginError('TOOL_ERROR', `The ${name} was added, but the suggestion's record couldn't be saved (${(err as Error).message}); don't accept it again`)
+        }
         changed(projectId)
         return updated
       } finally {

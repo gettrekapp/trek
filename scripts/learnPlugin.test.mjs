@@ -3,7 +3,7 @@
 // listed over trek-dev only in projects where it is on (it is off by default).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { learnServerPlugin } from '../plugins/learn/server/index.ts'
@@ -352,4 +352,20 @@ test('list_suggestions: newest first, at most 100, why only on open ones', async
     { id: 's102', target: 'task', title: 'T102', status: 'open', why: 'why 102' }
   ])
   assert.equal(listed.at(-1).id, 's5')
+})
+
+test('accept: the host added it but the record write fails: TOOL_ERROR saying so, logged', async (t) => {
+  const dir = tempDir(t)
+  const warned = []
+  const host = fakeHost(dir)
+  host.log = { info() {}, warn: (m) => warned.push(m) }
+  // the suggestions file becomes a folder, so the store's write after the add fails
+  host.addTask = async () => { rmSync(join(dir, 'suggestions.json'), { force: true }); mkdirSync(join(dir, 'suggestions.json')); return { id: 'tk1' } }
+  const instance = setup(t, host)
+  const h = (name, p) => instance.handlers[name]({ projectId: 'p1', ...p }, { projectId: 'p1', caller: '' })
+  const s = await h('suggest', { worktreeId: 'w1' })
+  const tk = await call(instance, 'suggest_improvement', { terminalId: s.terminalId, target: 'task', title: 't', why: 'w', draft: { title: 'Docs' } })
+  await assert.rejects(async () => h('accept', { id: tk.id }), (e) => e.code === 'TOOL_ERROR' && /The task was added, but the suggestion's record couldn't be saved/.test(e.message) && /don't accept it again/.test(e.message))
+  assert.equal(warned.length, 1)
+  assert.match(warned[0], /tk1.*could not be saved/)
 })
