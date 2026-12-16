@@ -52,7 +52,7 @@ function repo(t) {
 
 test('the file list: tracked and untracked, not ignored, sorted, no duplicates', { skip }, async (t) => {
   const dir = repo(t)
-  const files = await listSnapshotFiles(run, dir)
+  const files = (await listSnapshotFiles(run, dir)).map((f) => f.path)
   assert.deepEqual(files, [...files].sort())
   for (const f of ['.gitignore', 'docker-compose.yml', 'web/run.sh', 'untracked.txt', 'link.yml']) assert.ok(files.includes(f), f)
   for (const f of ['debug.log', 'node_modules/big.js']) assert.ok(!files.includes(f), f)
@@ -139,4 +139,57 @@ test('backpressure: waiting for drain leaves no listeners behind (no MaxListener
   await writeSnapshot(dir, ['noise.bin'], join(dir, 'out.tgz'), { maxBytes: 1e9 })
   await new Promise((resolve) => setImmediate(resolve))
   assert.deepEqual(warnings.filter((w) => w.name === 'MaxListenersExceededWarning').map((w) => w.message), [])
+})
+
+const extract = (t, out) => {
+  const x = mkdtempSync(join(tmpdir(), 'trek-preview-x-'))
+  t.after(() => rmSync(x, { recursive: true, force: true }))
+  execFileSync('tar', ['-xzf', out, '-C', x])
+  return x
+}
+
+test("tracked files take git's mode: executable in the index, not on disk, is stored 0755", { skip }, async (t) => {
+  const dir = repo(t)
+  writeFileSync(join(dir, 'start.sh'), '#!/bin/sh\n')
+  git(dir, 'add', 'start.sh')
+  git(dir, 'update-index', '--chmod=+x', 'start.sh')
+  git(dir, 'commit', '-q', '-m', 'exec')
+  chmodSync(join(dir, 'start.sh'), 0o644) // as a Windows checkout gives it
+  const entries = await listSnapshotFiles(run, dir)
+  assert.equal(entries.find((e) => e.path === 'start.sh').gitMode, '100755')
+  assert.equal(entries.find((e) => e.path === 'untracked.txt').gitMode, undefined)
+  const out = join(dir, '..', `${dir.split('/').pop()}.tgz`)
+  t.after(() => rmSync(out, { force: true }))
+  await writeSnapshot(dir, entries, out, { maxBytes: 10 * 1024 * 1024 })
+  const x = extract(t, out)
+  assert.equal(statSync(join(x, 'start.sh')).mode & 0o777, 0o755)
+  assert.equal(statSync(join(x, 'docker-compose.yml')).mode & 0o777, 0o644)
+})
+
+test('a symlink git tracks but the checkout wrote as a file (core.symlinks=false) is stored as a link', { skip }, async (t) => {
+  const dir = repo(t)
+  writeFileSync(join(dir, 'alias.yml'), 'docker-compose.yml')
+  const blob = git(dir, 'hash-object', '-w', 'alias.yml').trim()
+  git(dir, 'update-index', '--add', '--cacheinfo', `120000,${blob},alias.yml`)
+  git(dir, 'commit', '-q', '-m', 'link')
+  assert.ok(lstatSync(join(dir, 'alias.yml')).isFile())
+  const entries = await listSnapshotFiles(run, dir)
+  assert.equal(entries.find((e) => e.path === 'alias.yml').gitMode, '120000')
+  const out = join(dir, '..', `${dir.split('/').pop()}.tgz`)
+  t.after(() => rmSync(out, { force: true }))
+  await writeSnapshot(dir, entries, out, { maxBytes: 10 * 1024 * 1024 })
+  const x = extract(t, out)
+  assert.ok(lstatSync(join(x, 'alias.yml')).isSymbolicLink())
+  assert.equal(readlinkSync(join(x, 'alias.yml')), 'docker-compose.yml')
+  assert.ok(lstatSync(join(x, 'link.yml')).isSymbolicLink(), 'a real symlink on disk stays a link')
+})
+
+test('writeSnapshot still takes plain paths', { skip }, async (t) => {
+  const dir = repo(t)
+  const out = join(dir, '..', `${dir.split('/').pop()}.tgz`)
+  t.after(() => rmSync(out, { force: true }))
+  const res = await writeSnapshot(dir, ['docker-compose.yml', 'web/run.sh'], out, { maxBytes: 10 * 1024 * 1024 })
+  assert.equal(res.files, 2)
+  const x = extract(t, out)
+  assert.equal(statSync(join(x, 'web', 'run.sh')).mode & 0o777, 0o755)
 })
