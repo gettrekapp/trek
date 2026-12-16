@@ -36,6 +36,7 @@ function fakeHost(dir, { enabled = true, sessionOf, startGlobalSession, emitted 
     worktreeSessions: () => [{ terminalId: 't1', agentSessionId: 't1', provider: 'claude', title: 'One', startedAt: null, live: true }],
     agentTranscript: async () => ({ provider: 'claude', file: join(dir, 't1.jsonl'), digest: (t) => t }),
     startGlobalSession: startGlobalSession ?? (() => ({ terminalId: 'learn-1' })),
+    projectFlow: () => ({ quickButtons: { worktree: [], global: [] }, sessionTypes: [], automations: [], workflows: [], tasks: [] }),
     log: { info() {}, warn() {} }
   }
 }
@@ -105,7 +106,7 @@ test('handlers: list/get/save/delete/status/forget; off in the project is refuse
   await instance.handlers.delete({ projectId: 'p1', id }, ctx)
   assert.deepEqual((await instance.handlers.list({ projectId: 'p1' }, ctx)).entries, [])
   await instance.handlers.start({ projectId: 'p1', worktreeId: 'w1' }, ctx)
-  assert.deepEqual(await instance.handlers.status({ projectId: 'p1' }, ctx), { running: [{ worktreeId: 'w1', terminalId: 'learn-1' }] })
+  assert.deepEqual(await instance.handlers.status({ projectId: 'p1' }, ctx), { running: [{ worktreeId: 'w1', terminalId: 'learn-1', mode: 'learn' }] })
   // forget counts the worktree's sessions it actually un-learned: t1 is not learned yet
   assert.deepEqual(await instance.handlers.forget({ projectId: 'p1', worktreeId: 'w1' }, ctx), { forgotten: 0 })
   await call(instance, 'finish_learning', { terminalId: 'learn-1', summary: 'ok' })

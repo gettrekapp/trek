@@ -27,7 +27,7 @@ export function learnHandlers(deps: { host: Pick<ServerPluginHost, 'isEnabled' |
       const projectId = project(p)
       const worktreeId = id(p, 'worktreeId')
       try {
-        return await passes.start(projectId, worktreeId)
+        return await passes.start(projectId, worktreeId, 'learn')
       } catch (err) {
         // host.startGlobalSession's NOT_CONFIGURED is not a wire code: say it as a tool error
         if ((err as { code?: unknown }).code === 'NOT_CONFIGURED') throw pluginError('TOOL_ERROR', `This server can't start sessions: ${(err as Error).message}`)
