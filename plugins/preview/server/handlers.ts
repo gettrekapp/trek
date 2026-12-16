@@ -1,13 +1,32 @@
 // The preview plugin's methods (hosted previews P2): preview.account, setAccount, clearAccount, test
 // (the settings page), deploy, status, log, delete (a worktree's branch) and services (the compose
-// file's services, for the "which one is public?" prompt). The key is write-only: never answered.
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+// file's services, for the "which one is public?" prompt; a regular file inside the worktree, at most 1 MB). The key is write-only: never answered.
+import { lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { join, relative, isAbsolute } from 'node:path'
 import { pluginError, requireApiKey, type PluginHandler, type ServerPluginHost } from '../../../src/shared/plugins/server.ts'
 import { DEFAULT_CLOUD_URL } from '../shared/types.ts'
 import { composeServices } from './compose.ts'
 import { composeFilesFor } from './settings.ts'
 import type { PreviewService } from './service.ts'
+
+/** The most of a compose file `services` reads */
+const MAX_COMPOSE_BYTES = 1024 * 1024
+
+/** The compose file's text when it is a regular file inside the worktree of at most 1 MB, else null */
+function readComposeFile(worktreePath: string, file: string): string | null {
+  try {
+    const full = join(worktreePath, file)
+    const st = lstatSync(full)
+    if (!st.isFile() || st.size > MAX_COMPOSE_BYTES) return null
+    // A folder on the way may still be a link out of the worktree
+    const rel = relative(realpathSync(worktreePath), realpathSync(full))
+    if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null
+    const text = readFileSync(full, 'utf8')
+    return Buffer.byteLength(text) > MAX_COMPOSE_BYTES ? null : text
+  } catch {
+    return null
+  }
+}
 
 const projectOf = (p: Record<string, unknown>): string => {
   if (typeof p.projectId !== 'string' || !p.projectId) throw pluginError('BAD_REQUEST', 'projectId is required')
@@ -56,13 +75,8 @@ export function previewHandlers(host: Pick<ServerPluginHost, 'changed' | 'checke
       } catch {
         return { composeFiles: [], services: [] }
       }
-      let text = ''
-      try {
-        text = readFileSync(join(w.path, composeFiles[0]), 'utf8')
-      } catch {
-        return { composeFiles, services: [] }
-      }
-      return { composeFiles, services: composeServices(text) }
+      const text = readComposeFile(w.path, composeFiles[0])
+      return { composeFiles, services: text === null ? [] : composeServices(text) }
     }
   }
 }

@@ -4,7 +4,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import { readFileSync } from 'node:fs'
+import { readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { posixOnly } from './testPlatform.mjs'
 import { setupPreview } from '../plugins/preview/server/index.ts'
 import { BUILTIN_SERVER_PLUGINS } from '../plugins/builtin.server.ts'
 import { startFakeCloud } from './previewFakeCloud.mjs'
@@ -57,6 +58,21 @@ test('deploy, status, log, delete and services through the handlers', async (t) 
   assert.deepEqual(await s.call('services', { worktreeId: 'fx' }), { composeFiles: ['docker-compose.yml'], services: [{ name: 'web', ports: [80] }] })
   await s.call('delete', { worktreeId: 'fx' })
   assert.deepEqual(await s.call('status', { worktreeId: 'fx' }), { state: 'none' })
+})
+
+test('services: a compose file that is a symlink out of the worktree reads as no services', { skip: posixOnly('symlinks without privileges') }, async (t) => {
+  const s = await setup(t)
+  const outside = join(s.root, 'outside.yml')
+  writeFileSync(outside, 'services:\n  secret:\n    image: x\n')
+  rmSync(join(s.wt.path, 'docker-compose.yml'))
+  symlinkSync(outside, join(s.wt.path, 'docker-compose.yml'))
+  assert.deepEqual(await s.call('services', { worktreeId: 'fx' }), { composeFiles: ['docker-compose.yml'], services: [] })
+})
+
+test('services: a compose file over 1 MB reads as no services', async (t) => {
+  const s = await setup(t)
+  writeFileSync(join(s.wt.path, 'docker-compose.yml'), 'services:\n  web:\n    image: nginx\n' + '#'.repeat(1024 * 1024) + '\n')
+  assert.deepEqual(await s.call('services', { worktreeId: 'fx' }), { composeFiles: ['docker-compose.yml'], services: [] })
 })
 
 test('teardown: one ticked item on remove when the branch has an environment; none for promote or move; teardown deletes it', async (t) => {
