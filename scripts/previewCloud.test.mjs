@@ -1,0 +1,81 @@
+// scripts/previewCloud.test.mjs — the preview plugin's trek-cloud client (hosted previews P2) against
+// the in-memory fake cloud: every /v1 call, the error codes, timeouts, and the key never in an error.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { CloudClient, CloudError } from '../plugins/preview/server/cloud.ts'
+import { startFakeCloud } from './previewFakeCloud.mjs'
+
+async function fake(t, opts) {
+  const cloud = await startFakeCloud(opts)
+  t.after(() => cloud.close())
+  return cloud
+}
+
+test('create, upload, deploy, status, log, list, delete', async (t) => {
+  const cloud = await fake(t)
+  const c = new CloudClient({ url: cloud.url, key: cloud.key })
+  const env = await c.create({ label: 'feature-x', size: 'shared-1x' })
+  assert.match(env.id, /^e/)
+  assert.equal(env.url, 'https://feature-x-abcdef.preview.test')
+  const dir = mkdtempSync(join(tmpdir(), 'trek-preview-cloud-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(join(dir, 's.tar.gz'), Buffer.from('not really a tarball'))
+  const snap = await c.uploadSnapshot(env.id, join(dir, 's.tar.gz'))
+  assert.equal(snap.bytes, 20)
+  const { deployId } = await c.deploy(env.id, { snapshotId: snap.snapshotId, composeFiles: ['docker-compose.yml'], service: 'web', port: 80, env: { A: '1' } })
+  assert.equal((await c.status(env.id)).state, 'building')
+  cloud.finish(env.id, 'live', { lines: ['built', 'live'] })
+  const s = await c.status(env.id)
+  assert.equal(s.state, 'live')
+  assert.equal(s.latestDeploy.id, deployId)
+  assert.deepEqual(await c.log(env.id, deployId, 0), { lines: [{ seq: 1, text: 'built' }, { seq: 2, text: 'live' }], done: true })
+  assert.deepEqual(await c.log(env.id, deployId, 1), { lines: [{ seq: 2, text: 'live' }], done: true })
+  assert.equal((await c.list()).length, 1)
+  await c.delete(env.id)
+  assert.deepEqual(await c.list(), [])
+})
+
+test('errors: the cloud code and status; NOT_FOUND, BUSY, TOO_LARGE, UNAUTHORIZED; the key never in a message', async (t) => {
+  const cloud = await fake(t, { maxSnapshotBytes: 10 })
+  const c = new CloudClient({ url: cloud.url, key: cloud.key })
+  const code = async (p) => p.then(() => null, (e) => (assert.ok(e instanceof CloudError), assert.ok(!e.message.includes(cloud.key)), [e.code, e.status]))
+  assert.deepEqual(await code(c.status('nope')), ['NOT_FOUND', 404])
+  const env = await c.create({ label: 'x', size: 'shared-1x' })
+  const dir = mkdtempSync(join(tmpdir(), 'trek-preview-cloud-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(join(dir, 'big'), Buffer.alloc(11))
+  assert.deepEqual(await code(c.uploadSnapshot(env.id, join(dir, 'big'))), ['TOO_LARGE', 413])
+  const wrong = new CloudClient({ url: cloud.url, key: 'wrong-key-456' })
+  assert.deepEqual(await code(wrong.list()), ['UNAUTHORIZED', 401])
+  writeFileSync(join(dir, 'ok'), Buffer.alloc(5))
+  const snap = await c.uploadSnapshot(env.id, join(dir, 'ok'))
+  const req = { snapshotId: snap.snapshotId, composeFiles: ['c.yml'], service: 'web', port: 80, env: {} }
+  await c.deploy(env.id, req)
+  assert.deepEqual(await code(c.deploy(env.id, req)), ['BUSY', 409])
+})
+
+test('unreachable and slow: OFFLINE, with the URL host and no key', async (t) => {
+  const closed = createServer()
+  await new Promise((r) => closed.listen(0, '127.0.0.1', r))
+  const port = closed.address().port
+  await new Promise((r) => closed.close(r))
+  const c = new CloudClient({ url: `http://127.0.0.1:${port}`, key: 'secret-key-789' })
+  await assert.rejects(c.list(), (e) => e instanceof CloudError && e.code === 'OFFLINE' && !e.message.includes('secret-key-789'))
+
+  const slow = createServer(() => {})
+  await new Promise((r) => slow.listen(0, '127.0.0.1', r))
+  t.after(() => new Promise((r) => (slow.closeAllConnections(), slow.close(r))))
+  const s = new CloudClient({ url: `http://127.0.0.1:${slow.address().port}`, key: 'secret-key-789', timeoutMs: 200 })
+  await assert.rejects(s.list(), (e) => e.code === 'OFFLINE' && /timed out/.test(e.message))
+})
+
+test('the URL: a trailing slash is fine; only https, or http on loopback', () => {
+  assert.equal(new CloudClient({ url: 'https://api.example.com/', key: 'k' }).base, 'https://api.example.com')
+  assert.throws(() => new CloudClient({ url: 'http://api.example.com', key: 'k' }), /https/)
+  assert.throws(() => new CloudClient({ url: 'ftp://x', key: 'k' }), /https/)
+  assert.equal(new CloudClient({ url: 'http://localhost:9/', key: 'k' }).base, 'http://localhost:9')
+})

@@ -1,0 +1,151 @@
+// The preview plugin's trek-cloud client (hosted previews P2): the Trek-facing /v1 calls, each with a
+// timeout (30 s; the snapshot upload 10 min). The upload streams a file with its Content-Length, so
+// the cloud refuses an oversize body at once. Errors are CloudError: the cloud's own code, or OFFLINE
+// for a network failure or timeout. The key goes only in the Authorization header: never in a message.
+import { createReadStream, statSync } from 'node:fs'
+import http from 'node:http'
+import https from 'node:https'
+import type { PreviewDeploySummary } from '../shared/types.ts'
+
+export type CloudErrorCode = 'UNAUTHORIZED' | 'NOT_FOUND' | 'TOO_LARGE' | 'BUSY' | 'FLY' | 'STORAGE' | 'BAD_REQUEST' | 'INTERNAL' | 'OFFLINE'
+
+export class CloudError extends Error {
+  readonly code: CloudErrorCode
+  readonly status: number
+  constructor(code: CloudErrorCode, message: string, status = 0) {
+    super(message)
+    this.name = 'CloudError'
+    this.code = code
+    this.status = status
+  }
+}
+
+export interface CloudEnvironment {
+  id: string
+  url: string
+  label?: string
+  size?: string
+  state: 'creating' | 'building' | 'live' | 'sleeping' | 'failed'
+  latestDeploy: PreviewDeploySummary | null
+}
+
+export interface DeployRequest {
+  snapshotId: string
+  composeFiles: string[]
+  service: string
+  port: number
+  env: Record<string, string>
+}
+
+const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
+const KNOWN: ReadonlySet<string> = new Set(['UNAUTHORIZED', 'NOT_FOUND', 'TOO_LARGE', 'BUSY', 'FLY', 'STORAGE', 'BAD_REQUEST', 'INTERNAL'])
+
+/** The cloud URL, checked: https, or http on loopback; no trailing slash */
+export function checkCloudUrl(raw: string): string {
+  let u: URL
+  try {
+    u = new URL(raw)
+  } catch {
+    throw new Error('the preview service URL must be an https URL')
+  }
+  const ok = u.protocol === 'https:' || (u.protocol === 'http:' && LOOPBACK.has(u.hostname))
+  if (!ok || u.username || u.password || u.search || u.hash) throw new Error('the preview service URL must be an https URL')
+  return u.toString().replace(/\/+$/, '')
+}
+
+export class CloudClient {
+  readonly base: string
+  readonly #key: string
+  readonly #timeoutMs: number
+  readonly #uploadTimeoutMs: number
+
+  constructor(opts: { url: string; key: string; timeoutMs?: number; uploadTimeoutMs?: number }) {
+    this.base = checkCloudUrl(opts.url)
+    this.#key = opts.key
+    this.#timeoutMs = opts.timeoutMs ?? 30_000
+    this.#uploadTimeoutMs = opts.uploadTimeoutMs ?? 10 * 60_000
+  }
+
+  create(body: { label: string; size: string }): Promise<{ id: string; url: string }> {
+    return this.#json('POST', '/v1/environments', body)
+  }
+  list(): Promise<{ id: string; url: string; state: string; label: string; lastDeployAt: number | null }[]> {
+    return this.#json('GET', '/v1/environments')
+  }
+  status(id: string): Promise<CloudEnvironment> {
+    return this.#json('GET', `/v1/environments/${encodeURIComponent(id)}`)
+  }
+  deploy(id: string, body: DeployRequest): Promise<{ deployId: string }> {
+    return this.#json('POST', `/v1/environments/${encodeURIComponent(id)}/deploys`, body)
+  }
+  log(id: string, deployId: string, after: number): Promise<{ lines: { seq: number; text: string }[]; done: boolean }> {
+    return this.#json('GET', `/v1/environments/${encodeURIComponent(id)}/deploys/${encodeURIComponent(deployId)}/log?after=${Math.max(0, Math.floor(after))}`)
+  }
+  async delete(id: string): Promise<void> {
+    await this.#json('DELETE', `/v1/environments/${encodeURIComponent(id)}`)
+  }
+
+  /** PUT the file as the environment's snapshot, streamed with its Content-Length */
+  uploadSnapshot(id: string, file: string): Promise<{ snapshotId: string; bytes: number }> {
+    const size = statSync(file).size
+    return this.#request('PUT', `/v1/environments/${encodeURIComponent(id)}/snapshot`, {
+      headers: { 'content-type': 'application/gzip', 'content-length': String(size) },
+      body: (req) => createReadStream(file).on('error', (e) => req.destroy(e)).pipe(req),
+      timeoutMs: this.#uploadTimeoutMs
+    }) as Promise<{ snapshotId: string; bytes: number }>
+  }
+
+  #json(method: string, path: string, body?: unknown): Promise<any> {
+    const text = body === undefined ? undefined : JSON.stringify(body)
+    return this.#request(method, path, {
+      headers: text === undefined ? {} : { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(text)) },
+      body: (req) => req.end(text),
+      timeoutMs: this.#timeoutMs
+    })
+  }
+
+  #request(
+    method: string,
+    path: string,
+    opts: { headers: Record<string, string>; body: (req: http.ClientRequest) => void; timeoutMs: number }
+  ): Promise<unknown> {
+    const url = new URL(this.base + path)
+    const lib = url.protocol === 'https:' ? https : http
+    const where = url.host
+    return new Promise((resolve, reject) => {
+      const req = lib.request(url, { method, headers: { ...opts.headers, authorization: `Bearer ${this.#key}`, accept: 'application/json' } }, (res) => {
+        const chunks: Buffer[] = []
+        let size = 0
+        res.on('data', (c: Buffer) => {
+          size += c.length
+          if (size <= 4 * 1024 * 1024) chunks.push(c)
+        })
+        res.on('error', () => reject(new CloudError('OFFLINE', `the preview service at ${where} closed the connection`)))
+        res.on('end', () => {
+          clearTimeout(timer)
+          const status = res.statusCode ?? 0
+          const text = Buffer.concat(chunks).toString('utf8')
+          let parsed: any = null
+          try {
+            parsed = text ? JSON.parse(text) : null
+          } catch {
+            parsed = null
+          }
+          if (status >= 200 && status < 300) return resolve(parsed)
+          const code = typeof parsed?.code === 'string' && KNOWN.has(parsed.code) ? (parsed.code as CloudErrorCode) : status === 401 ? 'UNAUTHORIZED' : status === 404 ? 'NOT_FOUND' : 'INTERNAL'
+          const message = typeof parsed?.message === 'string' ? parsed.message.slice(0, 500) : `the preview service answered ${status}`
+          reject(new CloudError(code, message, status))
+        })
+      })
+      const timer = setTimeout(() => {
+        req.destroy()
+        reject(new CloudError('OFFLINE', `the preview service at ${where} timed out after ${Math.round(opts.timeoutMs / 1000)} s`))
+      }, opts.timeoutMs)
+      req.on('error', (e: NodeJS.ErrnoException) => {
+        clearTimeout(timer)
+        reject(new CloudError('OFFLINE', `the preview service at ${where} could not be reached (${e.code ?? 'network error'})`))
+      })
+      opts.body(req)
+    })
+  }
+}
