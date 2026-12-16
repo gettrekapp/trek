@@ -31,6 +31,7 @@ export function makeHost(t, { enabled = true } = {}) {
     secrets: new Map(),
     changed: 0,
     sessions: new Map(), // terminalId -> worktreeId | null
+    checked: [], // [worktreeId, options] per checkedWorktree call
     logs: []
   }
   const notFound = (m) => Object.assign(new Error(m), { code: 'NOT_FOUND' })
@@ -53,7 +54,8 @@ export function makeHost(t, { enabled = true } = {}) {
       if (!w) throw notFound(`no worktree ${id}`)
       return { ...w }
     },
-    checkedWorktree: async (_p, id) => {
+    checkedWorktree: async (_p, id, options = {}) => {
+      state.checked.push([id, { ...options }])
       const w = worktrees.find((x) => x.id === id)
       if (!w) throw notFound(`no worktree ${id}`)
       if (!w.branch) throw Object.assign(new Error('detached'), { code: 'BAD_REQUEST' })

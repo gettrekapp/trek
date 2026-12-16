@@ -297,3 +297,11 @@ test('logTail: past ten pages (12,500 lines)', async (t) => {
   const tail = await s.svc.logTail('p', s.wt.id, 3)
   assert.deepEqual(tail, ['line 12498', 'line 12499', 'line 12500'])
 })
+
+test('delete re-reads the worktree before acting (refresh)', async (t) => {
+  const s = await setup(t)
+  await s.svc.deploy('p', s.wt.id)
+  s.state.checked.length = 0
+  await s.svc.delete('p', s.wt.id)
+  assert.deepEqual(s.state.checked, [[s.wt.id, { refresh: true }]])
+})

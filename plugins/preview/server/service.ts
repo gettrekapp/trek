@@ -278,7 +278,7 @@ export class PreviewService {
   }
 
   async delete(projectId: string, worktreeId: unknown): Promise<void> {
-    const w = await this.host.checkedWorktree(projectId, worktreeId)
+    const w = await this.host.checkedWorktree(projectId, worktreeId, { refresh: true }) // destructive: the branch as it is now
     await this.deleteFor(projectId, w)
   }
 
