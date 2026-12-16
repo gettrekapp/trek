@@ -182,7 +182,8 @@ test('deploy_preview wait: offline is retried up to 3 polls in a row', async () 
   assert.equal(gone.polls.length, 3)
 })
 
-test('bot tiers: deploy and get ask, delete never', () => {
-  assert.ok(ALWAYS_ASK_TOOLS.has('deploy_preview') && ALWAYS_ASK_TOOLS.has('get_preview'))
+test('bot tiers: deploy always asks, get asks by default (not always), delete never', () => {
+  assert.ok(ALWAYS_ASK_TOOLS.has('deploy_preview'))
+  assert.ok(!ALWAYS_ASK_TOOLS.has('get_preview'))
   assert.ok(NEVER_TOOLS.has('delete_preview'))
 })

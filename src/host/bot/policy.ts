@@ -55,7 +55,7 @@ const FREE_TOOLS = new Set([
  * prompt, keys), a stack's scripts, a worktree's setup or removal, a session type that later sessions run,
  * an automation (a prompt that runs unattended, now or on a schedule), a workflow run (W4a: starting one, which
  * runs its commands and agents; cancelling one; answering its decision, which lets it go on; pausing, resuming, completing, failing or retrying its step, or running it again from a step), a workflow's definition (saving one, which runs once the user turns it on (or at once, for an update to a workflow that is already on); deleting one), or the sim plugin's tools that
- * act on a simulator (iOS Simulator S4: booting, input, opening URLs, installing and launching apps), or the preview plugin's deploy and read (they send the worktree to Trek Cloud). They
+ * act on a simulator (iOS Simulator S4: booting, input, opening URLs, installing and launching apps), or the preview plugin's deploy (it sends the worktree to Trek Cloud). They
  * always need the user's approval: POLICY.json can't make them free. `enqueue_prompt` stays free.
  */
 export const ALWAYS_ASK_TOOLS: ReadonlySet<string> = new Set([
@@ -66,7 +66,8 @@ export const ALWAYS_ASK_TOOLS: ReadonlySet<string> = new Set([
   'pause_workflow_run', 'resume_workflow_run', 'complete_workflow_step', 'fail_workflow_step', 'retry_workflow_step', 'rerun_workflow_from_step',
   'sim_boot', 'sim_shutdown', 'sim_use_own_device', 'sim_tap', 'sim_swipe', 'sim_type', 'sim_press',
   'sim_open_url', 'sim_install_app', 'sim_launch_app',
-  'deploy_preview', 'get_preview'
+  // get_preview (a read) isn't here: it asks by default, not being in FREE_TOOLS, and POLICY.json may free it
+  'deploy_preview'
 ])
 
 /**

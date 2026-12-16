@@ -78,6 +78,12 @@ test('reads outside secrets are allowed', { skip }, () => {
   assert.equal(decide({ tool: 'Read', input: { file_path: '/repo/a.ts' } }, ctx()).decision, 'allow')
 })
 
+test('get_preview asks by default (not free) but POLICY.json may free it; deploy_preview always asks', { skip }, () => {
+  assert.equal(decide({ tool: trek('get_preview'), input: {} }, ctx()).decision, 'ask')
+  assert.equal(decide({ tool: trek('get_preview'), input: {} }, ctx({ overrides: { free: ['get_preview'] } })).decision, 'allow')
+  assert.equal(decide({ tool: trek('deploy_preview'), input: {} }, ctx({ overrides: { free: ['deploy_preview'] } })).decision, 'ask')
+})
+
 test('overrides move items between free and ask', { skip }, () => {
   const overrides = { free: ['close_session', 'bash:git push'], ask: ['stop_stack'] }
   assert.equal(decide({ tool: trek('close_session'), input: {} }, ctx({ overrides })).decision, 'allow')
@@ -89,7 +95,7 @@ test('anything that runs or deletes outside the sandbox always needs approval, w
   const names = ['start_session', 'restart_session', 'send_prompt', 'send_keys', 'start_stack', 'create_worktree', 'load_worktree', 'remove_worktree', 'save_session_type', 'delete_session_type', 'save_automation', 'delete_automation', 'run_automation',
     'run_workflow', 'cancel_workflow_run', 'answer_workflow_decision', 'save_workflow', 'delete_workflow',
     'pause_workflow_run', 'resume_workflow_run', 'complete_workflow_step', 'fail_workflow_step', 'retry_workflow_step', 'rerun_workflow_from_step',
-    'sim_boot', 'sim_shutdown', 'sim_use_own_device', 'sim_tap', 'sim_swipe', 'sim_type', 'sim_press', 'sim_open_url', 'sim_install_app', 'sim_launch_app', 'deploy_preview', 'get_preview']
+    'sim_boot', 'sim_shutdown', 'sim_use_own_device', 'sim_tap', 'sim_swipe', 'sim_type', 'sim_press', 'sim_open_url', 'sim_install_app', 'sim_launch_app', 'deploy_preview']
   assert.deepEqual([...ALWAYS_ASK_TOOLS].sort(), [...names].sort())
   const overrides = { free: names }
   for (const name of names) {
