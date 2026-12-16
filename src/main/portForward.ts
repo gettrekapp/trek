@@ -10,13 +10,17 @@
 import { createServer, type Server, type Socket } from 'node:net'
 import { streamUrl } from '../shared/plugins/streamPath.ts'
 import { isLocalEntryId } from '../shared/appServerRules.ts'
-import { PROTOCOL_VERSION_V2 } from '../shared/protocolV2.ts'
+import { CLOSE_UNAUTHORIZED, PROTOCOL_VERSION_V2 } from '../shared/protocolV2.ts'
 import { TUNNEL_CLOSE_REFUSED, TUNNEL_HIGH_WATER, TUNNEL_MAX_FRAME, TUNNEL_PATH, TUNNEL_READY, tunnelQuery } from '../shared/tunnel.ts'
 import type { PortForwardEvent, PortForwardPortState, PortForwardRequest } from '../shared/types.ts'
 
 /** Close a connection whose browser stopped reading with more than this waiting for it */
 export const MAX_PENDING_TO_BROWSER = 8 * 1024 * 1024
 const DRAIN_POLL_MS = 10
+/** After a normal close, how long TCP may take to flush to the browser before it is cut (as the server's pipe.ts) */
+const TCP_END_GRACE_MS = 5000
+/** A connection whose server hasn't said `ready` by then is ended */
+export const READY_TIMEOUT_MS = 15_000
 const MAX_PORTS = 64
 const CONNECTING = 0
 const OPEN = 1
@@ -41,6 +45,8 @@ export interface PortForwarderDeps<Owner> {
   send(owner: Owner, event: PortForwardEvent): void
   /** Default 127.0.0.1 and ::1 */
   bindHosts?: string[]
+  /** Default READY_TIMEOUT_MS (tests shorten it) */
+  readyTimeoutMs?: number
 }
 
 export const forwardKey = (r: Pick<PortForwardRequest, 'serverEntryId' | 'projectId' | 'worktreeId'>): string =>
@@ -52,6 +58,7 @@ interface Listener<Owner> {
   target: Omit<PortForwardRequest, 'ports'>
   owners: Set<Owner>
   servers: Server[]
+  /** Each connection's kill (cut now, even mid-flush) */
   conns: Set<() => void>
   closed: boolean
   /** Settles once every host is bound (or one failed): a second forward of the port while binding waits on it. Set right after the listener goes in the table. */
@@ -65,7 +72,10 @@ const toBytes = (data: unknown): Uint8Array | null =>
 
 export function createPortForwarder<Owner>(deps: PortForwarderDeps<Owner>) {
   const hosts = deps.bindHosts ?? ['127.0.0.1', '::1']
+  const readyTimeoutMs = deps.readyTimeoutMs ?? READY_TIMEOUT_MS
   const listeners = new Map<number, Listener<Owner>>()
+  /** Each owner's forward() calls still binding */
+  const inflight = new Map<Owner, Set<{ gone: boolean }>>()
 
   /** The server, or null for an IPv6 loopback this machine doesn't have (IPv4 alone is fine) */
   const listenOn = (host: string, port: number, onConn: (c: Socket) => void): Promise<Server | null> =>
@@ -83,7 +93,7 @@ export function createPortForwarder<Owner>(deps: PortForwarderDeps<Owner>) {
     l.closed = true
     if (listeners.get(l.port) === l) listeners.delete(l.port)
     for (const s of l.servers) s.close()
-    for (const end of [...l.conns]) end()
+    for (const kill of [...l.conns]) kill()
   }
 
   const tell = (l: Listener<Owner>, state: PortForwardPortState): void => {
@@ -105,30 +115,53 @@ export function createPortForwarder<Owner>(deps: PortForwarderDeps<Owner>) {
       return void tcp.destroy()
     }
     let ready = false
+    /** The pipe is over (nothing more goes either way); TCP may still be flushing to the browser */
     let ended = false
     let drain: ReturnType<typeof setInterval> | undefined
-    const end = (): void => {
-      if (ended) return
-      ended = true
-      l.conns.delete(end)
-      clearInterval(drain)
-      drain = undefined
-      tcp.destroy()
-      if (ws.readyState === CONNECTING || ws.readyState === OPEN) {
-        try {
-          ws.close(1000)
-        } catch {
-          // already closing
+    let grace: ReturnType<typeof setTimeout> | undefined
+    const readyTimer = setTimeout(() => finish(false), readyTimeoutMs)
+
+    /**
+     * Ends the pipe once. `flush`: what the socket already handed TCP still reaches the browser (a normal close),
+     * then TCP is cut after TCP_END_GRACE_MS whatever the browser does; otherwise TCP is cut now.
+     */
+    const finish = (flush: boolean): void => {
+      if (!ended) {
+        ended = true
+        clearTimeout(readyTimer)
+        clearInterval(drain)
+        drain = undefined
+        if (ws.readyState === CONNECTING || ws.readyState === OPEN) {
+          try {
+            ws.close(1000)
+          } catch {
+            // already closing
+          }
         }
       }
+      if (!flush || tcp.destroyed) return kill()
+      if (grace) return
+      // Read (and drop) what the browser still sends, so its FIN arrives and TCP closes on its own
+      tcp.resume()
+      tcp.end()
+      grace = setTimeout(kill, TCP_END_GRACE_MS)
+      grace.unref?.()
     }
-    l.conns.add(end)
+    /** Cuts TCP now, flushing or not (errors, a stalled browser, the listener closing) */
+    function kill(): void {
+      clearTimeout(grace)
+      l.conns.delete(kill)
+      if (!ended) finish(false)
+      tcp.destroy()
+    }
+    l.conns.add(kill)
+
     const send = (data: string | Uint8Array): boolean => {
       try {
         ws.send(data)
         return true
       } catch {
-        end()
+        finish(false)
         return false
       }
     }
@@ -137,7 +170,7 @@ export function createPortForwarder<Owner>(deps: PortForwarderDeps<Owner>) {
         (token) => {
           if (!ended && ws.readyState === OPEN) send(JSON.stringify({ type: 'hello', protocolVersion: PROTOCOL_VERSION_V2, token: token ?? '' }))
         },
-        () => end()
+        () => finish(false)
       )
     })
     ws.addEventListener('message', (e) => {
@@ -146,6 +179,7 @@ export function createPortForwarder<Owner>(deps: PortForwarderDeps<Owner>) {
       if (!ready) {
         if (e.data === TUNNEL_READY) {
           ready = true
+          clearTimeout(readyTimer)
           tcp.resume()
         }
         return
@@ -153,24 +187,28 @@ export function createPortForwarder<Owner>(deps: PortForwarderDeps<Owner>) {
       const bytes = toBytes(e.data)
       if (!bytes || tcp.destroyed || !tcp.writable) return
       tcp.write(bytes)
-      if (tcp.writableLength > MAX_PENDING_TO_BROWSER) end()
+      if (tcp.writableLength > MAX_PENDING_TO_BROWSER) finish(false)
     })
     ws.addEventListener('close', (e) => {
-      end()
       if (e.code === TUNNEL_CLOSE_REFUSED && !l.closed) {
+        finish(false)
         tell(l, { port: l.port, state: 'refused', message: 'not running on the server' })
-        close(l)
+        return close(l)
       }
-      // TUNNEL_CLOSE_CONNECT_FAILED: the service is still starting; this connection just ends and the browser retries.
+      if (e.code === CLOSE_UNAUTHORIZED && !l.closed) tell(l, { port: l.port, state: 'error', message: 'the server refused the token' })
+      // A normal close (the target closed its end), or TUNNEL_CLOSE_CONNECT_FAILED (the service is still starting:
+      // the browser retries on its own): what came before it still reaches the browser.
+      finish(true)
     })
-    ws.addEventListener('error', () => end())
+    // Node's WebSocket fires error (then close) when the connection fails: nothing to flush that close would keep
+    ws.addEventListener('error', () => finish(false))
     tcp.on('data', (chunk: Buffer) => {
       if (ended || !ready || ws.readyState !== OPEN) return
       for (let i = 0; i < chunk.length; i += TUNNEL_MAX_FRAME) if (!send(chunk.subarray(i, i + TUNNEL_MAX_FRAME))) return
       if (ws.bufferedAmount > TUNNEL_HIGH_WATER && !drain) {
         tcp.pause()
         drain = setInterval(() => {
-          if (ended || ws.readyState !== OPEN) return end()
+          if (ended || ws.readyState !== OPEN) return finish(false)
           if (ws.bufferedAmount <= TUNNEL_HIGH_WATER / 2) {
             clearInterval(drain)
             drain = undefined
@@ -179,8 +217,10 @@ export function createPortForwarder<Owner>(deps: PortForwarderDeps<Owner>) {
         }, DRAIN_POLL_MS)
       }
     })
-    tcp.on('end', end)
-    tcp.on('close', end)
+    // The browser ended its side. The protocol has no half-close, and a net server without allowHalfOpen ends ours
+    // too, so the tunnel closes normally (browsers don't half-close a request they want answered).
+    tcp.on('end', () => finish(true))
+    tcp.on('close', kill)
   }
 
   const bind = async (l: Listener<Owner>): Promise<PortForwardPortState> => {
@@ -193,7 +233,7 @@ export function createPortForwarder<Owner>(deps: PortForwarderDeps<Owner>) {
         // Stopped while binding: what was bound closes
         if (l.closed) s.close()
       }
-      if (l.closed) return { port, state: 'error', message: 'stopped' }
+      if (l.closed) return stopped(port)
       if (l.servers.length === 0) throw new Error(`could not listen on port ${port}`)
       return { port, state: 'forwarding' }
     } catch (err) {
@@ -204,6 +244,12 @@ export function createPortForwarder<Owner>(deps: PortForwarderDeps<Owner>) {
         : { port, state: 'error', message: (err as Error).message }
     }
   }
+
+  /** The owner lets go of the listener; the last one out closes it */
+  const release = (owner: Owner, l: Listener<Owner> | undefined): void => {
+    if (l && l.owners.delete(owner) && l.owners.size === 0) close(l)
+  }
+  const stopped = (port: number): PortForwardPortState => ({ port, state: 'error', message: 'stopped' })
 
   const forwardOne = async (owner: Owner, req: PortForwardRequest, key: string, port: number): Promise<PortForwardPortState> => {
     const existing = listeners.get(port)
@@ -236,19 +282,37 @@ export function createPortForwarder<Owner>(deps: PortForwarderDeps<Owner>) {
       if (!deps.entries.get(req.serverEntryId)) throw new Error('this server is no longer listed')
       const ports = [...new Set(req.ports)].filter((p) => Number.isInteger(p) && p >= 1 && p <= 65535).slice(0, MAX_PORTS)
       const key = forwardKey(req)
+      // Cancelled by ownerGone: a page reloaded mid-forward keeps none of the ports bound for it
+      const call = { gone: false }
+      const calls = inflight.get(owner) ?? new Set()
+      inflight.set(owner, calls.add(call))
       const states: PortForwardPortState[] = []
-      for (const port of ports) states.push(await forwardOne(owner, req, key, port))
+      try {
+        for (const port of ports) {
+          if (call.gone) {
+            states.push(stopped(port))
+            continue
+          }
+          const state = await forwardOne(owner, req, key, port)
+          if (call.gone && state.state === 'forwarding') {
+            release(owner, listeners.get(port))
+            states.push(stopped(port))
+          } else states.push(state)
+        }
+      } finally {
+        calls.delete(call)
+        if (calls.size === 0 && inflight.get(owner) === calls) inflight.delete(owner)
+      }
       return { key, ports: states }
     },
     stop(owner: Owner, key: string): void {
-      for (const l of [...listeners.values()]) {
-        if (l.key === key && l.owners.delete(owner) && l.owners.size === 0) close(l)
-      }
+      for (const l of [...listeners.values()]) if (l.key === key) release(owner, l)
     },
+    /** The owner's page is gone (closed, reloaded, crashed): its ports, and any forward still binding for it, stop */
     ownerGone(owner: Owner): void {
-      for (const l of [...listeners.values()]) {
-        if (l.owners.delete(owner) && l.owners.size === 0) close(l)
-      }
+      for (const call of inflight.get(owner) ?? []) call.gone = true
+      inflight.delete(owner)
+      for (const l of [...listeners.values()]) release(owner, l)
     },
     /** An app server entry was removed or re-pointed: its forwarded ports close (the windows already know) */
     closeForServer(serverEntryId: string): void {

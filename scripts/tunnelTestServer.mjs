@@ -1,7 +1,8 @@
 // scripts/tunnelTestServer.mjs — a real trek-server on loopback for the remote stack port forwarding tests
 // (serverTunnel.test.mjs, and the desktop forwarder's end-to-end test): one token, a real git repo registered as a
 // project, a fake `machine` whose docker publishes the target's port under that repo, and the target itself, an
-// HTTP server on 127.0.0.1 that answers `host=<Host>` on GET /, the byte count of a POST /count, and echoes
+// HTTP server on 127.0.0.1 that answers `host=<Host>` on GET /, BIG_BODY bytes ended by close on GET /big, the byte
+// count of a POST /count, and echoes
 // WebSocket messages on /ws. Nothing here runs docker.
 import { once } from 'node:events'
 import { execFileSync } from 'node:child_process'
@@ -47,6 +48,9 @@ export const freePort = () =>
 
 export const hello = (token) => JSON.stringify({ type: 'hello', protocolVersion: 2, client: 'test', clientVersion: '0', token })
 
+/** The size of the target's GET /big body */
+export const BIG_BODY = 4 * 1024 * 1024
+
 /**
  * The target service a worktree's container would publish, on 127.0.0.1 at a port the OS picks. POST /slow-count
  * stops reading the body for `slowMs` first (TCP backpressure all the way back to the tunnel).
@@ -67,6 +71,14 @@ async function startTarget(slowMs) {
         res.writeHead(200, { 'content-type': 'text/plain', 'content-length': Buffer.byteLength(body) })
         res.end(body)
       })
+      return
+    }
+    if (req.method === 'GET' && req.url === '/big') {
+      // BIG_BODY bytes (i % 251), no length: the body ends when the target closes (an HTTP/1.0 request's answer)
+      const body = Buffer.alloc(BIG_BODY)
+      for (let i = 0; i < body.length; i++) body[i] = i % 251
+      res.writeHead(200, { 'content-type': 'application/octet-stream', connection: 'close' })
+      res.end(body)
       return
     }
     const body = `host=${req.headers.host}`

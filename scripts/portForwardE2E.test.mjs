@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import http from 'node:http'
 import { connect as netConnect } from 'node:net'
 import { once } from 'node:events'
-import { WS, freePort, startTunnelServer, until } from './tunnelTestServer.mjs'
+import { BIG_BODY, WS, freePort, startTunnelServer, until } from './tunnelTestServer.mjs'
 import { createPortForwarder, forwardKey } from '../src/main/portForward.ts'
 
 async function setupE2E(t) {
@@ -52,6 +52,28 @@ test('a 4 MiB POST through the forwarder arrives whole', async (t) => {
   await fwd.forward('w1', req)
   const body = Buffer.alloc(4 * 1024 * 1024, 7)
   assert.equal(await request(forwardPort, { method: 'POST', path: '/count', body }), String(body.length))
+})
+
+test('a large body ended by the target closing reaches a slow browser whole', async (t) => {
+  const { fwd, forwardPort, req } = await setupE2E(t)
+  await fwd.forward('w1', req)
+  const c = netConnect(forwardPort, '127.0.0.1')
+  await once(c, 'connect')
+  c.pause()
+  c.write(`GET /big HTTP/1.0\r\nHost: app.localhost:${forwardPort}\r\n\r\n`)
+  // The browser falls behind: the target has answered and closed while most of the body waits for it
+  await new Promise((r) => setTimeout(r, 500))
+  const chunks = []
+  c.on('data', (d) => chunks.push(d))
+  const closed = once(c, 'close')
+  c.resume()
+  await closed
+  const raw = Buffer.concat(chunks)
+  const split = raw.indexOf('\r\n\r\n')
+  assert.match(raw.subarray(0, split).toString(), /^HTTP\/1\.1 200 /)
+  const body = raw.subarray(split + 4)
+  assert.equal(body.length, BIG_BODY)
+  for (let i = 0; i < body.length; i += 4099) assert.equal(body[i], i % 251)
 })
 
 test('a WebSocket upgrade through the forwarder echoes', async (t) => {
