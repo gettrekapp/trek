@@ -47,7 +47,7 @@ import { CAPABILITY } from '../../src/shared/protocolV2.ts'
  * client without it doesn't offer the step.
  * `stackLimit`: `stack.usage`, the maxRunningStacks setting and Start stack / Stop stack (off on Windows, as `stacks`).
  * `tasks`: `task.*`, `Project.tasks` and the `tasksEnabled` setting.
- * `history`: `history.list` and the
+ * `portForward`: `tunnel.ports` and the `/_tunnel` socket route (kept on Windows: compose ports). `history`: `history.list` and the
  * `history.added` event, the worktree history. `projectHistory` (All History): `history.list`'s
  * project feed (no branch, or `scope: 'feed'`), and automation, task and session entries. `ui`: `ui.report` and the `ui.focus` event, what
  * each client shows, for the MCP tools get_selected_worktree and focus_session. `mcpTools`:
@@ -94,6 +94,7 @@ export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.workflowTicketAssignee,
   CAPABILITY.workflowSubruns,
   CAPABILITY.stackLimit,
+  CAPABILITY.portForward,
   CAPABILITY.tasks,
   CAPABILITY.history,
   CAPABILITY.projectHistory,

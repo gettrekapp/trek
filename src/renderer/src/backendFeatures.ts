@@ -37,6 +37,7 @@ export type FeatureName =
   | 'workflowSubruns'
   | 'workflowRunHandling'
   | 'stackLimit'
+  | 'portForward'
   | 'history'
   | 'projectHistory'
   | 'mcpTools'
@@ -86,6 +87,7 @@ export const FEATURE_NAMES: readonly FeatureName[] = [
   'workflowSubruns',
   'workflowRunHandling',
   'stackLimit',
+  'portForward',
   'history',
   'projectHistory',
   'mcpTools',
@@ -196,6 +198,7 @@ export const V2_FEATURES: BackendFeatures = {
   workflowSubruns: true,
   workflowRunHandling: true,
   stackLimit: true,
+  portForward: true,
   history: true,
   projectHistory: true,
   mcpTools: true,
@@ -249,6 +252,7 @@ const CAPABILITY_FOR: Partial<Record<FeatureName, string>> = {
   workflowSubruns: 'workflowSubruns',
   workflowRunHandling: 'workflowRunHandling',
   stackLimit: 'stackLimit',
+  portForward: 'portForward',
   history: 'history',
   projectHistory: 'projectHistory',
   mcpTools: 'mcpTools',

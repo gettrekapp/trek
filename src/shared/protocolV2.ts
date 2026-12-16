@@ -17,6 +17,7 @@ import type { AutomationInput, ProjectSettings, ProjectSummary, Project, ServerL
 import type { LlmProviderId, LlmSelection } from './providers/types.ts'
 import type { RunStatus, TicketSearchProvider, TicketStatuses, WorkflowInputDraft, WorkflowProblem, WorkflowRun, WorkflowRunSummary } from './model/workflows.ts'
 import type { StackUsage } from './stacks.ts'
+import type { TunnelPort } from './tunnel.ts'
 import type { DecideAvailability } from './workflows/validate.ts'
 import type { StatePatch } from './sync/topicState.ts'
 import type { PushKinds } from './push.ts'
@@ -483,6 +484,8 @@ export const CAPABILITY = {
    * the `stackSlot` wait and `WorkflowRun.stacks`; MCP start_stack refuses at the limit
    */
   stackLimit: 'stackLimit',
+  /** Remote stack port forwarding: `tunnel.ports` and the `/_tunnel` socket route */
+  portForward: 'portForward',
   /** Tasks: `task.save`, `task.setCompleted`, `task.setArchived`, `task.delete`, `task.reorder`, `task.start`, `Project.tasks` and the `tasksEnabled` setting */
   tasks: 'tasks',
   /** `plugins.install` and `plugins.remove`: a client may install a plugin on the server, or remove one (theme plugins) */
@@ -928,6 +931,8 @@ export interface MethodParamsV2 {
   // E2, reached untyped through a plugin host since E3 (plugins/colima/shared/types.ts has their types).
   // The worktrees' dev stacks on the server's machine (capability `stacks`)
   'stack.status': WorktreeRef
+  /** Remote stack port forwarding: the ports this worktree may tunnel to now (capability `portForward`) */
+  'tunnel.ports': WorktreeRef
   /** Starts `stack.sh up` (detached; it outlives the request and the server) */
   'stack.up': WorktreeRef & { starter: boolean }
   /** `stack.sh down`, after Ctrl-C'ing a running `up`; resolves its exit code */
@@ -1180,6 +1185,7 @@ export interface MethodResultsV2 {
   /** docker compose's exit code; -1 when docker could not run */
   'docker.compose': number
   'stack.status': StackStatus
+  'tunnel.ports': { ports: TunnelPort[] }
   'stack.up': null
   'stack.down': number
   'stack.destroy': number

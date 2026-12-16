@@ -914,6 +914,9 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
       log: async (loc, fileId, offset) => request('stack.log', { projectId, worktreeId: worktreeAt(loc), fileId, offset }),
       usage: async (server) => request('stack.usage', { projectId, ...(server ? { server } : {}) })
     },
+    tunnel: {
+      ports: async (loc) => (await request('tunnel.ports', { projectId, worktreeId: worktreeAt(loc) })).ports
+    },
     skills: {
       list: async (loc) => request('skills.list', { projectId, worktreeId: worktreeAt(loc) })
     },
