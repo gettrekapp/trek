@@ -1,10 +1,11 @@
 // The preview plugin's snapshot (hosted previews P2): the worktree as git sees it — tracked files and
 // untracked ones that aren't ignored, uncommitted changes included — written as a tar.gz with Node
 // streams (no shell tar, so it works on a Windows server too). Symlinks are stored as links, never
-// followed. A tracked file takes git's mode (executable bit, and a symlink a checkout without
-// symlinks wrote as a file), so a Windows server's snapshot runs the same. A file git lists that is gone now (deleted, not yet committed) is skipped, and so is a
-// submodule (a directory); one that can't be read is a BAD_REQUEST naming it. The gzip bytes are counted while writing and the write stops past the
-// cap. Long names and link targets go in PAX headers.
+// followed. A tracked file takes git's mode (the executable bit, and a symlink that a checkout
+// without symlinks wrote as a file), so a Windows server's snapshot runs the same. A file git lists
+// that is gone now (deleted, not yet committed) is skipped, and so is a submodule; one that can't be
+// read, or is 8 GB or more (the tar size field), is a BAD_REQUEST naming it. The gzip bytes are
+// counted while writing and the write stops past the cap. Long names and link targets go in PAX headers.
 import { createWriteStream, lstatSync, readFileSync, readlinkSync, rmSync } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { Transform, type Writable } from 'node:stream'
@@ -42,6 +43,8 @@ export async function listSnapshotFiles(run: Run, worktreePath: string): Promise
   return [...byPath.values()].sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0))
 }
 
+/** The most a tar header's 11 octal digits of size hold: 8 GiB - 1 */
+const MAX_ENTRY_BYTES = 8 ** 11 - 1
 const READ_CHUNK = 64 * 1024
 const ZEROS = Buffer.alloc(READ_CHUNK, 0)
 
@@ -183,6 +186,9 @@ export async function writeSnapshot(root: string, files: readonly (string | Snap
         const fst = await fh.stat()
         if (!fst.isFile()) continue // replaced since the lstat
         const size = fst.size
+        if (size > MAX_ENTRY_BYTES) {
+          throw pluginError('BAD_REQUEST', `${rel} is ${Math.floor(size / 1024 ** 3)} GB; a snapshot file must be under 8 GB (add it to .gitignore if the preview doesn't need it)`)
+        }
         // a tracked file takes git's mode (a Windows checkout has no executable bit); an untracked one its own
         const mode = gitMode === '100755' ? 0o755 : gitMode === '100644' ? 0o644 : fst.mode & 0o111 ? 0o755 : 0o644
         await writeEntryHeader(write, rel, { size, mode, mtime: fst.mtimeMs / 1000, type: '0' })

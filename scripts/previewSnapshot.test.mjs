@@ -210,3 +210,18 @@ test('an unreadable file: BAD_REQUEST naming it, pointing at .gitignore, the par
   })
   assert.equal(existsSync(out), false)
 })
+
+test('a file of 8 GiB or more: BAD_REQUEST naming it (the tar size field holds less)', { skip: posixOnly('a sparse file') }, async (t) => {
+  const { truncateSync } = await import('node:fs')
+  const dir = mkdtempSync(join(tmpdir(), 'trek-preview-huge-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(join(dir, 'huge.img'), '')
+  truncateSync(join(dir, 'huge.img'), 8 * 1024 ** 3) // sparse: no disk used
+  const out = join(dir, 'out.tgz')
+  await assert.rejects(withTimeout(writeSnapshot(dir, ['huge.img'], out, { maxBytes: 1e9 }), 5000, '8 GiB'), (e) => {
+    assert.equal(e.code, 'BAD_REQUEST', e.message)
+    assert.match(e.message, /huge\.img/)
+    return true
+  })
+  assert.equal(existsSync(out), false)
+})
