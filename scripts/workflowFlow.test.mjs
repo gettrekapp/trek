@@ -189,3 +189,37 @@ test('runMarks (2c-1): a node\'s result line says where it ran, or that its work
   })
   assert.equal(marks.result.get('ag'), 'mac-mini offline')
 })
+
+test('runMarks (run handling): set-aside records are left out of the card status, the ×N count and the path taken', () => {
+  const flow = {
+    nodes: [node('trigger', 'trigger.manual'), node('w', 'logic.wait', { minutes: 1 }), node('sh', 'action.shell', { command: 'x' }), node('end', 'logic.end')],
+    edges: [edge('trigger', 'next', 'w'), edge('w', 'next', 'sh'), edge('sh', 'next', 'end')]
+  }
+  const r = (nodeId, kind, status, extra = {}) => ({ nodeId, kind, status, startedAt: 1, ...extra })
+  // The Wait retried, then a Run from here on the failed command, running again
+  const marks = runMarks({
+    snapshot: { inputs: [], ...flow },
+    steps: [
+      r('trigger', 'trigger.manual', 'succeeded', { port: 'next' }),
+      r('w', 'logic.wait', 'cancelled', { setAside: true }),
+      r('w', 'logic.wait', 'succeeded', { port: 'next' }),
+      r('sh', 'action.shell', 'failed', { setAside: true }),
+      r('sh', 'action.shell', 'running')
+    ]
+  })
+  assert.deepEqual([...marks.status], [['trigger', 'succeeded'], ['w', 'succeeded'], ['sh', 'running']])
+  assert.deepEqual([...marks.runs], [['trigger', 1], ['w', 1], ['sh', 1]])
+  assert.deepEqual([...marks.taken], ['trigger-next', 'w-next'])
+  // Run from here on the Wait after the command failed: the old way on from the Wait is not marked, the command not at all
+  const rerun = runMarks({
+    snapshot: { inputs: [], ...flow },
+    steps: [
+      r('trigger', 'trigger.manual', 'succeeded', { port: 'next' }),
+      r('w', 'logic.wait', 'succeeded', { port: 'next', setAside: true }),
+      r('sh', 'action.shell', 'failed', { setAside: true }),
+      r('w', 'logic.wait', 'waiting')
+    ]
+  })
+  assert.deepEqual([...rerun.status], [['trigger', 'succeeded'], ['w', 'running']])
+  assert.deepEqual([...rerun.taken], ['trigger-next'])
+})

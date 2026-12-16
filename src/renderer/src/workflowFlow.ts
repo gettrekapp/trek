@@ -3,7 +3,7 @@
 // for the canvas's run mode. Pure: these are React Flow's node and edge shapes written out, so the
 // tests need no React Flow. Connections React Flow can't draw (to a step that is gone or unknown, from
 // a port the step doesn't have, into the trigger) are left out: the problems strip lists them.
-import type { BoardColor, StepStatus, WorkflowProblem, WorkflowRefs, WorkflowRun } from '../../shared/model/workflows.ts'
+import type { BoardColor, StepRecord, StepStatus, WorkflowProblem, WorkflowRefs, WorkflowRun } from '../../shared/model/workflows.ts'
 import type { NodeGroup } from '../../shared/workflows/registry.ts'
 import { NODE_DEFS, isNodeKind, portsOf } from '../../shared/workflows/registry.ts'
 import { reachableSteps } from '../../shared/workflows/validate.ts'
@@ -110,13 +110,13 @@ export function flowEdges(graph: Graph, taken?: ReadonlySet<string>): FlowEdge[]
 }
 
 export interface RunMarks {
-  /** nodeId → its last record's status */
+  /** nodeId → its last live record's status */
   status: Map<string, StepStatus>
-  /** The edges the run took: a record's port to the next record's step */
+  /** The edges the run took: a live record's port to the next live record's step */
   taken: Set<string>
   /** nodeId → what its last record decided (Decide steps that answered, Request decision steps answered or timed out) */
   result: Map<string, string>
-  /** nodeId → how many records it has: more than 1 when a loop brought the run back to it */
+  /** nodeId → how many live records it has: more than 1 when a loop brought the run back to it */
   runs: Map<string, number>
 }
 
@@ -139,7 +139,12 @@ export function runMarks(run: Pick<WorkflowRun, 'snapshot' | 'steps'> & Partial<
   const status = new Map<string, StepStatus>()
   const result = new Map<string, string>()
   const runs = new Map<string, number>()
+  // Run handling: a set-aside record (retried, or from a Run from here point on) no longer counts: it marks no card,
+  // adds nothing to ×N, and the path runs between live records only
+  const live: StepRecord[] = []
   for (const [i, s] of run.steps.entries()) {
+    if (s.setAside === true) continue
+    live.push(s)
     status.set(s.nodeId, shownStepStatus(s, i === run.steps.length - 1 ? run.wait : undefined))
     runs.set(s.nodeId, (runs.get(s.nodeId) ?? 0) + 1)
     const own = s.kind === 'decide.ask' ? decisionResult(s.outputs) : s.kind === 'decide.request' ? requestResult(s.outputs) : null
@@ -148,9 +153,9 @@ export function runMarks(run: Pick<WorkflowRun, 'snapshot' | 'steps'> & Partial<
     else result.delete(s.nodeId)
   }
   const taken = new Set<string>()
-  for (let i = 0; i + 1 < run.steps.length; i++) {
-    const a = run.steps[i]
-    const b = run.steps[i + 1]
+  for (let i = 0; i + 1 < live.length; i++) {
+    const a = live[i]
+    const b = live[i + 1]
     if (!a.port) continue
     const e = run.snapshot.edges.find((x) => x.from.node === a.nodeId && x.from.port === a.port && x.to.node === b.nodeId)
     if (e) taken.add(e.id)
