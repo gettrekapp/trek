@@ -1,0 +1,147 @@
+// scripts/serverTunnel.test.mjs — trek-server's `/_tunnel` route (remote stack port forwarding) on a real server on
+// loopback: after the hello's token check, a port the worktree publishes is piped byte for byte to 127.0.0.1 (HTTP
+// with its Host intact, a WebSocket upgrade, a 4 MiB body); any other port, the server's own ports, a bad query, a
+// bad token, an Origin header and the phone listener are refused; a revoked token closes a piped tunnel.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { freePort, hello, startTunnelServer, until } from './tunnelTestServer.mjs'
+
+const READY = '{"type":"ready"}'
+
+/** Waits for the tunnel's `ready` (its first message) */
+const ready = (s) => until(() => s.messages[0] === READY, 'ready')
+
+/** The tunnel's close code, failing (rather than hanging) if it stays open for 5 s */
+const closeCode = async (s) => {
+  let timer
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('the tunnel stayed open')), 5000)
+  })
+  try {
+    return (await Promise.race([s.closed, timeout]))[0]
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+test('a tunnel to an allowed port carries HTTP with its Host intact', async (t) => {
+  const { tunnel, targetPort } = await startTunnelServer(t)
+  const s = await tunnel()
+  await ready(s)
+  s.ws.send(Buffer.from(`GET / HTTP/1.1\r\nHost: app.localhost:${targetPort}\r\nConnection: close\r\n\r\n`))
+  await until(() => s.bytes().toString().includes(`host=app.localhost:${targetPort}`), 'the echoed host')
+  assert.match(s.bytes().toString(), /^HTTP\/1\.1 200 /)
+  // The target closes its end (Connection: close): the tunnel closes with it.
+  const [code] = await s.closed
+  assert.equal(code, 1000)
+})
+
+test('a port the worktree does not publish is refused with 4404', async (t) => {
+  const { tunnel } = await startTunnelServer(t)
+  const s = await tunnel(await freePort())
+  const [code] = await s.closed
+  assert.equal(code, 4404)
+  assert.deepEqual(s.messages, [])
+})
+
+test('the server\'s own port is refused with 4404 even when the allow-list has it', async (t) => {
+  const { tunnel, port, published } = await startTunnelServer(t)
+  published.push(port)
+  const s = await tunnel(port)
+  assert.equal(await closeCode(s), 4404)
+  assert.deepEqual(s.messages, [])
+})
+
+test('a bad token closes unauthorized (4003); a bad query or a bad hello closes 4400', async (t) => {
+  const { tunnel, open, projectId, targetPort, tunnelPath } = await startTunnelServer(t)
+  const bad = await tunnel(targetPort, 'nope')
+  const [code] = await bad.closed
+  assert.equal(code, 4003)
+  assert.deepEqual(bad.messages, [])
+  const q = open(`/_tunnel?projectId=${projectId}&port=0`)
+  await q.opened
+  q.ws.send(hello('x'))
+  assert.equal((await q.closed)[0], 4400)
+  // Binary before the hello, or not JSON
+  for (const first of [Buffer.from('hi'), 'not json', JSON.stringify({ type: 'nope' })]) {
+    const h = open(tunnelPath(targetPort))
+    await h.opened
+    h.ws.send(first)
+    assert.equal((await h.closed)[0], 4400)
+    assert.deepEqual(h.messages, [])
+  }
+})
+
+test('a worktree id that is not the project\'s is refused 4404', async (t) => {
+  const { open, tunnelPath, targetPort, token } = await startTunnelServer(t)
+  const s = open(tunnelPath(targetPort, 'nope'))
+  await s.opened
+  s.ws.send(hello(token))
+  assert.equal((await s.closed)[0], 4404)
+})
+
+test('nothing listening on an allowed port closes 4502', async (t) => {
+  const { tunnel, closeTarget } = await startTunnelServer(t)
+  await closeTarget()
+  const s = await tunnel()
+  assert.equal((await s.closed)[0], 4502)
+  assert.deepEqual(s.messages, [])
+})
+
+test('an upgrade carrying an Origin header is refused 403', async (t) => {
+  const { open, tunnelPath, targetPort, port } = await startTunnelServer(t)
+  for (const origin of [`http://127.0.0.1:${port}`, 'null', 'https://evil.example']) {
+    const s = open(tunnelPath(targetPort), { origin })
+    assert.equal(await s.refused, 403, origin)
+  }
+})
+
+test('a WebSocket upgrade to the target passes through the tunnel; a 4 MiB body arrives whole', async (t) => {
+  const { tunnel, targetPort } = await startTunnelServer(t)
+  const up = await tunnel()
+  await ready(up)
+  up.ws.send(
+    Buffer.from(
+      `GET /ws HTTP/1.1\r\nHost: app.localhost:${targetPort}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`
+    )
+  )
+  await until(() => up.bytes().includes('\r\n\r\n'), 'the upgrade answer')
+  assert.match(up.bytes().toString('latin1'), /^HTTP\/1\.1 101 /)
+  const headerEnd = up.bytes().indexOf('\r\n\r\n') + 4
+  // A masked (all-zero mask) text frame "hi"; the target echoes it unmasked
+  up.ws.send(Buffer.from([0x81, 0x82, 0, 0, 0, 0, 0x68, 0x69]))
+  await until(() => up.bytes().length >= headerEnd + 4, 'the echoed frame')
+  assert.deepEqual([...up.bytes().subarray(headerEnd, headerEnd + 4)], [0x81, 0x02, 0x68, 0x69])
+  up.ws.close()
+
+  const post = await tunnel()
+  await ready(post)
+  post.ws.send(Buffer.from('POST /count HTTP/1.1\r\nHost: x\r\nContent-Length: 4194304\r\nConnection: close\r\n\r\n'))
+  for (let i = 0; i < 16; i++) post.ws.send(Buffer.alloc(262144, 97))
+  await until(() => /\r\n\r\n\d+$/.test(post.bytes().toString()) || post.ws.readyState === post.ws.CLOSED, 'the count', 15_000)
+  const text = post.bytes().toString()
+  assert.equal(text.slice(text.indexOf('\r\n\r\n') + 4), '4194304')
+})
+
+test('revoking the token closes a piped tunnel', async (t) => {
+  const { tunnel, revoke } = await startTunnelServer(t)
+  const s = await tunnel()
+  await ready(s)
+  revoke()
+  const [code] = await s.closed
+  assert.equal(code, 4003)
+})
+
+test('the phone listener refuses tunnels (403), and its port is refused as a target (4404)', async (t) => {
+  const { localToken, open, mainSocket, tunnel, tunnelPath, targetPort, published } = await startTunnelServer(t, { local: true })
+  const phonePort = await freePort()
+  const app = await mainSocket(localToken)
+  const on = await app.request('phoneAccess.set', { enabled: true, port: phonePort })
+  assert.equal(on.ok, true, JSON.stringify(on))
+  const viaPhone = open(tunnelPath(targetPort), {}, phonePort)
+  assert.equal(await viaPhone.refused, 403)
+  published.push(phonePort)
+  const toPhone = await tunnel(phonePort)
+  assert.equal(await closeCode(toPhone), 4404)
+  await app.request('phoneAccess.set', { enabled: false })
+})

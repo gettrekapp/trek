@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { randomUUID } from 'node:crypto'
-import type { Socket } from 'node:net'
+import { connect as netConnect, type AddressInfo, type Socket } from 'node:net'
 import type { Duplex } from 'node:stream'
 import { LOCAL_TOKEN_NAME } from '../../src/shared/localServer.ts'
 import { createPhoneAccess, phoneAccessOf, type PhoneAccessControl } from './phoneAccess.ts'
@@ -41,7 +41,18 @@ import { SINK_HIGH_WATER, type TerminalSink } from './sessions/terminalHost.ts'
 import { McpAccessStore } from './mcp/access.ts'
 import { startMcpListener, type McpListener } from './mcp/listener.ts'
 import { coreTools, createToolCaller, toolContext, type ToolCall, MCP_INSTRUCTIONS, MCP_TOOLS } from './mcp/tools.ts'
-import { createEventSink, type Machine } from './integrations/machineHandlers.ts'
+import { createEventSink, worktreeTunnelPorts, type Machine } from './integrations/machineHandlers.ts'
+import { pipeTunnel, rawBytes } from './tunnel/pipe.ts'
+import {
+  TUNNEL_CLOSE_BAD_REQUEST,
+  TUNNEL_CLOSE_CONNECT_FAILED,
+  TUNNEL_CLOSE_REFUSED,
+  TUNNEL_HIGH_WATER,
+  TUNNEL_MAX_FRAME,
+  TUNNEL_PATH,
+  parseTunnelQuery,
+  type TunnelPort
+} from '../../src/shared/tunnel.ts'
 import { agentIntegrations, type Integrations } from './integrations/integrations.ts'
 import type { PluginStreamHandler, ServerPlugin } from '../../src/shared/plugins/server.ts'
 import { projectTopic } from '../../src/shared/model/topics.ts'
@@ -141,6 +152,8 @@ export interface ServerOptions {
   local?: boolean
   /** Docker, the environments and the dev stacks on this machine, with their files in the data dir (machine.ts) */
   machine?: Machine
+  /** Test-only: how the tunnel route connects to a port (default 127.0.0.1, then ::1) */
+  tunnelConnect?: (port: number) => Socket
   /** Tests: stands in for the agents' skills (default: agentIntegrations of the server's agents) */
   integrations?: Integrations
   /** The pull request watch (5c-1): how often it polls through the plugins' PR providers; without it (or without `plugins`) no PR is watched */
@@ -786,6 +799,15 @@ export function startServer(
    * with a token, in its hello or its Authorization header, as any non-browser client does.
    */
   const streamWss = new WebSocketServer({ noServer: true, maxPayload: MAX_STREAM_FRAME_BYTES, verifyClient: originCheck(true) })
+  /**
+   * Remote stack port forwarding's tunnels (`/_tunnel`): the desktop app's, never a browser page's, so any Origin
+   * at all is refused (with or without the web client), and they sign in with a token only, never the web cookie.
+   */
+  const tunnelWss = new WebSocketServer({
+    noServer: true,
+    maxPayload: TUNNEL_MAX_FRAME,
+    verifyClient: (info, done) => (info.req.headers.origin === undefined ? done(true) : done(false, 403, 'Forbidden'))
+  })
 
   // The local server's listener for phones: a second HTTP server per address, whose upgrades go to
   // the same WebSocket server, so a phone gets the same protocol. Requests that came in through it
@@ -923,6 +945,139 @@ export function startServer(
     ws.on('error', () => {})
   }
 
+  /** The ports this server itself listens on: a tunnel never reaches them, whatever the allow-list says */
+  const ownPorts = (): Set<number> => {
+    const out = new Set<number>()
+    const address = httpServer.address()
+    if (address && typeof address === 'object') out.add((address as AddressInfo).port)
+    const phone = phoneListener?.state()
+    if (phone?.state === 'listening') out.add(phone.port)
+    if (trek.mcp) out.add(trek.mcp.port)
+    return out
+  }
+
+  /**
+   * A tunnel (remote stack port forwarding): the plugin streams' hello and token check (a token only, never the web
+   * cookie; the phone listener never routes here), then the port must be one the worktree has running here (its
+   * stack block, or a port a container under its path publishes) and not one of this server's own; then the socket's
+   * binary frames are piped to 127.0.0.1:<port> (one retry on [::1] when refused). Its token revoked, it closes.
+   */
+  const acceptTunnel = (ws: WebSocket, req: IncomingMessage, url: URL): void => {
+    const stopHeartbeat = startHeartbeat(ws)
+    const target = parseTunnelQuery(url.searchParams)
+    let state: 'hello' | 'rejected' | 'connecting' | 'piped' | 'closed' = 'hello'
+    let rejectTimer: NodeJS.Timeout | undefined
+    /** Binary frames that arrive between the hello and TCP being up (ws.pause() stops new reads, not parsed ones) */
+    const early: Buffer[] = []
+    let earlyBytes = 0
+    const helloTimer = setTimeout(() => {
+      if (state === 'hello') ws.close(CLOSE_HELLO_TIMEOUT, 'no hello')
+    }, HELLO_TIMEOUT_MS)
+    const close = (code: number, reason: string): void => {
+      if (ws.readyState !== WebSocket.OPEN) return
+      // A paused socket would never read the client's close frame (the handshake would wait out ws's 30 s)
+      ws.resume()
+      ws.close(code, reason)
+    }
+    const connectTo = async (port: number): Promise<void> => {
+      let allowed: TunnelPort[] = []
+      try {
+        allowed = options.machine && target ? await worktreeTunnelPorts({ projects, store, machine: options.machine }, target) : []
+      } catch {
+        allowed = []
+      }
+      if (state !== 'connecting') return
+      // Its token may have been revoked while the allow-list was read
+      if (!streamAuthed.has(ws)) return close(CLOSE_UNAUTHORIZED, 'unauthorized')
+      if (!allowed.some((p) => p.port === port) || ownPorts().has(port)) return close(TUNNEL_CLOSE_REFUSED, 'not running on the server')
+      const fail = (): void => {
+        if (state === 'connecting') close(TUNNEL_CLOSE_CONNECT_FAILED, 'could not connect')
+      }
+      /** 127.0.0.1 first; one retry on [::1] when refused (a service bound to IPv6 only) */
+      const attach = (tcp: Socket, retry: (() => Socket) | null): void => {
+        tcp.once('connect', () => {
+          if (state !== 'connecting' || ws.readyState !== WebSocket.OPEN || !streamAuthed.has(ws)) return void tcp.destroy()
+          state = 'piped'
+          ws.off('message', onMessage)
+          // It resumes the socket (paused since the hello) unless TCP is already full
+          pipeTunnel(ws, tcp, early.splice(0))
+        })
+        tcp.once('error', (err: NodeJS.ErrnoException) => {
+          tcp.destroy()
+          if (state !== 'connecting') return
+          if (retry && err.code === 'ECONNREFUSED') attach(retry(), null)
+          else fail()
+        })
+      }
+      try {
+        if (options.tunnelConnect) attach(options.tunnelConnect(port), null)
+        else attach(netConnect({ host: '127.0.0.1', port }), () => netConnect({ host: '::1', port }))
+      } catch {
+        fail()
+      }
+    }
+    const onHello = (raw: RawData, isBinary: boolean): void => {
+      clearTimeout(helloTimer)
+      let frame: unknown = null
+      if (!isBinary) {
+        try {
+          frame = JSON.parse(raw.toString())
+        } catch {
+          frame = null
+        }
+      }
+      if (!isRecord(frame) || frame.type !== 'hello' || typeof frame.protocolVersion !== 'number' || !SUPPORTED_PROTOCOL_VERSIONS.includes(frame.protocolVersion)) {
+        state = 'rejected'
+        return close(TUNNEL_CLOSE_BAD_REQUEST, 'hello first')
+      }
+      if (!target) {
+        state = 'rejected'
+        return close(TUNNEL_CLOSE_BAD_REQUEST, 'bad tunnel target')
+      }
+      const auth = authenticateHello(
+        {
+          frameToken: typeof frame.token === 'string' ? frame.token : undefined,
+          headerToken: bearerToken(req.headers.authorization),
+          viaPhoneListener: phoneRequests.has(req)
+        },
+        authDeps
+      )
+      if (!auth.ok) {
+        console.warn(`[auth] rejected a tunnel from ${req.socket.remoteAddress}`)
+        state = 'rejected'
+        rejectTimer = setTimeout(() => close(CLOSE_UNAUTHORIZED, 'unauthorized'), BAD_TOKEN_CLOSE_DELAY_MS)
+        return
+      }
+      streamAuthed.set(ws, auth.entry.hash)
+      state = 'connecting'
+      // Client bytes that come before TCP is up wait in the socket (and in `early`) until then
+      ws.pause()
+      void connectTo(target.port)
+    }
+    const onMessage = (raw: RawData, isBinary: boolean): void => {
+      if (ws.readyState !== WebSocket.OPEN) return
+      if (state === 'hello') return onHello(raw, isBinary)
+      if (state !== 'connecting') return
+      if (!isBinary) return close(TUNNEL_CLOSE_BAD_REQUEST, 'binary frames only')
+      const buf = rawBytes(raw)
+      earlyBytes += buf.length
+      if (earlyBytes > TUNNEL_HIGH_WATER) return close(1009, 'too much before the connection was up')
+      early.push(buf)
+    }
+    ws.on('message', onMessage)
+    ws.on('close', () => {
+      state = 'closed'
+      clearTimeout(helloTimer)
+      clearTimeout(rejectTimer)
+      stopHeartbeat()
+      clearTimeout(revokeTimers.get(ws))
+      revokeTimers.delete(ws)
+      streamAuthed.delete(ws)
+      early.length = 0
+    })
+    ws.on('error', () => {})
+  }
+
   /**
    * Every upgrade, from either listener: a built-in plugin's stream path to its stream, anything
    * else (any path, as before) to the main socket. `track`: the phone listener's note of its sockets.
@@ -930,6 +1085,15 @@ export function startServer(
   const routeUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer, track?: (ws: WebSocket) => void): void => {
     // An unparsable target goes to the main socket, as every upgrade did before plugin streams.
     const url = requestUrl(req)
+    if (url?.pathname === TUNNEL_PATH) {
+      // Desktop windows only: never through the phone listener (only it passes `track`, and marks its requests)
+      if (track || phoneRequests.has(req)) {
+        socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+        return
+      }
+      tunnelWss.handleUpgrade(req, socket, head, (ws) => acceptTunnel(ws, req, url))
+      return
+    }
     const handler = url ? plugins?.stream(url.pathname) : undefined
     if (url && handler) {
       streamWss.handleUpgrade(req, socket, head, (ws) => {
@@ -1442,10 +1606,12 @@ export function startServer(
       ws.close(1001, 'server shutting down')
     }
     for (const ws of streamWss.clients) ws.close(1001, 'server shutting down')
+    for (const ws of tunnelWss.clients) ws.close(1001, 'server shutting down')
     // After the loop above, so a phone gets the same frames as everyone else before its listener ends.
     phoneListener?.stop()
     wss.close()
     streamWss.close()
+    tunnelWss.close()
     httpServer.close()
     return Promise.all([cleared, pluginsStopped]).then(() => undefined)
   }
