@@ -1,8 +1,9 @@
 // The preview plugin's trek-cloud client (hosted previews P2): the Trek-facing /v1 calls, each with a
 // timeout (30 s; create and deploy 3 min, as the cloud runs several Fly calls with settle waits and
 // retries; the snapshot upload 10 min). The upload streams a file with its Content-Length, so
-// the cloud refuses an oversize body at once. Errors are CloudError: the cloud's own code, or OFFLINE
-// for a network failure or timeout. The key goes only in the Authorization header: never in a message.
+// the cloud refuses an oversize body at once. Errors are CloudError: the cloud's own code, OFFLINE
+// for a network failure or timeout, or INTERNAL for a 2xx answer that isn't JSON (a snapshot file
+// that can't be read is a plain Error). The key goes only in the Authorization header: never in a message.
 import { createReadStream, statSync } from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
@@ -98,12 +99,18 @@ export class CloudClient {
     await this.#json('DELETE', `/v1/environments/${encodeURIComponent(id)}`)
   }
 
-  /** PUT the file as the environment's snapshot, streamed with its Content-Length */
+  /** PUT the file as the environment's snapshot, streamed with its Content-Length. A file that can't
+   *  be read rejects with a plain Error (not OFFLINE: the cloud isn't at fault). */
   uploadSnapshot(id: string, file: string): Promise<{ snapshotId: string; bytes: number }> {
-    const size = statSync(file).size
+    let size: number
+    try {
+      size = statSync(file).size
+    } catch (err) {
+      return Promise.reject(snapshotFileError(err))
+    }
     return this.#request('PUT', `/v1/environments/${encodeURIComponent(id)}/snapshot`, {
       headers: { 'content-type': 'application/gzip', 'content-length': String(size) },
-      body: (req) => createReadStream(file).on('error', (e) => req.destroy(e)).pipe(req),
+      body: (req, localFail) => createReadStream(file).on('error', (e) => localFail(snapshotFileError(e))).pipe(req),
       timeoutMs: this.#uploadTimeoutMs
     }) as Promise<{ snapshotId: string; bytes: number }>
   }
@@ -120,12 +127,20 @@ export class CloudClient {
   #request(
     method: string,
     path: string,
-    opts: { headers: Record<string, string>; body: (req: http.ClientRequest) => void; timeoutMs: number }
+    opts: { headers: Record<string, string>; body: (req: http.ClientRequest, localFail: (err: Error) => void) => void; timeoutMs: number }
   ): Promise<unknown> {
     const url = new URL(this.base + path)
     const lib = url.protocol === 'https:' ? https : http
     const where = url.host
     return new Promise((resolve, reject) => {
+      let settled = false
+      const settle = (fn: () => void) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        fn()
+      }
+      let local: Error | null = null
       const req = lib.request(url, { method, headers: { ...opts.headers, authorization: `Bearer ${this.#key}`, accept: 'application/json' } }, (res) => {
         const chunks: Buffer[] = []
         let size = 0
@@ -133,32 +148,45 @@ export class CloudClient {
           size += c.length
           if (size <= 4 * 1024 * 1024) chunks.push(c)
         })
-        res.on('error', () => reject(new CloudError('OFFLINE', `the preview service at ${where} closed the connection`)))
+        res.on('error', () => settle(() => reject(new CloudError('OFFLINE', `the preview service at ${where} closed the connection`))))
         res.on('end', () => {
-          clearTimeout(timer)
           const status = res.statusCode ?? 0
           const text = Buffer.concat(chunks).toString('utf8')
-          let parsed: any = null
+          if (status === 204) return settle(() => resolve(null))
+          let parsed: any = undefined
           try {
-            parsed = text ? JSON.parse(text) : null
+            parsed = JSON.parse(text)
           } catch {
-            parsed = null
+            parsed = undefined
           }
-          if (status >= 200 && status < 300) return resolve(parsed)
+          if (status >= 200 && status < 300) {
+            if (parsed === undefined || size > 4 * 1024 * 1024) {
+              return settle(() => reject(new CloudError('INTERNAL', "the preview service sent an answer Trek couldn't read", status)))
+            }
+            return settle(() => resolve(parsed))
+          }
           const code = typeof parsed?.code === 'string' && KNOWN.has(parsed.code) ? (parsed.code as CloudErrorCode) : status === 401 ? 'UNAUTHORIZED' : status === 404 ? 'NOT_FOUND' : 'INTERNAL'
           const message = typeof parsed?.message === 'string' ? parsed.message.slice(0, 500) : `the preview service answered ${status}`
-          reject(new CloudError(code, message, status))
+          settle(() => reject(new CloudError(code, message, status)))
         })
       })
       const timer = setTimeout(() => {
+        settle(() => reject(new CloudError('OFFLINE', `the preview service at ${where} timed out after ${Math.round(opts.timeoutMs / 1000)} s`)))
         req.destroy()
-        reject(new CloudError('OFFLINE', `the preview service at ${where} timed out after ${Math.round(opts.timeoutMs / 1000)} s`))
       }, opts.timeoutMs)
       req.on('error', (e: NodeJS.ErrnoException) => {
-        clearTimeout(timer)
-        reject(new CloudError('OFFLINE', `the preview service at ${where} could not be reached (${e.code ?? 'network error'})`))
+        if (local) return settle(() => reject(local))
+        settle(() => reject(new CloudError('OFFLINE', `the preview service at ${where} could not be reached (${e.code ?? 'network error'})`)))
       })
-      opts.body(req)
+      opts.body(req, (err) => {
+        local = err
+        req.destroy(err)
+      })
     })
   }
+}
+
+function snapshotFileError(err: unknown): Error {
+  const code = (err as NodeJS.ErrnoException)?.code
+  return new Error(`the snapshot file could not be read (${code ?? (err instanceof Error ? err.message : String(err))})`)
 }

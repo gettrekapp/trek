@@ -99,3 +99,31 @@ test('deploy with an unknown snapshotId is NOT_FOUND "no snapshot <id>", as the 
     (e) => e instanceof CloudError && e.code === 'NOT_FOUND' && e.status === 404 && e.message === 'no snapshot snope'
   )
 })
+
+test('a 2xx answer Trek cannot read is INTERNAL; 204 is fine; a snapshot file that cannot be read is its own error', async (t) => {
+  let answer = { status: 200, body: 'not json {' }
+  const raw = createServer((req, res) => {
+    req.resume()
+    req.on('end', () => {
+      res.writeHead(answer.status, { 'content-type': 'application/json' })
+      res.end(answer.body)
+    })
+  })
+  await new Promise((r) => raw.listen(0, '127.0.0.1', r))
+  t.after(() => new Promise((r) => (raw.closeAllConnections(), raw.close(r))))
+  const c = new CloudClient({ url: `http://127.0.0.1:${raw.address().port}`, key: 'k' })
+  const unreadable = (e) => e instanceof CloudError && e.code === 'INTERNAL' && /couldn't read/.test(e.message)
+  await assert.rejects(c.list(), unreadable)
+  answer = { status: 201, body: '{"id":"e1","url":"https://u' } // cut off
+  await assert.rejects(c.create({ label: 'x', size: 'shared-1x' }), unreadable)
+  answer = { status: 200, body: '' }
+  await assert.rejects(c.status('e1'), unreadable)
+  answer = { status: 204, body: '' }
+  await c.delete('e1')
+
+  const dir = mkdtempSync(join(tmpdir(), 'trek-preview-cloud-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const notCloud = (e) => !(e instanceof CloudError) && /snapshot file/.test(e.message)
+  await assert.rejects(async () => c.uploadSnapshot('e1', join(dir, 'missing.tar.gz')), notCloud)
+  await assert.rejects(c.uploadSnapshot('e1', dir), notCloud) // a folder: stat works, reading fails
+})
