@@ -7340,6 +7340,8 @@ body.resizing-row {
 .workflow-mark.cancelled::before { background: none; border: 1.5px solid var(--text-muted); }
 .workflow-mark.queued::before { background: none; border: 1.5px dashed var(--done-soft); }
 .workflow-mark.waiting::before { background: var(--attention); }
+/* Run handling: a paused run's mark is a pause sign */
+.workflow-mark.paused::before { width: 8px; height: 8px; border-radius: 0; background: none; border-left: 3px solid var(--attention); border-right: 3px solid var(--attention); }
 .workflow-mark.running::before { width: 10px; height: 10px; background: none; border: 2px solid var(--done-soft); border-right-color: transparent; animation: automation-spin 1s steps(8) infinite; }
 @media (prefers-reduced-motion: reduce) { .workflow-mark.running::before { animation: none; } }
 /* The run shown in Runs mode's side panel (RunDetail.tsx); the run list's rules are in workflows.css. */
@@ -7348,6 +7350,9 @@ body.resizing-row {
 .workflow-run-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12.5px; }
 .workflow-cancel { margin-left: auto; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--danger); background: transparent; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
 .workflow-cancel:disabled { opacity: 0.45; cursor: default; }
+.workflow-pause { margin-left: auto; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--border-strong); background: transparent; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
+.workflow-pause:disabled { opacity: 0.45; cursor: default; }
+.workflow-pause + .workflow-cancel { margin-left: 0; }
 .workflow-run-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .workflow-run-step { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; border: 1px solid var(--bg-lighter); border-radius: 8px; background: var(--bg); font-size: 12.5px; }
 .workflow-run-step .workflow-step-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
@@ -7606,6 +7611,9 @@ body.resizing-row {
   overflow-wrap: anywhere;
 }
 .workflow-run-primary {
+  overflow-wrap: anywhere;
+}
+.workflow-run-paused {
   overflow-wrap: anywhere;
 }
 .workflow-run-notes {

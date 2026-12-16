@@ -1,15 +1,17 @@
 // src/renderer/src/components/workflows/RunDetail.tsx
-// The run shown: its heading, Cancel while it goes on, the answer it waits for, its notes, and each
-// step's record. The canvas beside it draws the same run; a card picked there unfolds its record here.
+// The run shown: its heading, Pause/Resume and Cancel while it goes on, the answer it waits for, its notes, and each
+// step's record (with its ⋯ menu of hand actions, run handling). The canvas beside it draws the same run; a card picked
+// there unfolds its record here.
 import { useEffect, useRef, useState } from 'react'
 import type { WorkflowRun, WorkflowRunSummary } from '../../../../shared/model/workflows'
-import { primaryLines, shownRunStatus, stackLines } from '../../../../shared/workflows/runs.ts'
+import { pausedText, primaryLines, shownRunState, stackLines } from '../../../../shared/workflows/runs.ts'
 import { getBackend } from '../../backend'
 import { useAppStore } from '../../store'
+import { useFeatures } from '../../useFeatures'
 import { isActiveStatus, startedByText, triggerDetailText } from '../../workflows'
-import { RUN_STATUS_WORDS, cancelledByText, parentRunOf, requestWait, runDuration, runVersionLabel, stepRows } from '../../workflowRuns'
+import { RUN_STATE_WORDS, cancelledByText, parentRunOf, requestWait, runDuration, runVersionLabel, stepRows } from '../../workflowRuns'
 import { RequestAnswer } from './RunAnswer'
-import { useNow, when } from './runHooks'
+import { at, useNow, when } from './runHooks'
 import { StepRecord } from './StepRecord'
 import { WorkflowMark } from './WorkflowMark'
 
@@ -29,15 +31,19 @@ interface Props {
   /** That reveal's records have unfolded: it is not done again when this mounts anew (the side panel folded and shown) */
   onRevealed(seq: number): void
   onPickStep(nodeId: string): void
-  /** An answer was sent: fetch the run once more */
+  /** An answer or a hand action (Pause, Resume, a step's) was sent: fetch the run once more */
   onAnswered(): void
 }
 
-/** Mounted with `key={run.id}`: what it holds (Cancel's refusal) is one run's */
+/** Mounted with `key={run.id}`: what it holds (the head buttons' refusal) is one run's */
 export function RunDetail({ run, currentVersion, timeZone, offline, visible, label, picked, reveal, onRevealed, onPickStep, onAnswered }: Props): React.JSX.Element {
   const [cancelling, setCancelling] = useState(false)
-  /** Cancel's refusal: its own, so a refetch does not wipe it */
-  const [cancelError, setCancelError] = useState<string | null>(null)
+  /** Pause or Resume is being sent */
+  const [pausing, setPausing] = useState(false)
+  /** Cancel's, Pause's or Resume's refusal: its own, so a refetch does not wipe it */
+  const [headError, setHeadError] = useState<string | null>(null)
+  /** Run handling: the server can pause runs and act on their steps */
+  const handling = useFeatures().workflowRunHandling
   const rootRef = useRef<HTMLDivElement>(null)
   /** Laid out: false while it has no boxes (the page or the workspace hidden). Starts false, so a hidden detail is never reported in view before its first measure. A folded side panel does not mount it at all. */
   const [laidOut, setLaidOut] = useState(false)
@@ -74,13 +80,27 @@ export function RunDetail({ run, currentVersion, timeZone, offline, visible, lab
   const now = useNow(visible && going)
   const cancel = async (): Promise<void> => {
     setCancelling(true)
-    setCancelError(null)
+    setHeadError(null)
     try {
       await getBackend().workflows.runs.cancel(runId)
     } catch (err) {
-      setCancelError(getBackend().errors.inline(err))
+      setHeadError(getBackend().errors.inline(err))
     } finally {
       setCancelling(false)
+    }
+  }
+  /** Run handling: Pause (the current step finishes, then the run holds), or Resume a paused run */
+  const togglePause = async (): Promise<void> => {
+    setPausing(true)
+    setHeadError(null)
+    try {
+      if (run.paused) await getBackend().workflows.runs.resume(runId)
+      else await getBackend().workflows.runs.pause(runId)
+      onAnswered()
+    } catch (err) {
+      setHeadError(getBackend().errors.inline(err))
+    } finally {
+      setPausing(false)
     }
   }
   /** What the event was ("checks failed: build", "the 2026-01-05 09:00 slot"); null for a hand run */
@@ -91,16 +111,25 @@ export function RunDetail({ run, currentVersion, timeZone, offline, visible, lab
   const parent = parentRunOf(run)
   const showWorkflow = useAppStore((s) => s.showWorkflow)
   const version = runVersionLabel(run.workflowVersion, currentVersion)
-  const status = shownRunStatus(run)
+  const state = shownRunState(run)
+  /** "Paused by you at 10:12" once held, "Pausing after this step (…)" while its step finishes; null when not paused */
+  const pausedLine = pausedText(run, at)
+  /** A queued run can't be paused (cancel it instead); an ended one has nothing to pause */
+  const canPause = handling && (run.status === 'running' || run.status === 'waiting')
   const rows = stepRows(run)
   const seen = new Set<string>()
 
   return (
     <div className="workflow-run-view" ref={rootRef}>
-      {cancelError && <div className="error">{cancelError}</div>}
+      {headError && <div className="error">{headError}</div>}
       <div className="workflow-run-head">
-        <WorkflowMark status={status} label={RUN_STATUS_WORDS[status]} decorative />
-        <strong>{RUN_STATUS_WORDS[status]}</strong>
+        <WorkflowMark status={state} label={RUN_STATE_WORDS[state]} decorative />
+        <strong>{RUN_STATE_WORDS[state]}</strong>
+        {canPause && (
+          <button type="button" className="workflow-pause" data-action={run.paused ? 'resume' : 'pause'} disabled={offline || pausing} onClick={() => void togglePause()}>
+            {run.paused ? (pausing ? 'Resuming…' : 'Resume') : pausing ? 'Pausing…' : 'Pause'}
+          </button>
+        )}
         {going && (
           <button type="button" className="workflow-cancel" disabled={offline || cancelling} onClick={() => void cancel()}>
             {cancelling ? 'Cancelling…' : 'Cancel run'}
@@ -111,6 +140,7 @@ export function RunDetail({ run, currentVersion, timeZone, offline, visible, lab
           {detail ? ` · ${detail}` : ''} · {label(run.subject)} · {runDuration(run, now)} · {version ?? `version ${run.workflowVersion}`}
         </span>
       </div>
+      {pausedLine && <div className="muted workflow-run-paused">{pausedLine}</div>}
       {parent && (
         <button type="button" className="link-button workflow-run-parent" onClick={() => showWorkflow(parent.workflowId, parent.runId)}>
           {parent.label}
@@ -154,6 +184,10 @@ export function RunDetail({ run, currentVersion, timeZone, offline, visible, lab
               reveal={reveal?.nodeId === s.nodeId ? reveal.seq : 0}
               first={first}
               onPick={onPickStep}
+              handling={handling}
+              currentVersion={currentVersion}
+              offline={offline}
+              onChanged={onAnswered}
             />
           )
         })}

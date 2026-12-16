@@ -364,17 +364,24 @@ export function stepActions(run: Pick<WorkflowRun, 'status' | 'steps'> & Partial
 
 /**
  * Run handling: the ways Mark complete may go on from record `index`, by the run's snapshot of its node: its ports but
- * `error` (as the server takes them), each with its label (a Request decision's answer label, trimmed; else the port).
+ * `error` (as the server takes them), each with its label (a Request decision's answer label, trimmed, and its timeout
+ * "Timed out"; else the port).
  * Empty for a node with none (End) or one the snapshot lacks
  */
 export function completePorts(run: Pick<WorkflowRun, 'snapshot' | 'steps'>, index: number): { port: string; label: string }[] {
   const s = run.steps[index]
   const node = s ? run.snapshot.nodes.find((n) => n.id === s.nodeId) : undefined
   if (!node || !isNodeKind(node.kind)) return []
-  const options = node.kind === 'decide.request' ? requestOptions(node.config) : []
+  const request = node.kind === 'decide.request'
+  const options = request ? requestOptions(node.config) : []
   return portsOf(node)
     .filter((p) => p !== 'error')
-    .map((port) => ({ port, label: options.find((o) => o.key === port)?.label.trim() || port }))
+    .map((port) => {
+      const answer = options.find((o) => o.key === port)
+      // A Request decision's timeout port (no answer of that key) reads as what happened
+      const label = answer ? answer.label.trim() || port : request && port === 'timeout' ? 'Timed out' : port
+      return { port, label }
+    })
 }
 
 /** Run handling: an action on a step that asks first (Mark complete with more than one way out asks which) */

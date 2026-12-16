@@ -56,7 +56,7 @@ test('stepActions: the current step of an active run that is not held; Run from 
   assert.deepEqual(stepActions({ status: 'queued', steps: [] }, 0), { current: false, runFrom: false })
 })
 
-test("completePorts: the node's ways out but error; a Request decision's by its answers' labels", () => {
+test("completePorts: the node's ways out but error; a Request decision's by its answers' labels, its timeout as Timed out", () => {
   const snapshot = {
     inputs: [],
     edges: [],
@@ -75,7 +75,7 @@ test("completePorts: the node's ways out but error; a Request decision's by its 
   assert.deepEqual(completePorts(run('ask', 'decide.request'), 0), [
     { port: 'go', label: 'Go on' },
     { port: 'stop', label: 'stop' },
-    { port: 'timeout', label: 'timeout' }
+    { port: 'timeout', label: 'Timed out' }
   ])
   assert.deepEqual(completePorts(run('end', 'logic.end'), 0), [])
   assert.deepEqual(completePorts(run('gone', 'logic.wait'), 0), [], 'a node not in the snapshot')
