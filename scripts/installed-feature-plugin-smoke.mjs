@@ -27,7 +27,7 @@
 // launched with a temp HOME and a temp --user-data-dir. Prints FEATURE PLUGIN SMOKE PASS (n checks)
 // or FEATURE PLUGIN SMOKE FAIL and exits 0 or 1.
 import './smokeGh.mjs'
-import { openPlugin, openSettingsTab } from './smokeSettings.mjs'
+import { openPlugin, openSettingsTab, showPluginList } from './smokeSettings.mjs'
 import { _electron as electron } from 'playwright-core'
 import electronPath from 'electron'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -259,6 +259,8 @@ try {
     if (!(await settings.isVisible())) await sw.locator('.sidebar button[title="App settings"]').click()
     await settings.waitFor({ timeout: 5000 })
     await openSettingsTab(settings, 'Plugins')
+    // A narrow panel (CI's smaller screens) keeps a row's detail open over the list.
+    await showPluginList(settings)
   }
   const row = (id) => settings.locator(`.plugins-list [data-plugin="${id}"]`)
   // Each reads the row as it is now (null when there is none): a locator's own reads would wait for it.
@@ -408,6 +410,7 @@ try {
   )
   check('the chip is gone', await chipShown(null), null)
   check("the app still keeps v1's hash", allowed().local?.[ID] ?? null, v1Sha)
+  await showPluginList(settings)
   await row(ID).getByRole('button', { name: `Allow ${NAME}`, exact: true }).click()
   check('Allow again asks for 1.0.1, with its new hash', await until(() => allowAsked('1.0.1', v2Sha), 1), 1)
   check("the app's settings keep v2's hash", await until(() => allowed().local?.[ID] ?? null, v2Sha), v2Sha)
@@ -432,6 +435,7 @@ try {
   check('its row says it failed on the server, with the reason', await until(() => rowLine(BROKEN_ID), FAILED_LINE), FAILED_LINE)
   check('with Retry, and the switch for the project', [await rowButtons(BROKEN_ID), await rowSwitch(BROKEN_ID).count()], [['Retry'], 1])
   const failuresBefore = await until(async () => setupFailures() >= 1, true).then(setupFailures)
+  await showPluginList(settings)
   await row(BROKEN_ID).getByRole('button', { name: 'Retry Broken feature', exact: true }).click()
   check('Retry runs its setup again (the server logs the failure once more)', await until(() => setupFailures() > failuresBefore, true), true)
   // Its button back once the retry is done; the line re-read after the status that follows it.

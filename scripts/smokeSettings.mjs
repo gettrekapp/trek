@@ -10,7 +10,7 @@ export async function openSettingsTab(settings, name) {
  * The Plugins tab is a list of plugins and the selected one's detail; a narrow panel shows one of
  * the two, with `‹ Plugins` leading back to the list. Shows the list, whichever the window's width.
  */
-async function showPluginList(settings) {
+export async function showPluginList(settings) {
   const back = settings.locator('.plugins-back')
   if (await back.isVisible()) await back.click()
 }
