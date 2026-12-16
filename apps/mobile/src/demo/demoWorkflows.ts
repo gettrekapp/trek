@@ -132,7 +132,9 @@ export function summaryOf(r: WorkflowRun): WorkflowRunSummary {
     updatedAt: r.updatedAt,
     ...(r.endedAt !== undefined ? { endedAt: r.endedAt } : {}),
     ...(nodeId ? { nodeId } : {}),
-    ...(r.error ? { error: r.error } : {})
+    ...(r.error ? { error: r.error } : {}),
+    // Run handling: as the real server's summary, while an active run is paused
+    ...(r.paused && isActiveRun(r) ? { paused: true as const } : {})
   }
 }
 

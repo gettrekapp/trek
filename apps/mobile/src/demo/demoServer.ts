@@ -31,7 +31,9 @@ export const DEMO_CAPABILITIES: string[] = [
   CAPABILITY.worktreeTeardown,
   // Workflows (W4b): one Run by hand workflow, its runs, and its Request decision answered from the phone.
   CAPABILITY.workflows,
-  CAPABILITY.workflowRequest
+  CAPABILITY.workflowRequest,
+  // Run handling (H3): pause, a step's hand actions and Run from here, with the real server's rules and words.
+  CAPABILITY.workflowRunHandling
 ]
 
 /** How the demo's sockets close when it is disposed: `removed` stops the client retrying */

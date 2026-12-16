@@ -1,11 +1,13 @@
-// The demo's workflows (apps/mobile/src/demo, W4b): workflow.run, workflowRun.list/get/answer/cancel, as the
-// real server answers them (its refusals' words included). A run is played a step every
+// The demo's workflows (apps/mobile/src/demo, W4b): workflow.run, workflowRun.list/get/answer/cancel, and run
+// handling (H3): pause/resume, Mark complete, Retry step, Fail step and Run from here, with the real engine's rules
+// and words (`setAside` records, `startAt`, the pause held before the next step), as the real server answers them
+// (its refusals' words included). A run is played a step every
 // `workflowStepMs`: Run command prints the demo's test output and exits 0, If reads `inputs.<key>`, a
 // Request decision waits for workflowRun.answer, Set tag sets the branch's tag (with its history
 // entry), End ends the run. Workflows are made and edited on the desktop only: the demo has none of
 // workflow.save, workflow.delete or test events.
 import type { Repository, RunSubject, StepRecord, WorkflowInput, WorkflowNode, WorkflowRun, Worktree } from '../../shared.ts'
-import { MAX_RUN_INPUT_TEXT } from '../../shared.ts'
+import { MAX_RUN_INPUT_TEXT, NODE_DEFS, completePorts } from '../../shared.ts'
 import { DemoError, notInDemo } from '../demoError.ts'
 import type { DemoHandlers } from '../demoHandlers.ts'
 import { checkProject } from '../demoProject.ts'
@@ -15,6 +17,8 @@ import { BRANCH_HANDLERS } from './branch.ts'
 
 const DEFAULT_LIST = 50
 const MAX_LIST = 200
+/** Who acts by hand on a run (run handling): the demo's only client is this phone, as `answeredBy` already says */
+const BY = 'phone'
 
 function findWorkflow(ctx: DemoContext, workflowId: unknown) {
   const w = ctx.server.state.project.workflows.find((x) => x.id === workflowId)
@@ -59,8 +63,19 @@ function checkInputs(defs: readonly WorkflowInput[], raw: unknown): Record<strin
   return out
 }
 
+/** The run's last record that still counts (not set aside), or undefined */
+function lastLive(run: WorkflowRun): StepRecord | undefined {
+  for (let i = run.steps.length - 1; i >= 0; i--) if (run.steps[i].setAside !== true) return run.steps[i]
+  return undefined
+}
+
+/** The node the run goes to next: `startAt` (Retry step, Run from here), else by the edge from its last live record's port */
 function nextNode(run: WorkflowRun): WorkflowNode | undefined {
-  const last = run.steps.at(-1)
+  if (run.startAt) {
+    const id = run.startAt.nodeId
+    return run.snapshot.nodes.find((n) => n.id === id)
+  }
+  const last = lastLive(run)
   if (!last) return run.snapshot.nodes.find((n) => n.kind.startsWith('trigger.'))
   const e = run.snapshot.edges.find((x) => x.from.node === last.nodeId && x.from.port === last.port)
   return e ? run.snapshot.nodes.find((n) => n.id === e.to.node) : undefined
@@ -70,6 +85,9 @@ function end(run: WorkflowRun, status: 'succeeded' | 'failed', now: number, erro
   run.status = status
   run.endedAt = now
   delete run.wait
+  // An ended run is never paused, and goes nowhere next
+  delete run.paused
+  delete run.startAt
   if (error) run.error = error
 }
 
@@ -135,33 +153,98 @@ function move(ctx: DemoContext, run: WorkflowRun, now: number): void {
   const lastNode = last ? run.snapshot.nodes.find((n) => n.id === last.nodeId) : undefined
   if (last && last.status === 'running' && lastNode) {
     finish(ctx, run, lastNode, last, now)
-  } else {
-    const node = nextNode(run)
-    if (!node) {
-      end(run, 'failed', now, `${last?.nodeId}: nothing is connected to ${last?.port}`)
-    } else {
-      const step: StepRecord = { nodeId: node.id, kind: node.kind, status: 'running', startedAt: now }
-      run.steps.push(step)
-      if (node.kind === 'decide.request') {
-        const question = String(node.config.question ?? '')
-        const options = Array.isArray(node.config.options) ? (node.config.options as { key: string; label: string }[]) : []
-        step.status = 'waiting'
-        step.inputs = { question }
-        run.status = 'waiting'
-        run.wait = { kind: 'decision', question, options }
-      } else if (INSTANT.has(node.kind)) {
-        finish(ctx, run, node, step, now)
-      }
-    }
+    return
+  }
+  // Run handling: a paused run holds before its next step until resumed (no timer)
+  if (run.paused) {
+    run.status = 'waiting'
+    run.wait = { kind: 'paused' }
+    return
+  }
+  const node = nextNode(run)
+  if (!node) {
+    // The engine's words: a startAt node gone, else nothing connected to the last live record's port
+    const live = lastLive(run)
+    end(run, 'failed', now, run.startAt ? `${run.startAt.nodeId} is no longer in the workflow` : `${live?.nodeId}: nothing is connected to ${live?.port}`)
+    return
+  }
+  const step: StepRecord = { nodeId: node.id, kind: node.kind, status: 'running', startedAt: now }
+  run.steps.push(step)
+  // Consumed by the record it made, as the engine does in the same save
+  delete run.startAt
+  if (node.kind === 'decide.request') {
+    const question = String(node.config.question ?? '')
+    const options = Array.isArray(node.config.options) ? (node.config.options as { key: string; label: string }[]) : []
+    step.status = 'waiting'
+    step.inputs = { question }
+    run.status = 'waiting'
+    run.wait = { kind: 'decision', question, options }
+  } else if (INSTANT.has(node.kind)) {
+    finish(ctx, run, node, step, now)
   }
 }
 
+/** Each run's newest play(): a timer from an earlier one does nothing, so a hand action never makes the run move twice */
+const plays = new WeakMap<WorkflowRun, number>()
+
 /** Plays a running run on: its next move after `workflowStepMs` */
 function play(ctx: DemoContext, run: WorkflowRun): void {
-  if (run.status === 'running') ctx.server.later(() => advance(ctx, run), ctx.server.workflowStepMs)
+  if (run.status !== 'running') return
+  const n = (plays.get(run) ?? 0) + 1
+  plays.set(run, n)
+  ctx.server.later(() => {
+    if (plays.get(run) === n) advance(ctx, run)
+  }, ctx.server.workflowStepMs)
 }
 
-export const WORKFLOW_HANDLERS: DemoHandlers<'workflow.run' | 'workflowRun.list' | 'workflowRun.get' | 'workflowRun.answer' | 'workflowRun.cancel'> = {
+/** A note naming who acted, as the engine's: "Paused by you" (the demo's only client is this phone) */
+function handNote(run: WorkflowRun, words: string): void {
+  ;(run.notes ??= []).push(`${words} by you`)
+}
+
+/** Saved and told: the run moved, and the project's summaries follow */
+function touched(ctx: DemoContext, run: WorkflowRun, now: number): { run: WorkflowRun } {
+  run.updatedAt = now
+  ctx.server.changed()
+  return { run: structuredClone(run) }
+}
+
+/** The run's current step for a hand action, refused as the engine's currentStep refuses */
+function currentStep(ctx: DemoContext, runId: unknown, step: number): { run: WorkflowRun; record: StepRecord; node: WorkflowNode } {
+  const run = findRun(ctx, runId)
+  if (run.status === 'queued') throw new DemoError('CONFLICT', "a queued run hasn't started: cancel it instead")
+  if (!isActiveRun(run)) throw new DemoError('CONFLICT', `the run already ${run.status}`)
+  if (run.wait?.kind === 'paused') throw new DemoError('CONFLICT', 'the run is paused before its next step: resume it first')
+  const record = run.steps[step]
+  if (!Number.isInteger(step) || step !== run.steps.length - 1 || !record || (record.status !== 'running' && record.status !== 'waiting')) {
+    throw new DemoError('CONFLICT', 'that step is no longer the one the run is on')
+  }
+  const node = run.snapshot.nodes.find((n) => n.id === record.nodeId)
+  if (!node) throw new DemoError('BAD_REQUEST', 'internal error: the step is missing from the run')
+  return { run, record, node }
+}
+
+/** What the current step waited on goes (a Request decision's pending decision with it): the run is running again */
+function stopWait(run: WorkflowRun): void {
+  if (run.status !== 'waiting') return
+  delete run.wait
+  run.status = 'running'
+}
+
+type WorkflowMethod =
+  | 'workflow.run'
+  | 'workflowRun.list'
+  | 'workflowRun.get'
+  | 'workflowRun.answer'
+  | 'workflowRun.cancel'
+  | 'workflowRun.pause'
+  | 'workflowRun.resume'
+  | 'workflowRun.completeStep'
+  | 'workflowRun.failStep'
+  | 'workflowRun.retryStep'
+  | 'workflowRun.runFrom'
+
+export const WORKFLOW_HANDLERS: DemoHandlers<WorkflowMethod> = {
   'workflow.run': (ctx, p) => {
     checkProject(p.projectId)
     const w = findWorkflow(ctx, p.workflowId)
@@ -241,8 +324,112 @@ export const WORKFLOW_HANDLERS: DemoHandlers<'workflow.run' | 'workflowRun.list'
     run.status = 'cancelled'
     run.endedAt = now
     delete run.wait
+    // Run handling: an ended run is never paused, and goes nowhere next
+    delete run.paused
+    delete run.startAt
     run.updatedAt = now
     ctx.server.changed()
     return null
+  },
+  'workflowRun.pause': (ctx, p) => {
+    checkProject(p.projectId)
+    const run = findRun(ctx, p.runId)
+    if (run.status === 'queued') throw new DemoError('CONFLICT', "a queued run hasn't started: cancel it instead")
+    if (!isActiveRun(run)) throw new DemoError('CONFLICT', `the run already ${run.status}`)
+    if (run.paused) throw new DemoError('CONFLICT', 'the run is already paused')
+    const now = ctx.server.clock.now()
+    run.paused = { by: BY, at: now }
+    handNote(run, 'Paused')
+    // Its current step goes on; move() holds the run before the next one
+    return touched(ctx, run, now)
+  },
+  'workflowRun.resume': (ctx, p) => {
+    checkProject(p.projectId)
+    const run = findRun(ctx, p.runId)
+    if (!isActiveRun(run) || !run.paused) throw new DemoError('CONFLICT', "the run isn't paused")
+    const now = ctx.server.clock.now()
+    delete run.paused
+    handNote(run, 'Resumed')
+    if (run.status === 'waiting' && run.wait?.kind === 'paused') {
+      delete run.wait
+      run.status = 'running'
+    }
+    const out = touched(ctx, run, now)
+    play(ctx, run)
+    return out
+  },
+  'workflowRun.completeStep': (ctx, p) => {
+    checkProject(p.projectId)
+    const { run, record, node } = currentStep(ctx, p.runId, p.step)
+    const ports = completePorts(run, p.step).map((o) => o.port)
+    if (ports.length === 0) throw new DemoError('BAD_REQUEST', 'this step has no way out to go on by')
+    const chosen = p.port ?? (ports.length === 1 ? ports[0] : undefined)
+    if (chosen === undefined) throw new DemoError('BAD_REQUEST', `choose how the step goes on: ${ports.join(', ')}`)
+    if (!ports.includes(chosen)) throw new DemoError('BAD_REQUEST', `${chosen} isn't one of the step's ways out: ${ports.join(', ')}`)
+    const now = ctx.server.clock.now()
+    handNote(run, `Marked ${node.id} complete${ports.length > 1 ? ` (by ${chosen})` : ''}`)
+    stopWait(run)
+    Object.assign(record, { status: 'succeeded', port: chosen, endedAt: now, outputs: record.outputs ?? {}, manual: { action: 'complete', by: BY, at: now } })
+    const out = touched(ctx, run, now)
+    play(ctx, run)
+    return out
+  },
+  'workflowRun.failStep': (ctx, p) => {
+    checkProject(p.projectId)
+    const { run, record, node } = currentStep(ctx, p.runId, p.step)
+    const now = ctx.server.clock.now()
+    handNote(run, `Marked ${node.id} failed`)
+    record.manual = { action: 'fail', by: BY, at: now }
+    // Every demo node fails its run on an error (no On error routes in the demo's workflow)
+    failStep(run, record, 'marked failed by you', now)
+    return touched(ctx, run, now)
+  },
+  'workflowRun.retryStep': (ctx, p) => {
+    checkProject(p.projectId)
+    const { run, record, node } = currentStep(ctx, p.runId, p.step)
+    const now = ctx.server.clock.now()
+    handNote(run, `Retried ${node.id}`)
+    stopWait(run)
+    Object.assign(record, { status: 'cancelled', endedAt: now, setAside: true, manual: { action: 'retry', by: BY, at: now } })
+    run.startAt = { nodeId: node.id }
+    const out = touched(ctx, run, now)
+    play(ctx, run)
+    return out
+  },
+  'workflowRun.runFrom': (ctx, p) => {
+    checkProject(p.projectId)
+    const run = findRun(ctx, p.runId)
+    if (isActiveRun(run)) throw new DemoError('CONFLICT', 'the run is still going')
+    if (run.status !== 'failed' && run.status !== 'cancelled') throw new DemoError('CONFLICT', 'only a failed or cancelled run can run again')
+    const record = run.steps[p.step]
+    if (!Number.isInteger(p.step) || !record || record.setAside) throw new DemoError('BAD_REQUEST', 'choose a step the run reached that is not set aside')
+    const w = findWorkflow(ctx, run.workflowId)
+    if (!w.enabled) throw new DemoError('BAD_REQUEST', 'the workflow is off: turn it on first')
+    const node = w.nodes.find((n) => n.id === record.nodeId)
+    if (!node) throw new DemoError('BAD_REQUEST', `${record.nodeId} is no longer in the workflow`)
+    if (run.subject) {
+      const found = liveWorktree(ctx, run.subject.worktreeId)
+      if (!found) throw new DemoError('NOT_FOUND', "the run's worktree is gone")
+      if (!found.worktree.branch) throw new DemoError('BAD_REQUEST', 'the worktree has no branch checked out')
+    }
+    if (w.settings.concurrency !== 'parallel' && ctx.server.state.runs.some((r) => r !== run && r.workflowId === w.id && isActiveRun(r) && r.concurrencyKey === run.concurrencyKey)) {
+      throw new DemoError('CONFLICT', `another ${w.name} run is active ${run.concurrencyKey !== null ? 'on this worktree' : 'in this project'}`)
+    }
+    const now = ctx.server.clock.now()
+    run.snapshot = structuredClone({ inputs: w.inputs, nodes: w.nodes, edges: w.edges })
+    run.workflowVersion = w.version
+    run.workflowName = w.name
+    for (const s of run.steps.slice(p.step)) s.setAside = true
+    record.manual = { action: 'runFrom', by: BY, at: now }
+    delete run.error
+    delete run.endedAt
+    delete run.cancelledBy
+    delete run.wait
+    run.startAt = { nodeId: node.id }
+    handNote(run, `Ran again from ${node.id} (${NODE_DEFS[node.kind].label}) on version ${w.version}`)
+    run.status = 'running'
+    const out = touched(ctx, run, now)
+    play(ctx, run)
+    return out
   }
 }
