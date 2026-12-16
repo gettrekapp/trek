@@ -38,7 +38,7 @@ test('campsite: its server half answers state, build, recruit, gear, pin, journa
 test('campsite: built in last, after Colima and TypeSafe', () => {
   const ids = BUILTIN_SERVER_PLUGINS.map((p) => p.manifest.id)
   assert.equal(ids.at(-1), 'campsite')
-  assert.deepEqual(ids.slice(-3, -1), ['env', 'typesafe'])
+  assert.deepEqual(ids.slice(-4, -1), ['env', 'typesafe', 'preview'])
 })
 
 test('readPrefs: booleans for the switches, a known choice for the sky and seasons, a time for the guide and the noticeboard, defaults for the rest', () => {

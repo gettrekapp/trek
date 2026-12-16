@@ -14,6 +14,7 @@ import { simServerPlugin } from './sim/server/index.ts'
 import { shellServerPlugin } from './shell/server/index.ts'
 import { colimaServerPlugin } from './colima/server/index.ts'
 import { typesafeServerPlugin } from './typesafe/server/index.ts'
+import { previewServerPlugin } from './preview/server/index.ts'
 import { campsiteServerPlugin } from './campsite/server/index.ts'
 
 export const BUILTIN_SERVER_PLUGINS: readonly ServerPlugin[] = [
@@ -31,5 +32,6 @@ export const BUILTIN_SERVER_PLUGINS: readonly ServerPlugin[] = [
   shellServerPlugin,
   colimaServerPlugin,
   typesafeServerPlugin,
+  previewServerPlugin,
   campsiteServerPlugin
 ]
