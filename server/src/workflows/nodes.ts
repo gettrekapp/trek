@@ -259,6 +259,11 @@ export interface PrimaryQueue {
    * promote gives the branch back on recovery; the engine drops it if the promote throws (nothing was promoted then)
    */
   promoting(provisional: RunPrimary): void
+  /**
+   * Run handling: Return from primary's demote begins now: called after the step's last abort check and right before
+   * env.demote. The step records `demotingAt` (stored), so a hand action can't take the step while the demote runs
+   */
+  demoting(): void
 }
 
 /** Stack slots: the engine's queue for a project's dev stack slots, and the run's stacks it stops when it ends */
@@ -372,7 +377,8 @@ const oneLineTitle = (text: string): string => Array.from(text.replace(/\s*[\t\n
  * has one per agent: `agent` (its key) picks it, and is returned to be recorded; a step of another kind ignores `agent`
  */
 function sessionOfStep(ctx: NodeRunContext, from: string, agent = ''): { sessionId: string; agent?: string } {
-  const step = ctx.run.steps?.findLast((s) => s.nodeId === from)
+  // Run handling: a set-aside record no longer counts
+  const step = ctx.run.steps?.findLast((s) => s.nodeId === from && !s.setAside)
   if (step?.kind === 'action.startAgents') {
     if (agent === '') throw new StepError(`step ${from} started several agents; choose which one this step uses`)
     const sessionId = agentSessionsOf(step.outputs).find((a) => a.key === agent)?.sessionId ?? ''
@@ -510,15 +516,17 @@ function keysText(keys: readonly string[]): string {
 
 /**
  * Reuse: the session this step last used for an agent (`key`, Start agents) or its one session (Start agent): from its
- * earlier passes in the run, newest first, the first that lists one (a pass that failed may list none, or only some). The
- * engine has already pushed this pass's own record, so that one is left out. Undefined on the first pass
+ * earlier passes in the run, newest first, the first that lists one (a pass that failed may list none, or only some; a
+ * set-aside pass is skipped). The engine has already pushed this pass's own record, so that one is left out. Undefined on
+ * the first pass
  */
 function lastSession(ctx: NodeRunContext, key?: string): string | undefined {
   const steps = ctx.run.steps ?? []
   const own = steps.findLastIndex((s) => s.nodeId === ctx.node.id)
   for (let i = own - 1; i >= 0; i--) {
     const s = steps[i]
-    if (s.nodeId !== ctx.node.id) continue
+    // Run handling: a set-aside pass (a retried record) no longer counts
+    if (s.nodeId !== ctx.node.id || s.setAside) continue
     const id = key === undefined ? s.sessionId : agentSessionsOf(s.outputs).find((a) => a.key === key)?.sessionId
     if (id) return id
   }
@@ -1058,6 +1066,7 @@ const returnFromPrimary: NodeHandler = {
     const at = held.server ? { server: held.server } : {}
     ctx.signal?.throwIfAborted()
     const run = { id: ctx.run.id, projectId: ctx.project.id, ...(ctx.run.workerSessions ? { workerSessions: ctx.run.workerSessions } : {}) }
+    ctx.primary?.demoting()
     const r = await giveBack(ctx.env, run, held, reasonOf(ctx), ctx.signal)
     // The main checkout already left the branch (the user returned it from a window, say): what Return is for is done,
     // so the step succeeds; the engine drops the hold and the run follows its branch

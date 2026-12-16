@@ -105,7 +105,9 @@ export function runSummary(project: Project, run: WorkflowRun) {
     startedAt: iso(run.startedAt),
     ...(run.endedAt !== undefined ? { endedAt: iso(run.endedAt) } : {}),
     ...(waiting ? { waiting: waiting.question } : {}),
-    ...(run.error ? { error: cutText(run.error) } : {})
+    ...(run.error ? { error: cutText(run.error) } : {}),
+    // Run handling: paused (get_workflow_run has who paused it)
+    ...(run.paused ? { paused: true } : {})
   }
 }
 
@@ -178,6 +180,9 @@ export function describeRun(project: Project, run: WorkflowRun) {
       ...(s.server ? { server: s.server.name } : {}),
       ...(s.offline ? { offline: true } : {}),
       ...(s.answeredBy ? { answeredBy: { kind: s.answeredBy.kind, ...callerOf(s.answeredBy) } } : {}),
+      // Run handling: a record retried or before a Run from here point no longer counts; who acted on it by hand
+      ...(s.setAside ? { setAside: true } : {}),
+      ...(s.manual ? { manual: { action: s.manual.action, by: s.manual.by, at: iso(s.manual.at), ...(s.manual.agent ? callerOf(s.manual.agent) : {}) } } : {}),
       ...(s.reads ? { reads: { ...(s.reads.ticket !== undefined ? { ticket: iso(s.reads.ticket) } : {}), ...(s.reads.pr !== undefined ? { pr: iso(s.reads.pr) } : {}) } } : {}),
       startedAt: iso(s.startedAt),
       ...(s.endedAt !== undefined ? { endedAt: iso(s.endedAt) } : {})
@@ -207,6 +212,7 @@ export function describeRun(project: Project, run: WorkflowRun) {
     ...(run.startedBy ? { startedBy: callerOf(run.startedBy) } : {}),
     ...(run.startedByRun ? { startedByRun: { ...run.startedByRun } } : {}),
     ...(run.cancelledBy ? { cancelledBy: callerOf(run.cancelledBy) } : {}),
+    ...(run.paused ? { paused: { by: run.paused.by, at: iso(run.paused.at), ...(run.paused.agent ? callerOf(run.paused.agent) : {}) } } : {}),
     // W6b: the main checkout the run holds (promoting while its Promote is still moving the branch there), and what the
     // server did for it outside its steps
     ...(run.primary

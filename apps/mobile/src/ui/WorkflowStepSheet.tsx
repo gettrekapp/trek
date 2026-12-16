@@ -1,10 +1,11 @@
 // A run's step in a sheet (W4b): its node's label, status and times, its error, a Start agent's
 // findings by severity (W7b), a Request decision's answer and who gave it, its inputs and outputs
 // (command output in a scrollable monospace block, cut at 20 000 characters, wrapped), and Open
-// session for a step that started or prompted one. Read-only.
+// session for a step that started or prompted one, and whether it was set aside or acted on by hand (run handling).
+// Read-only.
 import { Modal, Pressable, ScrollView, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import type { StepField, StepSheet } from '../logic/workflows.ts'
+import { SET_ASIDE_TEXT, type StepField, type StepSheet } from '../logic/workflows.ts'
 import { Button } from './Button.tsx'
 import { colors, ui } from './theme.ts'
 import { TONE_COLOR } from './workflowTone.ts'
@@ -70,6 +71,8 @@ export function WorkflowStepSheet({ sheet, onClose, onOpenSession, onOpenRun }: 
             </Text>
             {sheet.reads ? <Text style={ui.muted}>{sheet.reads}</Text> : null}
             {sheet.server !== '' ? <Text style={ui.muted}>{sheet.server}</Text> : null}
+            {sheet.setAside ? <Text style={ui.muted}>{SET_ASIDE_TEXT}</Text> : null}
+            {sheet.manual ? <Text style={ui.muted}>{sheet.manual}</Text> : null}
             {sheet.error ? (
               <Text style={ui.error} selectable>
                 {sheet.error}

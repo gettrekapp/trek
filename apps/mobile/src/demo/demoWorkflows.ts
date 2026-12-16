@@ -132,7 +132,9 @@ export function summaryOf(r: WorkflowRun): WorkflowRunSummary {
     updatedAt: r.updatedAt,
     ...(r.endedAt !== undefined ? { endedAt: r.endedAt } : {}),
     ...(nodeId ? { nodeId } : {}),
-    ...(r.error ? { error: r.error } : {})
+    ...(r.error ? { error: r.error } : {}),
+    // Run handling: as the real server's summary, while an active run is paused
+    ...(r.paused && isActiveRun(r) ? { paused: true as const } : {})
   }
 }
 
@@ -167,8 +169,28 @@ export function syncWorkflows(project: Project, runs: readonly WorkflowRun[]): v
   if (pending.length > 0) project.pendingDecisions = pending
   else delete project.pendingDecisions
   for (const w of project.workflows ?? []) {
-    const last = runs.find((r) => r.workflowId === w.id)
+    const mine = runs.filter((r) => r.workflowId === w.id)
+    let last = w.lastRun ? mine.find((r) => r.id === w.lastRun?.id) : undefined
+    // The engine's rule (engine.ts save), per run saved since the last sync, oldest save first: a run is the last run when
+    // there is none, it is that run, it started later, or (run handling) an older run going again (Run from here) while
+    // the last run isn't going. So a run that went again stays the last run after it ends
+    const saved = mine.filter((r) => synced.get(r) !== r.updatedAt).sort((a, b) => a.updatedAt - b.updatedAt || (isNewer(a, b) ? 1 : -1))
+    for (const r of saved) {
+      const again = isActiveRun(r) && !!last && !isActiveRun(last) && r.steps.some((s) => s.manual?.action === 'runFrom')
+      if (!last || last === r || isNewer(r, last) || again) last = r
+    }
+    // Its last run is no longer kept: the newest that is
+    last ??= mine[0]
     if (last) w.lastRun = summaryOf(last)
     else delete w.lastRun
   }
+  for (const r of runs) synced.set(r, r.updatedAt)
+}
+
+/** Each run's updatedAt as syncWorkflows last saw it: a run whose updatedAt moved since was saved */
+const synced = new WeakMap<WorkflowRun, number>()
+
+/** The engine's order of runs: started later, or at the same time with the greater id */
+function isNewer(a: Pick<WorkflowRun, 'id' | 'startedAt'>, b: Pick<WorkflowRun, 'id' | 'startedAt'>): boolean {
+  return a.startedAt > b.startedAt || (a.startedAt === b.startedAt && a.id > b.id)
 }

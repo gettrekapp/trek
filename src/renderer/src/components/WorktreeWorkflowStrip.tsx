@@ -1,13 +1,13 @@
 // src/renderer/src/components/WorktreeWorkflowStrip.tsx
 // Under the worktree header: each workflow run going on this worktree, with the answer it waits for
 // (an Approve each step gate or a Request decision), Cancel run and Open run, so the run need not be
-// hunted down on the Workflows page.
+// hunted down on the Workflows page. While a run is held paused it names the step it goes to next ("next: …"), or none.
 import { useCallback, useEffect, useState } from 'react'
 import type { WorkflowRun } from '../../../shared/model/workflows'
 import { getBackend } from '../backend'
 import { rowWorkflowRuns, type CardWorkflowRun } from '../sidebarRow'
 import { useAppStore } from '../store'
-import { requestWait, runFollowKey, runStepLabel } from '../workflowRuns'
+import { requestWait, runFollowKey, runStepText } from '../workflowRuns'
 import { RequestAnswer } from './workflows/RunAnswer'
 import { WorkflowMark } from './workflows/WorkflowMark'
 
@@ -62,7 +62,7 @@ function WorkflowRunRow({ row, offline }: { row: CardWorkflowRun; offline: boole
   const [cancelling, setCancelling] = useState(false)
   const [cancelError, setCancelError] = useState<string | null>(null)
   const wait = run ? requestWait(run) : null
-  const step = run ? runStepLabel(run) : null
+  const step = run ? runStepText(run) : null
   const cancel = async (): Promise<void> => {
     setCancelling(true)
     setCancelError(null)

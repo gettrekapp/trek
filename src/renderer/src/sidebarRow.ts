@@ -1,7 +1,8 @@
 // What a sidebar row says beyond its name: its git marks, the reason that takes over
 // its second line, and the pieces of the hover card that carries what the row no longer spells out.
 
-import type { PendingWorkflowDecision, RunStatus, WorkflowRunSummary } from '../../shared/model/workflows.ts'
+import type { PendingWorkflowDecision, WorkflowRunSummary } from '../../shared/model/workflows.ts'
+import { summaryRunState, type RunState } from '../../shared/workflows/runs.ts'
 
 export interface RowGit {
   /** "↑2 ↓1" — empty when the branch is level with its upstream */
@@ -202,13 +203,13 @@ export interface CardWorkflowRun {
   workflowId: string
   /** The workflow's name, or "Workflow" when the window no longer has it */
   name: string
-  /** Its shown status (the summary's own: 'waiting' only while it waits on others) */
-  status: RunStatus
-  /** "Running", "Queued", "Waiting", plus " · test" for a hand run with a test event */
+  /** Its shown state (the summary's own: 'waiting' only while it waits on others; or paused) */
+  status: RunState
+  /** "Running", "Queued", "Waiting", "Paused", plus " · test" for a hand run with a test event */
   word: string
 }
 
-const CARD_RUN_WORDS: Partial<Record<RunStatus, string>> = { queued: 'Queued', running: 'Running', waiting: 'Waiting' }
+const CARD_RUN_WORDS: Partial<Record<RunState, string>> = { queued: 'Queued', running: 'Running', waiting: 'Waiting', paused: 'Paused' }
 
 /** The active workflow runs (Project.workflowRuns) on a worktree, by its worktree id (the row's), oldest first, for the hover card */
 export function rowWorkflowRuns(
@@ -220,11 +221,14 @@ export function rowWorkflowRuns(
   return runs
     .filter((r) => r.subject?.worktreeId === worktreeId && !r.endedAt)
     .sort((a, b) => a.startedAt - b.startedAt)
-    .map((r) => ({
-      runId: r.id,
-      workflowId: r.workflowId,
-      name: workflows?.find((w) => w.id === r.workflowId)?.name ?? 'Workflow',
-      status: r.status,
-      word: `${CARD_RUN_WORDS[r.status] ?? r.status}${r.test ? ' · test' : ''}`
-    }))
+    .map((r) => {
+      const status = summaryRunState(r)
+      return {
+        runId: r.id,
+        workflowId: r.workflowId,
+        name: workflows?.find((w) => w.id === r.workflowId)?.name ?? 'Workflow',
+        status,
+        word: `${CARD_RUN_WORDS[status] ?? status}${r.test ? ' · test' : ''}`
+      }
+    })
 }

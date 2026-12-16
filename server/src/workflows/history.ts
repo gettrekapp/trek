@@ -37,8 +37,10 @@ export function recordWorkflowRun(history: HistoryStore | undefined, run: Workfl
     // A run a person cancelled still names its MCP starter, but not the starter's reason: that reason was for starting it
     const cancelledByPerson = run.status === 'cancelled' && !run.cancelledBy
     const reason = cancelledByPerson ? undefined : callerOf(run)?.reason?.slice(0, MAX_HISTORY_REASON)
+    // Run handling: each Run from here makes the run's next end a new entry (the first end keeps its own)
+    const again = run.steps.filter((s) => s.manual?.action === 'runFrom').length
     history.record(run.projectId, {
-      id: `workflow-run:${run.id}`.slice(0, MAX_HISTORY_FIELD),
+      id: `workflow-run:${run.id}${again > 0 ? `:${again}` : ''}`.slice(0, MAX_HISTORY_FIELD),
       at: run.endedAt ?? run.updatedAt,
       kind: 'workflow.run',
       actor: actorOf(run),

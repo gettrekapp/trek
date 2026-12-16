@@ -463,6 +463,11 @@ export const CAPABILITY = {
   /** Approve each step: `settings.stepApproval`, `workflow.run`'s `stepApproval`, `WorkflowRun.stepApproval`, the decision wait's `gate` and `StepRecord.approval` */
   workflowStepApproval: 'workflowStepApproval',
   /**
+   * Run handling: `workflowRun.pause` / `resume` / `completeStep` / `failStep` / `retryStep` / `runFrom`, `WorkflowRun.paused`
+   * and `startAt`, `WorkflowRunSummary.paused`, `StepRecord.manual` and `setAside`, and the `paused` wait
+   */
+  workflowRunHandling: 'workflowRunHandling',
+  /**
    * Workflows' session reuse: Start agent's and Start agents' `reuse` and `reusePrompt` (a later pass prompts the sessions
    * the step started before) and the `action.closeSessions` node kind
    */
@@ -766,6 +771,13 @@ export interface MethodParamsV2 {
   'workflowRun.cancel': ProjectRef & { runId: string }
   /** With `workflowRequest`: `step` is the waiting step's index in `run.steps` (`PendingWorkflowDecision.step`) */
   'workflowRun.answer': ProjectRef & { runId: string; nodeId: string; step: number; key: string }
+  /** With `workflowRunHandling`: `step` is a record's index in `run.steps` (the current one, or for runFrom one the run reached) */
+  'workflowRun.pause': ProjectRef & { runId: string }
+  'workflowRun.resume': ProjectRef & { runId: string }
+  'workflowRun.completeStep': ProjectRef & { runId: string; step: number; port?: string }
+  'workflowRun.failStep': ProjectRef & { runId: string; step: number }
+  'workflowRun.retryStep': ProjectRef & { runId: string; step: number }
+  'workflowRun.runFrom': ProjectRef & { runId: string; step: number }
   'workflow.decideStatus': ProjectRef
   /** With `workflowWrites` (W3b) */
   'workflow.ticketStatuses': ProjectRef
@@ -1090,6 +1102,12 @@ export interface MethodResultsV2 {
   'workflowRun.get': { run: WorkflowRun }
   'workflowRun.cancel': null
   'workflowRun.answer': null
+  'workflowRun.pause': { run: WorkflowRun }
+  'workflowRun.resume': { run: WorkflowRun }
+  'workflowRun.completeStep': { run: WorkflowRun }
+  'workflowRun.failStep': { run: WorkflowRun }
+  'workflowRun.retryStep': { run: WorkflowRun }
+  'workflowRun.runFrom': { run: WorkflowRun }
   'workflow.decideStatus': DecideAvailability
   'workflow.ticketStatuses': TicketStatuses
   'workflow.ticketSearchProviders': WorkflowTicketSearchProvidersResult

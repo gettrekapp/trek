@@ -22,6 +22,7 @@ import {
   type StepRow
 } from '../../workflowRuns'
 import { at, when } from './runHooks'
+import { StepAskPanel, StepMenu, useStepHandling } from './StepActions'
 import { WorkflowMark } from './WorkflowMark'
 
 /** W7b: what a step's agents reported, by severity: each finding's title, agent and place; its detail folded */
@@ -153,13 +154,21 @@ interface StepRecordProps {
   first: boolean
   /** Its head was clicked: pick its card */
   onPick(nodeId: string): void
+  /** Run handling (the server's workflowRunHandling): the ⋯ menu and its question show */
+  handling: boolean
+  /** The workflow's version now: Run from here's question names it */
+  currentVersion: number
+  offline: boolean
+  /** A hand action was sent: fetch the run once more */
+  onChanged(): void
 }
 
 /** One step's record, folded to its head: when it ran, how it left, its agents and findings; unfolded, its sessions, what it read, decided, found, took in and gave out */
-export function StepRecord({ run, row: s, index, last, picked, reveal, first, onPick }: StepRecordProps): React.JSX.Element {
+export function StepRecord({ run, row: s, index, last, picked, reveal, first, onPick, handling, currentVersion, offline, onChanged }: StepRecordProps): React.JSX.Element {
   const terminals = useAppStore((st) => st.terminals)
   const showWorkflow = useAppStore((st) => st.showWorkflow)
-  const [open, setOpen] = useState(() => stepRecordOpen(s.status, picked, last))
+  const [open, setOpen] = useState(() => stepRecordOpen(s.status, picked, last, s.setAside === true))
+  const hand = useStepHandling(run, index, onChanged)
   const root = useRef<HTMLLIElement>(null)
   useEffect(() => {
     if (reveal === 0) return
@@ -174,12 +183,17 @@ export function StepRecord({ run, row: s, index, last, picked, reveal, first, on
   // Run workflow: the run this step started
   const child = childRunOf(run.steps[index])
   return (
-    <li ref={root} className={`workflow-run-step ${s.status}${picked ? ' picked' : ''}`} data-node={s.nodeId}>
+    <li ref={root} className={`workflow-run-step ${s.status}${picked ? ' picked' : ''}${s.setAside ? ' set-aside' : ''}`} data-node={s.nodeId}>
       <details open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
         {/* A click folds or unfolds it and picks its card, both */}
         <summary className="workflow-step-head" onClick={() => onPick(s.nodeId)}>
           <WorkflowMark status={s.status} label={STEP_STATUS_WORDS[s.status]} />
           <strong>{s.label}</strong> <code>{s.nodeId}</code>
+          {s.setAside && (
+            <span className="wf-step-aside" title="Kept in the run's history: it no longer counts (retried, or the run ran again from here or before it)">
+              Set aside
+            </span>
+          )}
           <span className="muted">
             {when(s.startedAt)}
             {s.endedAt !== undefined ? ` – ${at(s.endedAt)}` : ''}
@@ -189,6 +203,8 @@ export function StepRecord({ run, row: s, index, last, picked, reveal, first, on
             {s.fixed ? ` · ${s.fixed}` : ''}
           </span>
           {s.server && <span className={`muted wf-step-server${s.server.endsWith(' offline') ? ' offline' : ''}`}>· {s.server}</span>}
+          {s.manual && <span className="muted wf-step-manual">· {s.manual}</span>}
+          {handling && <StepMenu run={run} index={index} label={s.label} offline={offline} handling={hand} />}
         </summary>
         <div className="workflow-step-body">
           {(session !== null || agents.length > 0 || child !== null) && (
@@ -219,6 +235,7 @@ export function StepRecord({ run, row: s, index, last, picked, reveal, first, on
           <StepFields title="Outputs" fields={s.outputs} />
         </div>
       </details>
+      {handling && <StepAskPanel run={run} index={index} label={s.label} currentVersion={currentVersion} offline={offline} handling={hand} />}
     </li>
   )
 }

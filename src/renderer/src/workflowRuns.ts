@@ -1,23 +1,35 @@
 // The Workflows page's Runs mode, pure: run words, durations, a run's step records as the run view
 // shows them, and when the window refetches. There is no workflows topic: an active run's summary in
 // Project.workflowRuns moves (updatedAt) with every change to the run and drops out when it ends.
-import type { DecisionRecord, RequestOption, RunStatus, RunSubject, StepRecord, StepStatus, WorkflowRun, WorkflowRunSummary } from '../../shared/model/workflows.ts'
-import { NODE_DEFS, isNodeKind, requestOptions } from '../../shared/workflows/registry.ts'
+import type { DecisionRecord, RequestOption, RunSubject, StepRecord, StepStatus, WorkflowRun, WorkflowRunSummary } from '../../shared/model/workflows.ts'
+import { requestOptions } from '../../shared/workflows/registry.ts'
 import { mentionsJevFailure } from '../../shared/workflows/decide.ts'
-import { agentSessionsOf, shownStepStatus } from '../../shared/workflows/runs.ts'
+import { agentSessionsOf, manualText, shownStepStatus } from '../../shared/workflows/runs.ts'
+import { stepLabels } from '../../shared/workflows/handling.ts'
 import { stepServerText } from '../../shared/workflows/workerSteps.ts'
 import { FINDING_STEPS, findingGroups, findingsAt, findingsCountText, fixedLabel, type FindingGroup } from '../../shared/workflows/findings.ts'
 import type { GitWorktreeInfo } from '../../shared/types'
 import { errorCode } from './v2/errors.ts'
 
-export const RUN_STATUS_WORDS: Record<RunStatus, string> = {
-  queued: 'Queued',
-  running: 'Running',
-  waiting: 'Waiting',
-  succeeded: 'Succeeded',
-  failed: 'Failed',
-  cancelled: 'Cancelled'
-}
+/** Run handling: the shared words, keys and step actions (src/shared/workflows/handling.ts, which the phone uses too) */
+export {
+  RUN_STATE_WORDS,
+  RUN_STATUS_WORDS,
+  SEND_HOLD_MS,
+  STEP_ASK_WORDS,
+  completePorts,
+  holdLeft,
+  runFollowKey,
+  runStepLabel,
+  runStepText,
+  runsListKey,
+  sendHold,
+  stepActions,
+  stepAskOffered,
+  stepAskText,
+  stepRecordOpen
+} from '../../shared/workflows/handling.ts'
+export type { SendHold, StepActions, StepAsk } from '../../shared/workflows/handling.ts'
 
 export const STEP_STATUS_WORDS: Record<StepStatus, string> = {
   running: 'Running',
@@ -45,21 +57,6 @@ export function runDuration(r: { startedAt: number; endedAt?: number }, now: num
   if (m < 60) return s % 60 ? `${m} min ${s % 60} s` : `${m} min`
   const h = Math.floor(m / 60)
   return m % 60 ? `${h} h ${m % 60} min` : `${h} h`
-}
-
-/** Changes whenever the open run does: its summary's state and updatedAt while it is active, then 'ended' once the summary is gone. The run view refetches on every change. */
-export function runFollowKey(runId: string, active: readonly WorkflowRunSummary[] | undefined): string {
-  const s = (active ?? []).find((r) => r.id === runId)
-  return s ? `${s.status}:${s.updatedAt}` : 'ended'
-}
-
-/** Changes when a run of the workflow starts, changes state or ends (not on every step): the Runs list refetches on it */
-export function runsListKey(workflowId: string, lastRun: WorkflowRunSummary | undefined, active: readonly WorkflowRunSummary[] | undefined): string {
-  const mine = (active ?? [])
-    .filter((r) => r.workflowId === workflowId)
-    .map((r) => `${r.id}:${r.status}`)
-    .sort()
-  return JSON.stringify([lastRun ? `${lastRun.id}:${lastRun.status}` : null, mine])
 }
 
 /** The window's row of the run's subject, by its worktree id */
@@ -110,6 +107,10 @@ export interface StepRow {
   answeredByAgent?: { sessionTitle?: string }
   /** W5: when it read its ticket and PR just before it ran (ms), as recorded */
   reads?: StepRecord['reads']
+  /** Run handling: kept in the run's history but no longer counts (retried, or from a Run from here point on): greyed and tagged */
+  setAside?: true
+  /** Run handling: "Marked complete by you", "Retried by an agent"…; absent when nobody acted on it by hand */
+  manual?: string
   inputs: StepField[]
   outputs: StepField[]
 }
@@ -132,19 +133,16 @@ function fields(values: Record<string, unknown> | undefined): StepField[] {
 
 /** The run's steps in the order they ran, labelled from the node registry */
 export function stepRows(run: Pick<WorkflowRun, 'steps'> & Partial<Pick<WorkflowRun, 'findings' | 'wait'>>): StepRow[] {
-  // W8: a step that runs more than once in the run (a loop) is labelled with its pass
-  const visits = new Map<string, number>()
-  for (const s of run.steps) visits.set(s.nodeId, (visits.get(s.nodeId) ?? 0) + 1)
-  const seen = new Map<string, number>()
+  // W8: a step that runs more than once in the run (a loop) is labelled with its pass. Run handling: passes count live
+  // records only, as the server's steps.<id>.passes do; a set-aside record has no pass of its own
+  const labels = stepLabels(run.steps)
   return run.steps.map((s, i) => {
-    const pass = (seen.get(s.nodeId) ?? 0) + 1
-    seen.set(s.nodeId, pass)
-    const base = isNodeKind(s.kind) ? NODE_DEFS[s.kind].label : String(s.kind)
+    const live = s.setAside !== true
     const found = FINDING_STEPS.includes(s.kind) ? findingsAt(run, i) : undefined
     const fixed = fixedLabel(s)
     return {
       nodeId: s.nodeId,
-      label: (visits.get(s.nodeId) ?? 0) > 1 ? `${base} · pass ${pass}` : base,
+      label: labels[i],
       kind: String(s.kind),
       // Waiting only on a decision or the main checkout; the run's wait belongs to its last step
       status: shownStepStatus(s, i === run.steps.length - 1 ? run.wait : undefined),
@@ -164,16 +162,12 @@ export function stepRows(run: Pick<WorkflowRun, 'steps'> & Partial<Pick<Workflow
         ? { answeredByAgent: s.answeredBy.sessionTitle !== undefined ? { sessionTitle: s.answeredBy.sessionTitle } : {} }
         : {}),
       ...(s.reads ? { reads: s.reads } : {}),
+      ...(live ? {} : { setAside: true as const }),
+      ...(s.manual ? { manual: manualText(s.manual) } : {}),
       inputs: fields(s.inputs),
       outputs: fields(s.outputs)
     }
   })
-}
-
-/** The step a run is on: its last record's label (`stepRows`' words, with the pass in a loop); null before any step */
-export function runStepLabel(run: Pick<WorkflowRun, 'steps'>): string | null {
-  if (run.steps.length === 0) return null
-  return stepRows({ steps: run.steps }).at(-1)?.label ?? null
 }
 
 export interface DecisionBar {
@@ -287,11 +281,6 @@ export function runToShow(chosen: string | null, runs: readonly { id: string }[]
 export function runPin(pin: string | null, chosen: string | null, runs: readonly { id: string }[] | null): string | null {
   if (chosen !== null) return null
   return pin ?? runs?.[0]?.id ?? null
-}
-
-/** A step's record starts unfolded when its card is picked, when it is the run's last, or when it did anything but succeed */
-export function stepRecordOpen(status: string, picked: boolean, last: boolean): boolean {
-  return picked || last || status !== 'succeeded'
 }
 
 /** On a run of another version than the workflow has now; null when they match */

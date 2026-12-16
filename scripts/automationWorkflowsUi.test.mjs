@@ -3,7 +3,7 @@
 // shared Run form filled from saved inputs.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { automationBranchChoices, automationRunGoing, automationWorkflowChoices, automationWorkflowLabel, branchKey, runNowError } from '../src/renderer/src/automations.ts'
+import { automationBranchChoices, automationRun, automationRunGoing, automationWorkflowChoices, automationWorkflowLabel, branchKey, runNowError } from '../src/renderer/src/automations.ts'
 import { runFormFrom, runInputsFrom } from '../src/shared/workflows/runs.ts'
 
 const wf = (id, name, kind = 'trigger.manual') => ({ id, name, nodes: [{ id: 'start', kind, config: {} }] })
@@ -67,4 +67,13 @@ test('runFormFrom: saved inputs back into the Run form, and out again unchanged'
   assert.deepEqual(form, { target: 'api', count: '3', deep: true, env: 'prod' })
   assert.deepEqual(runInputsFrom(form, defs), { inputs: saved, errors: {} })
   assert.deepEqual(runFormFrom(defs, undefined), { target: '', count: '', deep: false, env: '' })
+})
+
+test('automationRun: its newest workflow run while it goes: paused while that run is paused, else running; null otherwise', () => {
+  const a = { workflow: { workflowId: 'a' }, history: [{ outcome: 'ran', workflowRunId: 'r2' }, { outcome: 'ran', workflowRunId: 'r1' }] }
+  assert.equal(automationRun(a, [{ id: 'r2', status: 'running' }]), 'running')
+  assert.equal(automationRun(a, [{ id: 'r2', status: 'waiting', paused: true }]), 'paused')
+  assert.equal(automationRun(a, [{ id: 'r1', status: 'running', paused: true }]), null, 'an older run')
+  assert.equal(automationRun({ history: [] }, [{ id: 'r2', status: 'running' }]), null)
+  assert.equal(automationRunGoing(a, [{ id: 'r2', status: 'waiting', paused: true }]), true, 'still going')
 })

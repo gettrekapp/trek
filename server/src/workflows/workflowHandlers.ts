@@ -93,6 +93,22 @@ export function mcpCaller(ctx: V2Context, projectId: string): RunCaller | undefi
   }
 }
 
+/** Run handling: a step index parameter */
+function stepParam(step: unknown): number {
+  if (!Number.isInteger(step) || (step as number) < 0) throw codedError('BAD_REQUEST', 'step must be a whole number from 0')
+  return step as number
+}
+
+/** Run handling: the engine, the run named, and who acts (the client kind, or `mcp` with its caller) */
+function handling(p: any, ctx: V2Context): { e: WorkflowEngine; projectId: string; runId: string; by: string; agent: RunCaller | undefined } {
+  const { engine: e } = engine(ctx)
+  const projectId = requireString(p.projectId, 'projectId')
+  const runId = requireString(p.runId, 'runId')
+  ctx.projects.require(projectId)
+  const agent = mcpCaller(ctx, projectId)
+  return { e, projectId, runId, by: agent ? 'mcp' : (ctx.clientKind ?? 'desktop'), agent }
+}
+
 export const workflowHandlers: Record<string, Handler> = {
   'workflow.save': (p, ctx) => {
     const projectId = requireString(p.projectId, 'projectId')
@@ -255,6 +271,40 @@ export const workflowHandlers: Record<string, Handler> = {
     const caller = mcpCaller(ctx, projectId)
     e.answer(projectId, runId, nodeId, p.step, key, caller ? 'mcp' : (ctx.clientKind ?? 'desktop'), caller ? { kind: 'mcp', ...caller } : undefined)
     return null
+  },
+
+  // Run handling (PROTOCOL.md "Handling a run"): each returns the run as it is now; `by` is the client kind (a desktop
+  // window sends none), or `mcp` with the calling session and reason
+  'workflowRun.pause': (p, ctx) => {
+    const { e, projectId, runId, by, agent } = handling(p, ctx)
+    return { run: e.pause(projectId, runId, by, agent) }
+  },
+  'workflowRun.resume': (p, ctx) => {
+    const { e, projectId, runId, by, agent } = handling(p, ctx)
+    return { run: e.resumeRun(projectId, runId, by, agent) }
+  },
+  'workflowRun.completeStep': (p, ctx) => {
+    const { e, projectId, runId, by, agent } = handling(p, ctx)
+    const step = stepParam(p.step)
+    let port: string | undefined
+    if (p.port !== undefined && p.port !== null) {
+      port = requireString(p.port, 'port')
+      // A way out is a port name or an option key (at most 30 characters); the engine echoes an unknown one in its error
+      if (port.length > MAX_ANSWER_KEY) throw codedError('BAD_REQUEST', `port is longer than ${MAX_ANSWER_KEY} characters`)
+    }
+    return { run: e.completeStep(projectId, runId, step, port, by, agent) }
+  },
+  'workflowRun.failStep': (p, ctx) => {
+    const { e, projectId, runId, by, agent } = handling(p, ctx)
+    return { run: e.markStepFailed(projectId, runId, stepParam(p.step), by, agent) }
+  },
+  'workflowRun.retryStep': (p, ctx) => {
+    const { e, projectId, runId, by, agent } = handling(p, ctx)
+    return { run: e.retryStep(projectId, runId, stepParam(p.step), by, agent) }
+  },
+  'workflowRun.runFrom': (p, ctx) => {
+    const { e, projectId, runId, by, agent } = handling(p, ctx)
+    return { run: e.runFrom(projectId, runId, stepParam(p.step), by, agent) }
   },
 
   /** What the project's Decide steps can use now (W2a): the client's Decide palette and problems */

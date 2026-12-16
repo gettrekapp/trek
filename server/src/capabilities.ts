@@ -39,6 +39,7 @@ import { CAPABILITY } from '../../src/shared/protocolV2.ts'
  * `workflowReadTicket`: the `action.readTicket` node kind and ticket reads' url, branchName, pullRequests, prCount and pr.
  * `workflowTicketAssignee`: the `action.setTicketAssignee` node kind and the `ticket.assignee` history kind.
  * `workflowStepApproval`: Approve each step (settings.stepApproval, workflow.run's stepApproval, the gate wait).
+ * `workflowRunHandling`: pause/resume a run, Mark complete / Fail / Retry its current step, Run from here (PROTOCOL.md "Handling a run").
  * `workflowSessionReuse`: Start agent / Start agents' reuse and reusePrompt, and the `action.closeSessions` node kind.
  * `automationWorkflows`: automations that run a Run by hand workflow (`Automation.workflow`, `AutomationRun.workflowRunId`).
  * `workflowBoard`: the edit canvas's notes and frames (`Workflow.notes` / `frames`, kept by `workflow.save`).
@@ -86,6 +87,7 @@ export const STATIC_CAPABILITIES: readonly string[] = [
   CAPABILITY.workflowReviewLoops,
   CAPABILITY.workflowReadTicket,
   CAPABILITY.workflowStepApproval,
+  CAPABILITY.workflowRunHandling,
   CAPABILITY.workflowSessionReuse,
   CAPABILITY.automationWorkflows,
   CAPABILITY.workflowBoard,

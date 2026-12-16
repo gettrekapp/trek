@@ -7,7 +7,9 @@ a session), adding, removing and promoting worktrees, a branch's tag, custom tag
 ticket and pull request, the pull request's watch and its notices, a branch's history, a
 project's automations (their runs, Run now, on and off, name and prompt, missed runs), a
 project's workflows (their runs step by step, Run for a Run by hand workflow, and a Request
-decision answered from the phone; built on the desktop only), a worktree's iOS simulator
+decision answered from the phone; with a server that has `workflowRunHandling`, a run paused
+and resumed, its step marked complete, retried or failed, and a failed or cancelled run run
+again from a step; built on the desktop only), a worktree's iOS simulator
 (view-only, with Boot and Shut down), and pushes while it is closed.
 The repo's README ("Phone companion") says what it does; PROTOCOL.md ("Phone pairing") how it
 signs in.
@@ -702,6 +704,20 @@ network, so a server on this Mac at a LAN address works, with a warning for `ws:
     - Tap a Run command step: the sheet shows its command, exit code and output in a
       scrollable block; a step that started a session has **Open session**.
     - **Cancel run** asks "Cancel this run?"; **Cancel run** in it ends the run as Cancelled.
+    - **Run handling** (a server with `workflowRunHandling`): on a running run, **Pause** beside **Cancel
+      run**: "Pausing…", then "Pausing after this step (paused by you at hh:mm)" in amber while its step
+      finishes, then "Paused by you at hh:mm" and the header "‖ Paused"; the workflow's runs and the
+      Workflows card read "‖ paused". **Resume**: the run goes on. A queued or ended run has no Pause.
+    - The step the run is on has a **⋯**: **Mark complete…** (on the Request decision, its answers by
+      label; on a step with one way out, **Mark complete** goes at once), **Retry step…** and **Fail
+      step…** ask in the sheet first. A retried step stays, greyed, tagged "Set aside", with "Retried by
+      you" under it, and the step runs again as "· pass 2" only if it ran before. **Fail step**: its On
+      error applies (with none, the run fails).
+    - A failed or cancelled run: each step that isn't set aside has a **⋯** → **Run from here…**
+      ("Runs again from <step> on the saved workflow (version N). Steps from here on are set aside.");
+      the run goes again in place. A refusal (another run of a one-at-a-time workflow active) shows in
+      the sheet.
+    - A server without `workflowRunHandling`: no Pause, no ⋯; a paused run reads Waiting.
     - The Schedule workflow has no **Run…**: "Starts on a schedule (...)". The one turned off:
       "Off: turn it on on the desktop".
     - Its runs: newest first, each with its branch, mark and age; **Show more** with over 20.
@@ -711,7 +727,8 @@ network, so a server on this Mac at a LAN address works, with a warning for `ws:
       passes `runId`; an older relay opens the worktree, or nothing for a run without a
       worktree).
     - iPad: the sidebar's **Project** section has **Workflows**; it opens the list in the pane,
-      and the row stays selected on a workflow or a run.
+      and the row stays selected on a workflow or a run. The run screen's Pause, ⋯ and action sheet
+      work in the pane.
 19. **The demo** (no server needed; with no servers paired first):
     - The home screen shows **Try the demo**; tapping it opens the `acme-web` project, and
       Servers lists "Demo server" as Connected with a **Demo** badge.
@@ -735,8 +752,14 @@ network, so a server on this Mac at a LAN address works, with a warning for `ws:
     - Workflows: Needs you lists "Decision: Ship it?" for *Review a branch*; the project's
       **Workflows · 1** row says "1 waiting on you". **Ship it** on the card: the run goes on,
       tags `fix/login-timeout` In Review (History shows it) and ends ✓. **Run…** with **Ask
-      before tagging** off on `main`: the run's steps appear one by one and it ends ✓ in a few
-      seconds; with it on, it stops at "Ship it?" and a new card is on top of the list.
+      before tagging** off on `main`: the run's steps appear one by one and it ends ✓ in about 15
+      seconds (Run command takes about 8 s, long enough to act on it); with it on, it stops at
+      "Ship it?" and a new card is on top of the list.
+    - Run handling: **Run…** with **Ask before tagging** on; **Pause** while Run command runs: the
+      run holds after it ("‖ Paused"); **Resume**: it stops at "Ship it?". **⋯** on it → **Mark
+      complete…** → **Not yet**: the run ends ✓, "Marked complete by you" under the step. Another run:
+      **⋯** on Run command → **Retry step…** (set aside, runs again), then **Fail step…** (Failed),
+      then **⋯** → **Run from here…** on the new Run command: it goes again to its end.
     - Background the app for 30 s and come back: the changes are still there.
     - Servers: **Open the demo** goes to the project; **Remove** asks, then the row goes.
       **Try the demo** again starts it fresh. Relaunch the app: no demo row.

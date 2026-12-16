@@ -42,6 +42,8 @@ export const MOBILE_ENTRIES = [
   'src/shared/workflows/validate.ts',
   'src/shared/workflows/registry.ts',
   'src/shared/workflows/runs.ts',
+  // Run handling (H3): the step actions, their questions and the run's state words, as the desktop has them.
+  'src/shared/workflows/handling.ts',
   'src/shared/workflows/findings.ts',
   // Worker servers 2c-1: a run step's worker, in words (stepServerText).
   'src/shared/workflows/workerSteps.ts',

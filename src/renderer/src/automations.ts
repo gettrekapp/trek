@@ -1,7 +1,8 @@
 // The Automations panel's and the missed-runs modal's pure helpers. Times are shown in each
 // automation's own timezone (the one its schedule is read in).
 import type { Automation, AutomationMissed, AutomationRun } from '../../shared/model/types'
-import type { Workflow } from '../../shared/model/workflows'
+import type { Workflow, WorkflowRunSummary } from '../../shared/model/workflows'
+import { summaryRunState } from '../../shared/workflows/runs.ts'
 import { runWorktreeChoices, scheduleTimeZone } from './workflows.ts'
 import type { GitWorktreeInfo } from '../../shared/types'
 import { WEEKDAY_NAMES, cronFromPicker, describeCron, formatWall, nextSlot, parseCron, pickerFromCron, wallTime, type SchedulePicker } from '../../shared/cron.ts'
@@ -88,14 +89,17 @@ export function resolveMissedError(name: string, error: string): string {
 
 /**
  * How an automation stands, for its row's mark and line — the first that applies:
- * missed runs wait for an answer; its run tab is working; it is paused; its newest run failed;
+ * missed runs wait for an answer; its run tab (or workflow run) is working; its workflow run is paused;
+ * it is paused (turned off); its newest run failed;
  * it has never run; else it waits for its next run.
  */
-export type AutomationState = 'missed' | 'running' | 'paused' | 'failed' | 'never' | 'waiting'
+export type AutomationState = 'missed' | 'running' | 'runPaused' | 'paused' | 'failed' | 'never' | 'waiting'
 
-export function automationState(a: Automation, running: boolean): AutomationState {
+/** `runPaused`: a workflow automation whose newest run is paused (run handling): going, but held */
+export function automationState(a: Automation, running: boolean, runPaused = false): AutomationState {
   if (a.missed) return 'missed'
   if (running) return 'running'
+  if (runPaused) return 'runPaused'
   if (!a.enabled) return 'paused'
   if (a.history[0]?.outcome === 'failed') return 'failed'
   return a.history.length === 0 ? 'never' : 'waiting'
@@ -145,6 +149,7 @@ export function automationFact(a: Automation, state: AutomationState, now: numbe
     return { text: count === 1 ? '1 run missed' : `${count} runs missed`, tone: 'attention' }
   }
   if (state === 'running') return { text: 'running now', tone: 'muted' }
+  if (state === 'runPaused') return { text: 'run paused', tone: 'muted' }
   if (state === 'paused') return { text: 'paused', tone: 'muted' }
   if (state === 'failed') return { text: 'last run failed', tone: 'danger' }
   try {
@@ -252,11 +257,21 @@ export function automationWorkflowLabel(a: Pick<Automation, 'workflow'>, workflo
   return a.workflow.worktree ? `${name} on ${a.workflow.worktree.branch}` : name
 }
 
-/** A workflow automation's run still going: its newest run's workflow run, while it is queued, running or waiting */
-export function automationRunGoing(a: Pick<Automation, 'workflow' | 'history'>, activeRuns: readonly { id: string }[] | undefined): boolean {
-  if (!a.workflow) return false
+/** A workflow automation's newest workflow run while it is queued, running or waiting: 'paused' while that run is paused (run handling), else 'running'; null when it isn't going */
+export function automationRun(
+  a: Pick<Automation, 'workflow' | 'history'>,
+  activeRuns: readonly Pick<WorkflowRunSummary, 'id' | 'status' | 'paused'>[] | undefined
+): 'running' | 'paused' | null {
+  if (!a.workflow) return null
   const newest = a.history.find((h) => h.workflowRunId !== undefined)?.workflowRunId
-  return newest !== undefined && (activeRuns ?? []).some((r) => r.id === newest)
+  const run = newest === undefined ? undefined : (activeRuns ?? []).find((r) => r.id === newest)
+  if (!run) return null
+  return summaryRunState(run) === 'paused' ? 'paused' : 'running'
+}
+
+/** A workflow automation's run still going (paused or not) */
+export function automationRunGoing(a: Pick<Automation, 'workflow' | 'history'>, activeRuns: readonly Pick<WorkflowRunSummary, 'id' | 'status' | 'paused'>[] | undefined): boolean {
+  return automationRun(a, activeRuns) !== null
 }
 
 /** A branch a workflow automation's runs can go on: the worktree that has it checked out at each run */

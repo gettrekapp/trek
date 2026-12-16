@@ -160,6 +160,28 @@ export class WorkflowEngine {
   private readonly pendingActive = new Set<PendingWork>()
   /** 2c-2b: `projectId\nworkerId` whose pending work is being done now */
   private readonly pendingRunning = new Set<string>()
+  /**
+   * Run handling: each run's loop generation. A hand action on a step detaches the loop moving it (detach): the old
+   * loop's late result, error and cleanup are dropped, and the action kicks a new loop
+   */
+  private readonly loops = new Map<string, number>()
+  /**
+   * Run handling: a pause or resume made while a loop may hold an older copy of the run. save() applies it to every
+   * copy it saves (the paused value, or null: resumed) until the run ends
+   */
+  private readonly pauses = new Map<string, NonNullable<WorkflowRun['paused']> | null>()
+  /**
+   * Run handling: the notes hand actions added to each active run (each text once). save() adds back any a loop's older
+   * copy lacks, as `pauses` does for the pause; they go when the run ends
+   */
+  private readonly handNotes = new Map<string, string[]>()
+  /**
+   * Run handling: runIds whose Start stack's stack.up runs now (from starting() until its release()): it can't be stopped
+   * half-way, so hand actions wait, and a cancel keeps its stack slot turn until it returns (end)
+   */
+  private readonly stackUp = new Set<string>()
+  /** Run handling: the last loop generation handed out (engine-wide, so a cleared `loops` entry never matches a stale loop) */
+  private gen = 0
   private stopped = false
 
   constructor(deps: EngineDeps) {
@@ -371,6 +393,227 @@ export class WorkflowEngine {
   }
 
   /**
+   * Run handling: pauses a running or waiting run. Its current step goes on; the run holds before its next step (a
+   * `paused` wait) until resumeRun(). `by`: the client kind or `mcp`; `agent`: the MCP caller
+   */
+  pause(projectId: string, runId: string, by: string, agent?: RunCaller): WorkflowRun {
+    const run = this.handledRun(projectId, runId)
+    if (run.status === 'queued') throw codedError('CONFLICT', "a queued run hasn't started: cancel it instead")
+    if (!isActive(run)) throw codedError('CONFLICT', `the run already ${run.status}`)
+    if (this.isPaused(run)) throw codedError('CONFLICT', 'the run is already paused')
+    const paused = actedBy(by, this.deps.env.now(), agent)
+    this.pauses.set(run.id, paused)
+    this.addHandNote(run, 'Paused', by, agent)
+    this.save(run)
+    return structuredClone(run)
+  }
+
+  /** Run handling: resumes a paused run: one held before its next step goes on now; one not held yet just isn't paused any more */
+  resumeRun(projectId: string, runId: string, by: string, agent?: RunCaller): WorkflowRun {
+    const run = this.handledRun(projectId, runId)
+    if (!isActive(run) || !this.isPaused(run)) throw codedError('CONFLICT', "the run isn't paused")
+    this.pauses.set(run.id, null)
+    this.addHandNote(run, 'Resumed', by, agent)
+    if (run.status === 'waiting' && run.wait?.kind === 'paused') {
+      delete run.wait
+      run.status = 'running'
+      this.save(run)
+      this.kick(run)
+    } else {
+      this.save(run)
+    }
+    return structuredClone(run)
+  }
+
+  /**
+   * Run handling: Mark complete. The run's current step (`step`, its index: the last record, running or waiting) ends
+   * succeeded by `port` (required when the node has more than one way out, `error` aside), with the outputs it has
+   * (none: {}). What it was doing stops: its handler is aborted and its late result dropped, its wait goes (a Request
+   * decision unanswered, an approval gate's step never runs, a child run keeps running), and the run leaves any queue.
+   * The run then goes on. Refused while a Promote or Start stack is mid-change
+   */
+  completeStep(projectId: string, runId: string, step: number, port: string | undefined, by: string, agent?: RunCaller): WorkflowRun {
+    const { run, record, node } = this.currentStep(projectId, runId, step)
+    const ports = portsOf(node).filter((p) => p !== 'error')
+    if (ports.length === 0) throw bad('this step has no way out to go on by')
+    const chosen = port ?? (ports.length === 1 ? ports[0] : undefined)
+    if (chosen === undefined) throw bad(`choose how the step goes on: ${ports.join(', ')}`)
+    if (!ports.includes(chosen)) throw bad(`${chosen} isn't one of the step's ways out: ${ports.join(', ')}`)
+    const now = this.deps.env.now()
+    this.addHandNote(run, `Marked ${node.id} complete${ports.length > 1 ? ` (by ${chosen})` : ''}`, by, agent)
+    const wait = this.takeStep(run, node)
+    Object.assign(record, { status: 'succeeded', port: chosen, endedAt: now, outputs: record.outputs ?? {}, manual: { action: 'complete', ...actedBy(by, now, agent) } })
+    this.save(run)
+    this.leftWait(run, wait)
+    this.kick(run)
+    return structuredClone(run)
+  }
+
+  /**
+   * Run handling: Fail step. The current step stops (as completeStep's) and fails "marked failed by you" (`by` mcp: "by an
+   * agent"); its node's On error applies: the run fails, or goes on by its first way out or its error port
+   */
+  markStepFailed(projectId: string, runId: string, step: number, by: string, agent?: RunCaller): WorkflowRun {
+    const { run, record, node } = this.currentStep(projectId, runId, step)
+    const now = this.deps.env.now()
+    this.addHandNote(run, `Marked ${node.id} failed`, by, agent)
+    const wait = this.takeStep(run, node)
+    record.manual = { action: 'fail', ...actedBy(by, now, agent) }
+    // On error fail: failStep ends the run (end saves, notifies and releases); otherwise it saves the run with its port
+    this.failStep(run, node, record, new Error(by === 'mcp' ? 'marked failed by an agent' : 'marked failed by you'))
+    this.leftWait(run, wait)
+    if (run.status === 'running') this.kick(run)
+    return structuredClone(run)
+  }
+
+  /**
+   * Run handling: Retry step. The current step stops (as completeStep's); its record ends cancelled and set aside, and
+   * the step runs again from the beginning in a new record (an approval gate first, with Approve each step). Sessions it
+   * started stay open; a child run keeps going
+   */
+  retryStep(projectId: string, runId: string, step: number, by: string, agent?: RunCaller): WorkflowRun {
+    const { run, record, node } = this.currentStep(projectId, runId, step)
+    const now = this.deps.env.now()
+    this.addHandNote(run, `Retried ${node.id}`, by, agent)
+    const wait = this.takeStep(run, node)
+    Object.assign(record, { status: 'cancelled', endedAt: now, setAside: true, manual: { action: 'retry', ...actedBy(by, now, agent) } })
+    run.startAt = { nodeId: node.id }
+    this.save(run)
+    this.leftWait(run, wait)
+    this.kick(run)
+    return structuredClone(run)
+  }
+
+  /**
+   * Run handling: Run from here. A failed or cancelled run goes on again, in place, from record `step` (one that isn't
+   * set aside): the run takes the workflow as saved now (its snapshot, version and name), that record and every later
+   * one are set aside, and the run makes a new record for that step's node. Its inputs, subject, findings and earlier
+   * records stay. Refuses a run still going (or still stopping its last step, giving back its main checkout or stopping
+   * its dev stacks), a workflow that is off or has problems, a node no longer in it, a worktree gone or without a branch
+   * (or on an offline worker), another active run of the workflow on the same key when its concurrency isn't parallel,
+   * and a run at its step limit
+   */
+  runFrom(projectId: string, runId: string, step: number, by: string, agent?: RunCaller): WorkflowRun {
+    const run = this.handledRun(projectId, runId)
+    if (isActive(run)) throw codedError('CONFLICT', 'the run is still going')
+    if (run.status !== 'failed' && run.status !== 'cancelled') throw codedError('CONFLICT', 'only a failed or cancelled run can run again')
+    // A cancel mid-step: a Promote, Return, Start or Stop stack still running may yet change the run's hold or stacks
+    // (afterEndedMidStep), so it is waited for. Any other loop still moving the run (a handler ignoring its abort, or one
+    // that ended the run and hasn't returned yet) is detached: its late result is dropped
+    if (this.holdInFlight(run.id) || this.stackInFlight(run.id)) throw codedError('CONFLICT', 'the run is still stopping its last step: try again in a moment')
+    const leftWork = [...this.pending.values()].some((list) => list.some((w) => w.runId === run.id))
+    if (this.returning.has(run.id) || this.stoppingStacks.has(run.id) || run.primary !== undefined || (run.stacks?.length ?? 0) > 0 || leftWork) {
+      throw codedError('CONFLICT', 'the run is still giving back its main checkout or stopping its dev stacks: try again in a moment')
+    }
+    const record = run.steps[step]
+    if (!Number.isInteger(step) || !record || record.setAside) throw bad('choose a step the run reached that is not set aside')
+    if (run.steps.length >= MAX_RUN_STEPS) throw bad(`the run has reached its step limit (${MAX_RUN_STEPS})`)
+    const w = findWorkflow(this.deps.projects.require(projectId).workflows ?? [], run.workflowId)
+    if (!w.enabled) throw bad('the workflow is off: turn it on first')
+    const problems = validateWorkflow(w).filter((p) => p.severity === 'error')
+    if (problems.length) throw bad(`the workflow has problems: ${problems[0].message}`)
+    const node = w.nodes.find((n) => n.id === record.nodeId)
+    if (!node) throw bad(`${record.nodeId} is no longer in the workflow`)
+    if (run.subject) {
+      const found = subjectWorktree(this.view(projectId), run.subject)
+      if (!found) throw codedError('NOT_FOUND', "the run's worktree is gone")
+      if (!found.worktree.branch) throw bad('the worktree has no branch checked out')
+      const server = found.worktree.server
+      if (server && this.deps.env.workerState?.(projectId, server.id) !== 'online') throw codedError('NOT_CONNECTED', `${server.name} is offline`)
+    }
+    if (w.settings.concurrency !== 'parallel') {
+      const busy = this.deps.runs.active().some((r) => r.projectId === projectId && r.workflowId === w.id && keyOf(r) === keyOf(run))
+      if (busy) throw codedError('CONFLICT', `another ${w.name} run is active ${keyOf(run) !== null ? 'on this worktree' : 'in this project'}`)
+    }
+    if (this.moving.has(run.id)) this.detach(run.id)
+    const now = this.deps.env.now()
+    run.snapshot = structuredClone({ inputs: w.inputs, nodes: w.nodes, edges: w.edges })
+    run.workflowVersion = w.version
+    run.workflowName = w.name
+    for (const s of run.steps.slice(step)) s.setAside = true
+    record.manual = { action: 'runFrom', ...actedBy(by, now, agent) }
+    delete run.error
+    delete run.endedAt
+    delete run.cancelledBy
+    delete run.wait
+    run.startAt = { nodeId: node.id }
+    this.addHandNote(run, `Ran again from ${node.id} (${NODE_DEFS[node.kind].label}) on version ${w.version}`, by, agent)
+    run.status = 'running'
+    this.save(run)
+    this.kick(run)
+    return structuredClone(run)
+  }
+
+  /**
+   * Run handling: the run's current step for a hand action. Refuses a run that isn't going, one held by a pause, a step
+   * index that isn't its last running or waiting record, and a Promote or Start stack whose change is in flight
+   */
+  private currentStep(projectId: string, runId: string, step: number): { run: WorkflowRun; record: StepRecord; node: WorkflowNode } {
+    const run = this.handledRun(projectId, runId)
+    if (run.status === 'queued') throw codedError('CONFLICT', "a queued run hasn't started: cancel it instead")
+    if (!isActive(run)) throw codedError('CONFLICT', `the run already ${run.status}`)
+    if (run.wait?.kind === 'paused') throw codedError('CONFLICT', 'the run is paused before its next step: resume it first')
+    const record = run.steps[step]
+    if (!Number.isInteger(step) || step !== run.steps.length - 1 || !record || (record.status !== 'running' && record.status !== 'waiting')) {
+      throw codedError('CONFLICT', 'that step is no longer the one the run is on')
+    }
+    const stepping = this.stepping.has(run.id)
+    if (stepping && record.promotingAt !== undefined) throw codedError('CONFLICT', "the step is moving a branch into the main checkout and can't be stopped half-way: wait for it")
+    if (stepping && record.demotingAt !== undefined) throw codedError('CONFLICT', "the step is moving the branch out of the main checkout and can't be stopped half-way: wait for it")
+    if (stepping && this.stackUp.has(run.id)) throw codedError('CONFLICT', "the step is starting a dev stack and can't be stopped half-way: wait for it")
+    const node = this.nodeOf(run, record.nodeId)
+    if (!node) throw codedError('TOOL_ERROR', 'internal error: the step is missing from the run')
+    return { run, record, node }
+  }
+
+  /**
+   * Run handling: takes the current step from whatever moves it: its loop is detached (handler aborted, late result
+   * dropped) and its wait cleared. The run is `running` again. Returns the wait it had, for leftWait once saved
+   */
+  private takeStep(run: WorkflowRun, node: WorkflowNode): WaitCondition | undefined {
+    const wait = run.wait
+    this.detach(run.id)
+    this.releaseTakes(run.id)
+    delete run.wait
+    run.status = 'running'
+    const record = run.steps.at(-1)
+    if (record) delete record.offline
+    // W5: a ticket step taken by hand may have changed the ticket (apply's invalidation is skipped): the next step reads again
+    if (node.kind === 'action.setTicketStatus' || node.kind === 'action.setTicketAssignee') delete this.readCache.get(run.id)?.ticket
+    // Run workflow: the child is its own run; it keeps going and the parent no longer waits on it
+    if (wait?.kind === 'run') addRunNote(run, `Left the run ${wait.runId} going: ${node.id} no longer waits on it`)
+    return wait
+  }
+
+  /** Run handling, after the run is saved: a run that left a queue (a main checkout's, stack slots) lets the next in line look */
+  private leftWait(run: WorkflowRun, wait: WaitCondition | undefined): void {
+    if (isQueueWait(wait)) void this.checkKey(waitKey(run.projectId, wait))
+  }
+
+  /** Run handling: notes what a hand action did and who did it ("Paused by you"), kept by save() against a loop's older copy */
+  private addHandNote(run: WorkflowRun, text: string, by: string, agent: RunCaller | undefined): void {
+    addRunNote(run, `${text} ${handByText(by, agent)}`)
+    const note = run.notes?.at(-1)
+    if (note === undefined) return
+    const kept = this.handNotes.get(run.id) ?? []
+    if (!kept.includes(note)) this.handNotes.set(run.id, [...kept, note])
+  }
+
+  /** Run handling: the stored run a hand action acts on */
+  private handledRun(projectId: string, runId: string): WorkflowRun {
+    if (this.stopped) throw codedError('TOOL_ERROR', 'the workflow engine is stopped')
+    const run = this.deps.runs.get(projectId, runId)
+    if (!run) throw codedError('NOT_FOUND', `No workflow run with id "${runId}"`)
+    return run
+  }
+
+  /** Run handling: paused now: a pause or resume made since the run was read wins over its copy's */
+  private isPaused(run: WorkflowRun): boolean {
+    const p = this.pauses.get(run.id)
+    return p === undefined ? run.paused !== undefined : p !== null
+  }
+
+  /**
    * W7b: records a finding an agent of the run reported (report_finding). `nodeId` is the step that started the reporting
    * session (its context), `sessionId` the session. The finding belongs to that step's last record listing the session
    * (its pass); its `agent` is a Start agents key, else the record's tab title, else the node id. Refuses an ended or
@@ -384,7 +627,10 @@ export class WorkflowEngine {
     if (run.snapshot.nodes.find((n) => n.id === nodeId)?.kind === 'action.workFindings') {
       return { ok: false, message: "a Work through findings fixer can't report findings; only the agents of Start agent and Start agents steps can" }
     }
-    const pass = run.steps.findLastIndex((s) => s.nodeId === nodeId && (s.sessionId === sessionId || agentSessionsOf(s.outputs).some((a) => a.sessionId === sessionId)))
+    const lists = (s: StepRecord): boolean => s.nodeId === nodeId && (s.sessionId === sessionId || agentSessionsOf(s.outputs).some((a) => a.sessionId === sessionId))
+    // Run handling: a set-aside pass (Retry step, Run from here) no longer counts, nor do its findings
+    const pass = run.steps.findLastIndex((s) => lists(s) && !s.setAside)
+    if (pass < 0 && run.steps.some(lists)) return { ok: false, message: "this session's pass was set aside: its findings no longer count" }
     if (pass < 0) return { ok: false, message: "this session's step has no record in its run (the server may have stopped while starting it)" }
     const findings = run.findings ?? []
     if (findings.length >= MAX_RUN_FINDINGS) return { ok: false, message: `this run already has ${MAX_RUN_FINDINGS} findings` }
@@ -631,6 +877,10 @@ export class WorkflowEngine {
       this.disarm(run.id)
       this.continuing.delete(run.id)
       this.approved.delete(run.id)
+      this.pauses.delete(run.id)
+      this.handNotes.delete(run.id)
+      // Run handling: a loop still moving the run drops its generation when it returns (kick)
+      if (!this.moving.has(run.id)) this.loops.delete(run.id)
     }
     for (const [runId, c] of [...this.readCache]) if (c.projectId === projectId) this.readCache.delete(runId)
     for (const [key] of [...this.taking]) if (key.startsWith(`${projectId}\n`)) this.taking.delete(key)
@@ -657,10 +907,19 @@ export class WorkflowEngine {
       return
     }
     this.moving.add(run.id)
-    this.advance(run)
-      .catch((err) => this.internalError(run, err))
+    const gen = ++this.gen
+    this.loops.set(run.id, gen)
+    this.advance(run, gen)
+      .catch((err) => {
+        if (this.loops.get(run.id) === gen) this.internalError(run, err)
+      })
       .finally(() => {
+        // Run handling: a detached loop leaves the run to the loop that replaced it
+        if (this.loops.get(run.id) !== gen) return
         this.moving.delete(run.id)
+        // Run handling: an ended run's generation goes with its loop (gens are engine-wide, so a stale loop never matches a later one)
+        const stored = this.deps.runs.get(run.projectId, run.id)
+        if (!stored || !isActive(stored)) this.loops.delete(run.id)
         if (this.again.delete(run.id)) {
           const fresh = this.deps.runs.get(run.projectId, run.id)
           if (fresh?.status === 'running' && !this.stopped) return this.kick(fresh)
@@ -668,6 +927,22 @@ export class WorkflowEngine {
         this.notify(run)
       })
       .catch((err) => this.log(`[workflows] run ${run.id}: ${messageOf(err)}`))
+  }
+
+  /**
+   * Run handling: the loop moving the run (if any) no longer does. Its handler is aborted and its late result dropped.
+   * Its timer, flags and in-flight mark go too. The caller saves the run and kicks it
+   */
+  private detach(runId: string): void {
+    this.loops.set(runId, ++this.gen)
+    this.moving.delete(runId)
+    this.again.delete(runId)
+    this.abortStep(runId)
+    this.inFlight.delete(runId)
+    this.disarm(runId)
+    this.woken.delete(runId)
+    this.continuing.delete(runId)
+    this.approved.delete(runId)
   }
 
   /** Something other than a step failed: the run fails rather than hangs */
@@ -685,9 +960,13 @@ export class WorkflowEngine {
     return run.snapshot.nodes.find((n) => n.id === id)
   }
 
-  /** The node after the last step, or the trigger */
+  /**
+   * The node the run's next record is for: `startAt` (Retry step, Run from here), else the node after the last live
+   * (not set aside) record, else the trigger
+   */
   private nextNode(run: WorkflowRun): WorkflowNode | undefined {
-    const last = run.steps.at(-1)
+    if (run.startAt) return this.nodeOf(run, run.startAt.nodeId)
+    const last = run.steps.findLast((s) => !s.setAside)
     if (!last) return run.snapshot.nodes.find((n) => NODE_DEFS[n.kind].group === 'trigger')
     const e = run.snapshot.edges.find((x) => x.from.node === last.nodeId && x.from.port === last.port)
     return e && this.nodeOf(run, e.to.node)
@@ -698,7 +977,8 @@ export class WorkflowEngine {
     return this.deps.runs.get(run.projectId, run.id)?.status === 'running'
   }
 
-  private async advance(run: WorkflowRun): Promise<void> {
+  private async advance(run: WorkflowRun, gen: number): Promise<void> {
+    const mine = (): boolean => this.loops.get(run.id) === gen
     while (run.status === 'running' && !this.stopped) {
       try {
         // W6b: a Promote step woken from its primary wait (stack slots: a Start stack from its stackSlot wait) runs again, in its own record
@@ -717,8 +997,16 @@ export class WorkflowEngine {
           if (!last || !node) return this.end(run, 'failed', 'internal error: the waiting step is missing')
           step = last
         } else {
+          // Run handling: a paused run holds before its next record (a woken, continuing or approved record belongs to the current step)
+          if (this.isPaused(run)) {
+            run.status = 'waiting'
+            run.wait = { kind: 'paused' }
+            this.save(run)
+            return
+          }
           node = this.nextNode(run)
-          if (!node) return this.end(run, 'failed', `${last?.nodeId}: nothing is connected to ${last?.port}`)
+          const from = run.steps.findLast((s) => !s.setAside)
+          if (!node) return this.end(run, 'failed', run.startAt ? `${run.startAt.nodeId} is no longer in the workflow` : `${from?.nodeId}: nothing is connected to ${from?.port}`)
           if (run.steps.length >= MAX_RUN_STEPS) return this.end(run, 'failed', `step limit reached (${MAX_RUN_STEPS})`)
           // Approve each step: a new record of a gated kind waits for its approval before it runs
           const gate = run.stepApproval === true && isGated(node.kind)
@@ -730,6 +1018,8 @@ export class WorkflowEngine {
             if (server) step.server = { id: server.id, name: server.name }
           }
           run.steps.push(step)
+          // Run handling: startAt is used once, in the save that adds its record
+          delete run.startAt
           if (gate) {
             run.status = 'waiting'
             run.wait = gateWait(node.id, NODE_DEFS[node.kind].label)
@@ -755,11 +1045,13 @@ export class WorkflowEngine {
           if (findings) run.findings = findings
           this.inFlight.set(run.id, node.kind)
           try {
-            result = await this.handlers[node.kind].run(this.contextFor(run, node, controller.signal, remote, woken))
+            result = await this.handlers[node.kind].run(this.contextFor(run, node, controller.signal, remote, woken, mine))
           } finally {
-            this.inFlight.delete(run.id)
+            if (mine()) this.inFlight.delete(run.id)
           }
         } catch (err) {
+          // Run handling: a hand action took the step from this loop; the action already wrote what happened
+          if (!mine()) return
           // Stopped (shutdown) mid-step: the abort is what failed it, so it stays running in the store for recovery to
           // interrupt. W6b: an ended run (a cancel mid-step) keeps what the step did to its hold, and gives a hold back
           if (this.stopped || !this.stillRunning(run)) return this.afterEndedMidStep(run, node, step, { error: err })
@@ -769,16 +1061,19 @@ export class WorkflowEngine {
           continue
         } finally {
           if (this.stepping.get(run.id)?.controller === controller) this.stepping.delete(run.id)
+          // Run handling: a stack.up that threw past release() (or a handler that never released) is over with its step
+          if (mine()) this.stackUp.delete(run.id)
         }
         // A step that finished after a stop is kept (a wait is stored, and armed by recover()). W6b: a step that finished
         // after its run ended (a cancel mid-promote or mid-demote) keeps what it did to the subject and hold, and a hold
         // the run still has is given back
+        if (!mine()) return
         if (!this.stillRunning(run)) return this.afterEndedMidStep(run, node, step, { result })
         this.apply(run, node, step, result)
       } finally {
         // W6b: a turn at a queue (a main checkout, stack slots) lasts one step at most: promoted, failed or waiting again, it is released here
         // (the continue and return paths above included)
-        this.releaseTakes(run.id, run)
+        if (mine()) this.releaseTakes(run.id, run)
       }
     }
   }
@@ -789,17 +1084,27 @@ export class WorkflowEngine {
    * handler renders the run's values (its texts were rendered when the step started). W6b: a running step
    * may claim a main checkout's turn (a resume can't: it passes no signal); `woken`, a Promote woken from its wait.
    * Stack slots: a running step may also claim a stack slot's turn and change the run's stacks; `woken`, a Start stack woken.
+   * Run handling: `mine`, whether the loop running the step still moves the run. Once a hand action detached it, `run` is
+   * a stale copy: the callbacks write nothing (no save, no queue turn, no child run), and those whose work must not go on
+   * throw instead (a promote or stack.up never begins)
    */
-  private contextFor(run: WorkflowRun, node: WorkflowNode, signal?: AbortSignal, remote: RemoteValues = {}, woken?: PrimaryTurn): NodeRunContext {
+  private contextFor(run: WorkflowRun, node: WorkflowNode, signal?: AbortSignal, remote: RemoteValues = {}, woken?: PrimaryTurn, mine: () => boolean = () => true): NodeRunContext {
     const project = this.view(run.projectId)
+    const held = (): void => {
+      if (!mine()) throw new Error(TAKEN_BY_HAND)
+    }
     return {
       project, run, node, values: runValues(project, run, remote), env: this.deps.env,
       ...(signal
         ? {
             signal,
-            primary: { claim: (repositoryId: string, queuedAt: number, server?: string) => this.claim(run, primaryKey(run.projectId, repositoryId, server), queuedAt), promoting: (provisional: RunPrimary) => this.promoting(run, provisional) },
-            stacks: this.stackSlotsFor(run),
-            subruns: { start: (workflowId: string, inputs: Record<string, unknown>) => this.startChild(run, node, workflowId, inputs) }
+            primary: {
+              claim: (repositoryId: string, queuedAt: number, server?: string) => (held(), this.claim(run, primaryKey(run.projectId, repositoryId, server), queuedAt)),
+              promoting: (provisional: RunPrimary) => (held(), this.promoting(run, provisional)),
+              demoting: () => (held(), this.demoting(run))
+            },
+            stacks: this.stackSlotsFor(run, mine),
+            subruns: { start: (workflowId: string, inputs: Record<string, unknown>) => (held(), this.startChild(run, node, workflowId, inputs)) }
           }
         : {}),
       ...(woken ? { woken } : {})
@@ -979,6 +1284,8 @@ export class WorkflowEngine {
     const wait = run.wait
     // After stop() the run stays waiting in the store; recover() arms it on the next start
     if (!wait || this.stopped) return
+    // Run handling: a pause has no timer and nothing to look at; resumeRun() moves it on
+    if (wait.kind === 'paused') return
     const at = wait.kind === 'time' ? wait.at : wait.timeoutAt
     const event: WaitEvent = wait.kind === 'time' ? { kind: 'time' } : { kind: 'timeout' }
     this.disarm(run.id)
@@ -1346,7 +1653,10 @@ export class WorkflowEngine {
         return this.armRecovered(run)
       }
       if (node && NODE_DEFS[node.kind].sideEffects) return this.interrupt(run)
+      // Run handling: its node runs again, whatever the edges say (a Retry step or Run from here chose it, maybe after a rewire)
       run.steps.pop()
+      run.startAt = { nodeId: step.nodeId }
+      this.save(run)
     }
     this.kick(run)
   }
@@ -1415,30 +1725,43 @@ export class WorkflowEngine {
    * is running, the stacks change on it (the loop saves it later); once it has ended (a cancel while the step ran), on
    * the stored ended run, so the stale running copy is never saved over it
    */
-  private stackSlotsFor(run: WorkflowRun): StackSlots {
+  private stackSlotsFor(run: WorkflowRun, mine: () => boolean = () => true): StackSlots {
     // 2c-2b: each server's slots have their own queue
     const key = (server?: string): string => stackKey(run.projectId, server)
+    // Run handling: a loop a hand action detached holds a stale copy (see contextFor): nothing is written, no turn taken
+    const held = (): void => {
+      if (!mine()) throw new Error(TAKEN_BY_HAND)
+    }
     return {
-      claim: (queuedAt, server) => this.claim(run, key(server), queuedAt),
+      claim: (queuedAt, server) => (held(), this.claim(run, key(server), queuedAt)),
       starting: () => {
+        held()
         const step = run.steps.at(-1)
         if (!step) return
+        this.stackUp.add(run.id)
         step.stackStartingAt = this.deps.env.now()
         this.save(run)
       },
-      record: (stack: RunStack) => this.editStacks(run, (list) => [...list.filter((s) => s.worktreeId !== stack.worktreeId), stack]),
+      record: (stack: RunStack) => {
+        if (mine()) this.editStacks(run, (list) => [...list.filter((s) => s.worktreeId !== stack.worktreeId), stack])
+      },
       release: (server) => {
+        // Run handling: the detach released its turns; a turn under its key now is another loop's
+        if (!mine()) return
+        this.stackUp.delete(run.id)
         const k = key(server)
         if (this.taking.get(k) !== run.id) return
         this.taking.delete(k)
         void this.checkKey(k)
       },
       forget: (worktreeId, server) => {
-        this.editStacks(run, (list) => list.filter((s) => s.worktreeId !== worktreeId))
+        if (mine()) this.editStacks(run, (list) => list.filter((s) => s.worktreeId !== worktreeId))
         void this.checkKey(key(server))
       },
       // 2c-2b: Start stack polling a stack on a worker that is offline (the loop's copy: the run is running)
-      offline: (on) => this.markOffline(run, on),
+      offline: (on) => {
+        if (mine()) this.markOffline(run, on)
+      },
       stopLeft: (worktreeId, server) =>
         server !== undefined && (this.pending.get(`${run.projectId}\n${server}`) ?? []).some((w) => w.kind === 'stop' && w.stack.worktreeId === worktreeId)
     }
@@ -1467,6 +1790,14 @@ export class WorkflowEngine {
     if (!step) return
     step.promotingAt = this.deps.env.now()
     run.primary = provisional
+    this.save(run)
+  }
+
+  /** PrimaryQueue.demoting for `run`: its Return step's demote begins now (stored before env.demote starts) */
+  private demoting(run: WorkflowRun): void {
+    const step = run.steps.at(-1)
+    if (!step) return
+    step.demotingAt = this.deps.env.now()
     this.save(run)
   }
 
@@ -1821,16 +2152,20 @@ export class WorkflowEngine {
     // then. Otherwise (a step only looking, or a run woken from its queue wait whose loop hasn't started) it goes now.
     // A Promote only looking (no promotingAt) can't promote after the abort below, so its turn goes at once
     const keepTurn = this.stepping.has(run.id) && run.steps.at(-1)?.promotingAt !== undefined
-    // Stack slots: a Start stack whose stack.up began (stackStartingAt) keeps its stack slot turn until it returns (its
-    // loop releases it then): stack.up can't be stopped half-way, and a stack still starting may not count in stack.usage
+    // Stack slots: a Start stack whose stack.up runs now (stackUp, until its release) keeps its stack slot turn until it
+    // returns (its loop releases it then): stack.up can't be stopped half-way, and a stack still starting may not count in stack.usage
     // yet, so a look now could start one stack too many. One only looking can't start after the abort below: its turn goes
-    const keepStackTurn = this.stepping.has(run.id) && this.inFlight.get(run.id) === 'action.startStack' && run.steps.at(-1)?.stackStartingAt !== undefined
+    const keepStackTurn = this.stepping.has(run.id) && this.stackUp.has(run.id)
     this.disarm(run.id)
     this.abortStep(run.id)
     this.readCache.delete(run.id)
     this.woken.delete(run.id)
     this.continuing.delete(run.id)
     this.approved.delete(run.id)
+    this.pauses.delete(run.id)
+    // Run handling: a loop moving the run drops its generation when it returns (kick), as it still checks it until then
+    if (!this.moving.has(run.id)) this.loops.delete(run.id)
+    delete run.startAt
     if (!keepTurn) this.releaseTakes(run.id, undefined, keepStackTurn ? this.stackTurnOf(run) : undefined)
     const wait = run.wait
     run.status = status
@@ -1838,6 +2173,8 @@ export class WorkflowEngine {
     if (error) run.error = error
     run.endedAt = this.deps.env.now()
     this.save(run)
+    // Run handling: saved with any hand note its copy lacked; an ended run's copies are no longer saved by a loop
+    this.handNotes.delete(run.id)
     recordWorkflowRun(this.deps.history, run)
     // Stack slots: the stacks it started stop now, unless a Start or Stop stack still runs (its loop stops them when the
     // step returns: afterEndedMidStep)
@@ -1930,6 +2267,20 @@ export class WorkflowEngine {
   }
 
   private save(run: WorkflowRun): void {
+    // Run handling: a pause or resume made while this copy was out wins (a loop's copy may be older than the action)
+    const p = this.pauses.get(run.id)
+    if (p !== undefined) {
+      if (p) run.paused = structuredClone(p)
+      else delete run.paused
+    }
+    if (!isActive(run)) delete run.paused
+    // Run handling: a hand action's note made while this copy was out is kept (as many times as the stored run has it)
+    const hand = this.handNotes.get(run.id)
+    if (hand) {
+      const stored = this.deps.runs.notes(run.projectId, run.id) ?? []
+      const count = (list: string[], note: string): number => list.filter((n) => n === note).length
+      for (const note of hand) for (let i = count(run.notes ?? [], note); i < count(stored, note); i++) addRunNote(run, note)
+    }
     run.updatedAt = this.deps.env.now()
     this.deps.runs.save(run)
     const summary = summaryOf(run)
@@ -1941,7 +2292,9 @@ export class WorkflowEngine {
       this.deps.projects.apply(run.projectId, (d: Project) => {
         const w = d.workflows?.find((x) => x.id === run.workflowId)
         const last = w?.lastRun
-        const newest = !last || last.id === run.id || isNewer(run, last)
+        // Run handling: an older run going again (Run from here) is the last run while no other run of the workflow goes
+        const again = isActive(run) && !!last && !isActive(last) && run.steps.some((s) => s.manual?.action === 'runFrom')
+        const newest = !last || last.id === run.id || isNewer(run, last) || again
         if (w && newest) w.lastRun = summary
         if (active.length) d.workflowRuns = active
         else delete d.workflowRuns
@@ -1973,7 +2326,7 @@ export function summaryOf(r: WorkflowRun): WorkflowRunSummary {
   return {
     id: r.id, workflowId: r.workflowId, status: shownRunStatus(r), subject: r.subject, by: r.trigger.by, startedAt: r.startedAt, updatedAt: r.updatedAt,
     ...(r.endedAt !== undefined ? { endedAt: r.endedAt } : {}), ...(nodeId ? { nodeId } : {}), ...(r.error ? { error: r.error } : {}),
-    ...(r.trigger.test === true ? { test: true as const } : {})
+    ...(r.trigger.test === true ? { test: true as const } : {}), ...(r.paused ? { paused: true as const } : {})
   }
 }
 
@@ -2024,6 +2377,9 @@ function stackKey(projectId: string, server?: string): string {
 /** A wait in one of the engine's queues */
 type QueueWait = Extract<WaitCondition, { kind: 'primary' | 'stackSlot' }>
 
+/** Run handling: what a detached step's callbacks throw (contextFor) */
+const TAKEN_BY_HAND = 'the step was taken by hand'
+
 /** Whether the wait is in one of the engine's queues: a main checkout's (Promote) or the project's stack slots (Start stack) */
 const isQueueWait = (w: WaitCondition | undefined): w is QueueWait => w?.kind === 'primary' || w?.kind === 'stackSlot'
 
@@ -2052,6 +2408,20 @@ export function queuePosition(run: WorkflowRun, active: readonly WorkflowRun[]):
   if (key === undefined) return undefined
   const q = queuedOf(run)
   return active.filter((r) => r.id !== run.id && queueKeyOf(r) === key && aheadOf(r, q, run.id)).length + 1
+}
+
+/** Run handling: who acted by hand, as StepManual / WorkflowRun.paused keep it */
+function actedBy(by: string, at: number, agent: RunCaller | undefined): { by: string; at: number; agent?: RunCaller } {
+  return { by, at, ...(agent ? { agent: structuredClone(agent) } : {}) }
+}
+
+/**
+ * Run handling: who acted by hand, for a run note: "by you" (a client: desktop, web, phone), "by <session> (agent)" or
+ * "by an agent" (MCP), and the agent's reason after a colon
+ */
+export function handByText(by: string, agent: RunCaller | undefined): string {
+  const who = agent ? (agent.sessionTitle ? `${agent.sessionTitle} (agent)` : 'an agent') : by === 'mcp' ? 'an agent' : 'you'
+  return `by ${who}${agent?.reason ? `: ${agent.reason}` : ''}`
 }
 
 /** W6b: adds a note to the run: each cut to MAX_RUN_NOTE characters (code points), at most MAX_RUN_NOTES (the newest kept) */

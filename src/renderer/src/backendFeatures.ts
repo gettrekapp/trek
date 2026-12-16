@@ -35,6 +35,7 @@ export type FeatureName =
   | 'workflowBoard'
   | 'workflowTicketAssignee'
   | 'workflowSubruns'
+  | 'workflowRunHandling'
   | 'stackLimit'
   | 'history'
   | 'projectHistory'
@@ -83,6 +84,7 @@ export const FEATURE_NAMES: readonly FeatureName[] = [
   'workflowBoard',
   'workflowTicketAssignee',
   'workflowSubruns',
+  'workflowRunHandling',
   'stackLimit',
   'history',
   'projectHistory',
@@ -123,6 +125,8 @@ export const NO_FEATURES: BackendFeatures = Object.fromEntries(FEATURE_NAMES.map
  * - Start agents, and picking one of its agents in a later step, need `workflowAgents` (W7a): an older server refuses the kind.
  * - Work through findings needs `workflowFindings` (W7b): an older server refuses the kind and has no findings.
  * - Read ticket needs `workflowReadTicket`: an older server refuses the kind.
+ * - Run handling (Pause/Resume, a step's Mark complete / Retry / Fail, Run from here) needs `workflowRunHandling`: an older
+ *   server has no `workflowRun.pause` and the rest.
  * - Reuse on Start agent / Start agents and the Close sessions step need `workflowSessionReuse`: an older server refuses the kind and ignores the fields.
  * - The edit canvas's notes and frames need `workflowBoard`: an older server drops them on save, so the canvas
  *   offers none and its saves send none.
@@ -190,6 +194,7 @@ export const V2_FEATURES: BackendFeatures = {
   workflowBoard: true,
   workflowTicketAssignee: true,
   workflowSubruns: true,
+  workflowRunHandling: true,
   stackLimit: true,
   history: true,
   projectHistory: true,
@@ -242,6 +247,7 @@ const CAPABILITY_FOR: Partial<Record<FeatureName, string>> = {
   workflowBoard: 'workflowBoard',
   workflowTicketAssignee: 'workflowTicketAssignee',
   workflowSubruns: 'workflowSubruns',
+  workflowRunHandling: 'workflowRunHandling',
   stackLimit: 'stackLimit',
   history: 'history',
   projectHistory: 'projectHistory',

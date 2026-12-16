@@ -5,7 +5,7 @@ export * from '../../../src/shared/client/index.ts'
 export type * from '../../../src/shared/model/topics.ts'
 export type * from '../../../src/shared/model/types.ts'
 export type * from '../../../src/shared/model/workflows.ts'
-export { MAX_RUN_INPUT_TEXT } from '../../../src/shared/model/workflows.ts'
+export { MAX_RUN_INPUT_TEXT, MAX_RUN_NOTE, MAX_RUN_NOTES } from '../../../src/shared/model/workflows.ts'
 export { CAPABILITY, CLIENT_CAPABILITIES, CLOSE_UNAUTHORIZED } from '../../../src/shared/protocolV2.ts'
 export { agentCatalog, agentNote, expectedDefault } from '../../../src/shared/agents/catalog.ts'
 export type { LlmSelection } from '../../../src/shared/providers/types.ts'
@@ -27,6 +27,28 @@ export { agentSessionsOf, agentsLabel, answeredByText, initialRunForm, ordinal, 
 export { stepServerText } from '../../../src/shared/workflows/workerSteps.ts'
 export { isMainOn, mainCheckoutOf, mainTagText, serverIdOf, workerCan } from '../../../src/shared/workerRows.ts'
 export type { RunForm } from '../../../src/shared/workflows/runs.ts'
+// Run handling (H3): pause, a step's hand actions and Run from here, in the desktop's words and rules.
+export {
+  RUN_STATE_WORDS,
+  RUN_STATUS_WORDS,
+  SEND_HOLD_MS,
+  STEP_ASK_WORDS,
+  completePorts,
+  holdLeft,
+  nodeKindLabel,
+  runFollowKey,
+  runStepLabel,
+  runsListKey,
+  sendHold,
+  stepActions,
+  stepAskOffered,
+  stepAskText,
+  stepLabels,
+  stepPasses
+} from '../../../src/shared/workflows/handling.ts'
+export type { SendHold, StepActions, StepAsk } from '../../../src/shared/workflows/handling.ts'
+export { manualText, pausedHeld, pausedText, shownRunState, summaryRunState } from '../../../src/shared/workflows/runs.ts'
+export type { RunState } from '../../../src/shared/workflows/runs.ts'
 // W7b: a run's findings, as the desktop and the server read them
 export { findingGroups, findingLocation, findingsAt, findingsCountText, fixedLabel, FINDING_STEPS } from '../../../src/shared/workflows/findings.ts'
 export type { FindingGroup, FindingItem } from '../../../src/shared/workflows/findings.ts'

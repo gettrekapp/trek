@@ -355,6 +355,31 @@ export interface WindowBackend {
        * among its options.
        */
       answer(runId: string, nodeId: string, step: number, key: string): Promise<void>
+      /**
+       * Run handling (feature `workflowRunHandling`; PROTOCOL.md "Handling a run"). Each resolves the run as the server has it
+       * now, so a window can hold its controls until its own copy catches up. Pause: a running or waiting run holds before
+       * its next step (its current step finishes first). Resume clears it. CONFLICT for a queued or ended run, or one
+       * (not) paused already
+       */
+      pause(runId: string): Promise<WorkflowRun>
+      resume(runId: string): Promise<WorkflowRun>
+      /**
+       * The run's current step (`step`, its index in the run's steps: the last record, running or waiting) ends succeeded by
+       * `port` (required when the node has more than one way out, `error` aside). CONFLICT when that step is no longer
+       * current, while the run is held paused, or while the step's change can't stop half-way; BAD_REQUEST for a missing or
+       * unknown port
+       */
+      completeStep(runId: string, step: number, port?: string): Promise<WorkflowRun>
+      /** The current step fails ("marked failed by you") and its On error applies; refused as completeStep is */
+      failStep(runId: string, step: number): Promise<WorkflowRun>
+      /** The current step stops, is set aside, and runs again from the beginning in a new record; refused as completeStep is */
+      retryStep(runId: string, step: number): Promise<WorkflowRun>
+      /**
+       * A failed or cancelled run goes on again from record `step` (one it reached that isn't set aside) on the workflow as
+       * saved now; that record and every later one are set aside. Refusals say why (the workflow is off, the step is gone,
+       * another run is active…)
+       */
+      runFrom(runId: string, step: number): Promise<WorkflowRun>
     }
   }
   /** The worktree history (the `history` feature) */
@@ -487,7 +512,7 @@ export const idleBackend: WindowBackend = {
   pullRequests: { resolve: noProject },
   automations: { save: noProject, remove: noProject, runNow: noProject, resolveMissed: noProject },
   tasks: { save: noProject, setCompleted: noProject, setArchived: noProject, remove: noProject, reorder: noProject, start: noProject },
-  workflows: { save: noProject, remove: noProject, run: noProject, decideStatus: noProject, resolveMissed: noProject, ticketStatuses: noProject, ticketSearchProviders: noProject, runs: { list: noProject, get: noProject, cancel: noProject, answer: noProject } },
+  workflows: { save: noProject, remove: noProject, run: noProject, decideStatus: noProject, resolveMissed: noProject, ticketStatuses: noProject, ticketSearchProviders: noProject, runs: { list: noProject, get: noProject, cancel: noProject, answer: noProject, pause: noProject, resume: noProject, completeStep: noProject, failStep: noProject, retryStep: noProject, runFrom: noProject } },
   history: { list: noProject, feed: noProject, onRecorded: () => () => {} },
   mcpTools: { list: noProject, trek: noProject },
   repos: { add: noProject, remove: noProject },

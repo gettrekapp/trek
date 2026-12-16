@@ -7200,6 +7200,8 @@ body.resizing-row {
 .automation-mark.failed::before { background: var(--danger); }
 .automation-mark.paused::before { border: 1.5px solid var(--surface); }
 .automation-mark.running::before { width: 10px; height: 10px; border: 2px solid var(--done-soft); border-right-color: transparent; animation: automation-spin 1s steps(8) infinite; }
+/* Its workflow run is paused (run handling): the workflow pages' Paused bars */
+.automation-mark.runPaused::before { width: 8px; height: 8px; border-radius: 0; background: none; border-left: 3px solid var(--attention); border-right: 3px solid var(--attention); }
 .automation-mark.missed { border-radius: 50%; background: var(--attention); color: #1a1405; font-size: 10px; font-weight: 700; }
 .automation-mark.missed::before { content: none; }
 @keyframes automation-spin { to { transform: rotate(360deg); } }
@@ -7388,14 +7390,21 @@ body.resizing-row {
 .workflow-mark.cancelled::before { background: none; border: 1.5px solid var(--text-muted); }
 .workflow-mark.queued::before { background: none; border: 1.5px dashed var(--done-soft); }
 .workflow-mark.waiting::before { background: var(--attention); }
+/* Run handling: a paused run's mark is a pause sign */
+.workflow-mark.paused::before { width: 8px; height: 8px; border-radius: 0; background: none; border-left: 3px solid var(--attention); border-right: 3px solid var(--attention); }
 .workflow-mark.running::before { width: 10px; height: 10px; background: none; border: 2px solid var(--done-soft); border-right-color: transparent; animation: automation-spin 1s steps(8) infinite; }
 @media (prefers-reduced-motion: reduce) { .workflow-mark.running::before { animation: none; } }
 /* The run shown in Runs mode's side panel (RunDetail.tsx); the run list's rules are in workflows.css. */
 .workflow-run-view { display: flex; flex-direction: column; gap: 10px; }
+/* Focusable (tabIndex -1) so a step action's focus can land here once nothing in the head takes it; no ring for that */
+.workflow-run-view:focus:not(:focus-visible) { outline: none; }
 .workflow-run-error { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
 .workflow-run-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12.5px; }
 .workflow-cancel { margin-left: auto; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--danger); background: transparent; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
 .workflow-cancel:disabled { opacity: 0.45; cursor: default; }
+.workflow-pause { margin-left: auto; padding: 5px 12px; border-radius: 6px; border: 1px solid var(--border-strong); background: transparent; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
+.workflow-pause:disabled { opacity: 0.45; cursor: default; }
+.workflow-pause + .workflow-cancel { margin-left: 0; }
 .workflow-run-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .workflow-run-step { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; border: 1px solid var(--bg-lighter); border-radius: 8px; background: var(--bg); font-size: 12.5px; }
 .workflow-run-step .workflow-step-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
@@ -7654,6 +7663,9 @@ body.resizing-row {
   overflow-wrap: anywhere;
 }
 .workflow-run-primary {
+  overflow-wrap: anywhere;
+}
+.workflow-run-paused {
   overflow-wrap: anywhere;
 }
 .workflow-run-notes {
