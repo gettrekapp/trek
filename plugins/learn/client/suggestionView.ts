@@ -58,13 +58,17 @@ export function draftForm<T extends EditableTarget>(target: T, draft: DraftByTar
   return Object.fromEntries(FORM_FIELDS[target].map(({ key }) => [key, typeof d[key] === 'string' ? (d[key] as string) : '']))
 }
 
-/** The draft a form gives (empty optional fields left out); the server checks it (learn.updateSuggestion) */
+/** The draft a form gives (empty or whitespace-only optional fields left out; the timezone trimmed); the server checks it (learn.updateSuggestion) */
 export function formDraft<T extends EditableTarget>(target: T, form: DraftForm): DraftByTarget[T] {
   const v = (k: string): string => form[k] ?? ''
   const t: EditableTarget = target
   if (t === 'quick-button') return { list: v('list') === 'global' ? 'global' : 'worktree', label: v('label'), text: v('text') } as DraftByTarget[T]
-  if (t === 'automation') return { name: v('name'), prompt: v('prompt'), cron: v('cron'), ...(v('timezone') ? { timezone: v('timezone') } : {}) } as DraftByTarget[T]
-  if (t === 'session-type') return { name: v('name'), systemPrompt: v('systemPrompt'), ...(v('initialMessage') ? { initialMessage: v('initialMessage') } : {}) } as DraftByTarget[T]
+  if (t === 'automation') {
+    const timezone = v('timezone').trim()
+    return { name: v('name'), prompt: v('prompt'), cron: v('cron'), ...(timezone ? { timezone } : {}) } as DraftByTarget[T]
+  }
+  // A whitespace-only first message is left out; a real one keeps its own spacing
+  if (t === 'session-type') return { name: v('name'), systemPrompt: v('systemPrompt'), ...(v('initialMessage').trim() ? { initialMessage: v('initialMessage') } : {}) } as DraftByTarget[T]
   return { title: v('title'), details: v('details') } as DraftByTarget[T]
 }
 

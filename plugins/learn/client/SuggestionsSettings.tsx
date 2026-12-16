@@ -16,7 +16,8 @@ export function SuggestionsSettings(): React.JSX.Element {
   const [target, setTarget] = useState<'' | SuggestionTarget>('')
   const [openId, setOpenId] = useState<string | null>(null)
   const [form, setForm] = useState<DraftForm | null>(null)
-  const [busy, setBusy] = useState(false)
+  // The action in flight (its method), if any: every action button waits while one runs
+  const [busy, setBusy] = useState<string | null>(null)
   // An action's failure (the server's own words), kept apart from the list's: a reload doesn't clear it.
   const [error, setError] = useState('')
   const [loadError, setLoadError] = useState('')
@@ -62,19 +63,21 @@ export function SuggestionsSettings(): React.JSX.Element {
   }
 
   const act = async (what: string, method: string, s: Suggestion, extra: Record<string, unknown> = {}): Promise<void> => {
-    if (busy) return
-    setBusy(true)
+    if (busy !== null) return
+    setBusy(method)
     setError('')
     try {
       const updated = await host.request<Suggestion>(method, { projectId: host.projectId, id: s.id, ...extra })
       if (!host.isCurrent()) return
       setLastOpen(updated)
+      // Patch the list now, so the old status's buttons don't come back before the `changed` reload
+      setList((l) => l.map((x) => (x.id === updated.id ? updated : x)))
       setForm(null)
     } catch (err) {
       // The suggestion stays as it was; say why in the server's words (e.g. already accepted, or settings changed meanwhile)
       if (host.isCurrent()) setError(`Couldn't ${what}: ${message(err)}`)
     } finally {
-      if (host.isCurrent()) setBusy(false)
+      if (host.isCurrent()) setBusy(null)
     }
   }
 
@@ -146,32 +149,32 @@ export function SuggestionsSettings(): React.JSX.Element {
             )}
             {open.status === 'open' && !form && open.target !== 'workflow' && (
               <>
-                <button className="btn btn-accent" disabled={busy} onClick={() => void act('accept it', 'accept', open)}>
-                  {busy ? 'Working…' : 'Accept'}
+                <button className="btn btn-accent" disabled={busy !== null} onClick={() => void act('accept it', 'accept', open)}>
+                  {busy === 'accept' ? 'Working…' : 'Accept'}
                 </button>
-                <button className="btn btn-ghost" disabled={busy} onClick={() => setForm(draftForm(open.target as EditableTarget, open.draft as never))}>
+                <button className="btn btn-ghost" disabled={busy !== null} onClick={() => setForm(draftForm(open.target as EditableTarget, open.draft as never))}>
                   Edit
                 </button>
               </>
             )}
             {open.status === 'open' && !form && (
-              <button className="btn btn-ghost" disabled={busy} onClick={() => void act('dismiss it', 'dismiss', open)}>
-                Dismiss
+              <button className="btn btn-ghost" disabled={busy !== null} onClick={() => void act('dismiss it', 'dismiss', open)}>
+                {busy === 'dismiss' ? 'Working…' : 'Dismiss'}
               </button>
             )}
             {form && open.target !== 'workflow' && (
               <>
-                <button className="btn btn-accent" disabled={busy} onClick={() => void act('save it', 'updateSuggestion', open, { draft: formDraft(open.target as EditableTarget, form) })}>
-                  {busy ? 'Saving…' : 'Save'}
+                <button className="btn btn-accent" disabled={busy !== null} onClick={() => void act('save it', 'updateSuggestion', open, { draft: formDraft(open.target as EditableTarget, form) })}>
+                  {busy === 'updateSuggestion' ? 'Saving…' : 'Save'}
                 </button>
-                <button className="btn btn-ghost" disabled={busy} onClick={() => setForm(null)}>
+                <button className="btn btn-ghost" disabled={busy !== null} onClick={() => setForm(null)}>
                   Cancel
                 </button>
               </>
             )}
             {open.status === 'dismissed' && (
-              <button className="btn btn-ghost" disabled={busy} onClick={() => void act('restore it', 'restore', open)}>
-                Restore
+              <button className="btn btn-ghost" disabled={busy !== null} onClick={() => void act('restore it', 'restore', open)}>
+                {busy === 'restore' ? 'Working…' : 'Restore'}
               </button>
             )}
             {link &&

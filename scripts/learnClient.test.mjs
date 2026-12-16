@@ -318,6 +318,10 @@ test('draftForm and formDraft: an editable draft round-trips through its form', 
   assert.deepEqual(formDraft('automation', draftForm('automation', a)), a)
   assert.deepEqual(formDraft('session-type', { name: 'R', systemPrompt: 's', initialMessage: '' }), { name: 'R', systemPrompt: 's' })
   assert.deepEqual(formDraft('task', { title: 'T', details: 'd' }), { title: 'T', details: 'd' })
+  // whitespace-only optional fields are left out
+  assert.deepEqual(formDraft('automation', { name: 'PR', prompt: 'p', cron: '0 9 * * *', timezone: '  ' }), a)
+  assert.deepEqual(formDraft('automation', { name: 'PR', prompt: 'p', cron: '0 9 * * *', timezone: ' UTC ' }), { ...a, timezone: 'UTC' })
+  assert.deepEqual(formDraft('session-type', { name: 'R', systemPrompt: 's', initialMessage: ' \n ' }), { name: 'R', systemPrompt: 's' })
 })
 
 test('appliedLink: where an accepted suggestion went', () => {

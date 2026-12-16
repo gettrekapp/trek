@@ -87,6 +87,6 @@
 }
 
 .learn-mono {
-  font-family: var(--font-mono, monospace);
+  font-family: var(--mono);
   font-size: 12px;
 }
