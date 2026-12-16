@@ -18,7 +18,7 @@ export const SECRET = 'preview'
 /** The cloud's log page size: a shorter page is the log's end for now */
 const LOG_PAGE = 1000
 
-type Host = Pick<ServerPluginHost, 'secret' | 'dataFile' | 'run' | 'isEnabled' | 'repoSettings' | 'branchSettings' | 'checkedWorktree' | 'worktree' | 'log'>
+type Host = Pick<ServerPluginHost, 'secret' | 'dataFile' | 'run' | 'isEnabled' | 'repoSettings' | 'branchSettings' | 'checkedWorktree' | 'worktree' | 'busyWorktrees' | 'log'>
 
 interface Account {
   url: string
@@ -123,6 +123,10 @@ export class PreviewService {
     const w = await this.host.checkedWorktree(projectId, worktreeId, { refresh: true })
     if (!this.host.isEnabled(projectId)) throw pluginError('BAD_REQUEST', OFF_MESSAGE)
     const key = this.#keyOf(projectId, w)
+    // Core is removing or moving the worktree: its files may be going away under the snapshot
+    if (this.host.busyWorktrees().some((b) => b.projectId === projectId && b.worktree.path === w.path)) {
+      throw pluginError('CONFLICT', "the worktree is being changed; try again when it's done", { reason: 'busy' })
+    }
     const lock = JSON.stringify(key)
     const holder = this.#busy.get(lock)
     if (holder === 'deploy') throw pluginError('CONFLICT', 'a deploy is already running', { reason: 'busy' })

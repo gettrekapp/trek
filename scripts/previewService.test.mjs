@@ -305,3 +305,13 @@ test('delete re-reads the worktree before acting (refresh)', async (t) => {
   await s.svc.delete('p', s.wt.id)
   assert.deepEqual(s.state.checked, [[s.wt.id, { refresh: true }]])
 })
+
+test("deploy: refused CONFLICT busy while core removes or moves the worktree; nothing reaches the cloud", async (t) => {
+  const s = await setup(t)
+  s.host.busyWorktrees = () => [{ projectId: 'p', worktree: s.host.worktree('p', 'fx'), reason: 'the worktree is being removed' }]
+  assert.deepEqual(await s.codeOf(s.svc.deploy('p', s.wt.id)), { code: 'CONFLICT', reason: 'busy', message: "the worktree is being changed; try again when it's done" })
+  assert.equal(s.cloud.envs.size, 0)
+  s.host.busyWorktrees = () => [{ projectId: 'p', worktree: s.host.worktree('p', 'main'), reason: 'the worktree is being removed' }]
+  await s.svc.deploy('p', s.wt.id)
+  assert.equal(s.cloud.envs.size, 1, 'another worktree being busy is no matter')
+})
