@@ -24,7 +24,7 @@ import { optionalHomeServer } from '../workers/forward.ts'
 import { requireHomeLink, workerProject } from '../workers/homeLink.ts'
 import type { V2Context } from '../v2.ts'
 import { checkedRepository, present } from '../worktreeHandlers.ts'
-import { allowedTunnelPorts } from '../tunnel/ports.ts'
+import { allowedTunnelPorts, TunnelPortsUnavailable } from '../tunnel/ports.ts'
 import { requireComposeAction, requireContainerAction, requireContainerId, requireInt } from './args.ts'
 
 /** The machine's services, made once per server (server.ts) with their files in its data dir. */
@@ -138,7 +138,7 @@ export function worktreeTunnelPorts(ctx: Pick<V2Context, 'projects' | 'store' | 
   return allowedTunnelPorts(
     {
       // stack.sh is POSIX only (W1): a Windows server has no stack block
-      stackStatus: (path) => (process.platform === 'win32' ? Promise.reject(new Error('no stacks')) : m.stacks.status(path)),
+      stackStatus: (path) => (process.platform === 'win32' ? Promise.resolve(null) : m.stacks.status(path)),
       publishedContainers: m.publishedContainers,
       realpath: (path) => realpath(path)
     },
@@ -165,7 +165,12 @@ const allMachineHandlers: Record<string, Handler> = {
   },
 
   // Not `stack.`: a Windows server keeps it (its compose ports); only the stack block is skipped there
-  'tunnel.ports': async (p, ctx) => ({ ports: await worktreeTunnelPorts(ctx, p) }),
+  // An unknown worktree throws here (NOT_FOUND); a stack status or `docker ps` that fails is TOOL_ERROR, never an
+  // empty list (the app would stop forwarding on it)
+  'tunnel.ports': async (p, ctx) => {
+    const lookup = worktreeTunnelPorts(ctx, p)
+    return { ports: await viaTool(() => lookup.catch((err) => Promise.reject(err instanceof TunnelPortsUnavailable ? err.cause : err))) }
+  },
 
   'stack.status': (p, ctx) => {
     const { worktree } = present(ctx, p)

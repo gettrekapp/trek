@@ -133,10 +133,13 @@ export async function startTunnelServer(t, { tunnelConnect, local = false, heart
   const target = await startTarget(slowMs)
   const published = [target.port]
   let lookupCount = 0
+  /** Set: `docker ps` fails (with this error) */
+  const docker = { fails: null }
   const machine = {
     stacks: { status: async () => ({ available: false, containers: 0, upRunning: false, stopping: false, hasAdmin: false, created: false }) },
     publishedContainers: async () => {
       lookupCount += 1
+      if (docker.fails) throw docker.fails
       return [{ workingDir: repo, service: 'web', ports: [...published] }]
     }
   }
@@ -238,6 +241,7 @@ export async function startTunnelServer(t, { tunnelConnect, local = false, heart
     targetPort: target.port,
     closeTarget: target.close,
     published,
+    docker,
     lookups: () => lookupCount,
     open,
     tunnelPath,

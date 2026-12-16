@@ -8,17 +8,34 @@ import type { PublishedContainer } from '../../../src/host/dockerService.ts'
 import { stackBlockPorts, type TunnelPort } from '../../../src/shared/tunnel.ts'
 
 export interface TunnelPortDeps {
-  stackStatus(worktreePath: string): Promise<StackStatus>
+  /** null: this server has no dev stacks (Windows) */
+  stackStatus(worktreePath: string): Promise<StackStatus | null>
   publishedContainers(): Promise<PublishedContainer[]>
   realpath(path: string): Promise<string>
 }
 
 const under = (path: string, dir: string): boolean => path === dir || path.startsWith(dir.endsWith(sep) ? dir : dir + sep)
 
+/**
+ * The stack status or `docker ps` could not be read: the list is unknown, not empty. `tunnel.ports` answers it as
+ * TOOL_ERROR (`cause`, the tool's own failure) and the tunnel route closes 4502, so a failed read never stops a
+ * forward that is running.
+ */
+export class TunnelPortsUnavailable extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause })
+    this.name = 'TunnelPortsUnavailable'
+  }
+}
+
+const unavailable = (err: unknown): never => {
+  throw new TunnelPortsUnavailable(err)
+}
+
 export async function allowedTunnelPorts(deps: TunnelPortDeps, worktreePath: string): Promise<TunnelPort[]> {
   const [status, containers, root] = await Promise.all([
-    deps.stackStatus(worktreePath).catch(() => null),
-    deps.publishedContainers().catch(() => [] as PublishedContainer[]),
+    deps.stackStatus(worktreePath).catch(unavailable),
+    deps.publishedContainers().catch(unavailable),
     deps.realpath(worktreePath).catch(() => worktreePath)
   ])
   const out = new Map<number, TunnelPort>()

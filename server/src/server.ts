@@ -44,6 +44,7 @@ import { coreTools, createToolCaller, toolContext, type ToolCall, MCP_INSTRUCTIO
 import { createEventSink, worktreeTunnelPorts, type Machine } from './integrations/machineHandlers.ts'
 import { pipeTunnel, rawBytes } from './tunnel/pipe.ts'
 import { sharedLookup } from './tunnel/sharedLookup.ts'
+import { TunnelPortsUnavailable } from './tunnel/ports.ts'
 import {
   TUNNEL_CLOSE_BAD_REQUEST,
   TUNNEL_CLOSE_CONNECT_FAILED,
@@ -805,17 +806,20 @@ export function startServer(
    * with a token, in its hello or its Authorization header, as any non-browser client does.
    */
   const streamWss = new WebSocketServer({ noServer: true, maxPayload: MAX_STREAM_FRAME_BYTES, verifyClient: originCheck(true) })
-  /**
-   * Remote stack port forwarding's tunnels (`/_tunnel`): the desktop app's, never a browser page's, so any Origin
-   * at all is refused (with or without the web client), and they sign in with a token only, never the web cookie.
-   */
   /** Open tunnel sockets (for the revoke loop's words and its resume) */
   const tunnelSockets = new WeakSet<WebSocket>()
-  /** The allow-list lookup, shared by the tunnels a page opens at once (each would run `docker ps`) */
+  /**
+   * The allow-list lookup, shared by the tunnels a page opens at once (each would run `docker ps`). A failed one is
+   * shared for its 2 s too: those tunnels close 4502, which the forwarder takes as transient.
+   */
   const tunnelPortsOf = sharedLookup<TunnelPort[]>((key) => {
     const [projectId, worktreeId] = key.split('\0')
     return options.machine ? worktreeTunnelPorts({ projects, store, machine: options.machine }, { projectId, worktreeId }) : Promise.resolve([])
   })
+  /**
+   * Remote stack port forwarding's tunnels (`/_tunnel`): the desktop app's, never a browser page's, so any Origin
+   * at all is refused (with or without the web client), and they sign in with a token only, never the web cookie.
+   */
   const tunnelWss = new WebSocketServer({
     noServer: true,
     maxPayload: TUNNEL_MAX_FRAME,
@@ -995,14 +999,17 @@ export function startServer(
     }
     const connectTo = async (port: number): Promise<void> => {
       let allowed: TunnelPort[] = []
+      /** The stack status or `docker ps` failed: the list is unknown, so the close is transient (4502), not final */
+      let unknown = false
       try {
         allowed = target ? await tunnelPortsOf(`${target.projectId}\0${target.worktreeId}`) : []
-      } catch {
-        allowed = []
+      } catch (err) {
+        unknown = err instanceof TunnelPortsUnavailable
       }
       if (state !== 'connecting') return
       // Its token may have been revoked while the allow-list was read
       if (!streamAuthed.has(ws)) return close(CLOSE_UNAUTHORIZED, 'unauthorized')
+      if (unknown) return close(TUNNEL_CLOSE_CONNECT_FAILED, 'could not read the allowed ports')
       if (!allowed.some((p) => p.port === port) || ownPorts().has(port)) return close(TUNNEL_CLOSE_REFUSED, 'not running on the server')
       const fail = (): void => {
         if (state === 'connecting') close(TUNNEL_CLOSE_CONNECT_FAILED, 'could not connect')

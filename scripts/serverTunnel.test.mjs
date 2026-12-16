@@ -200,3 +200,18 @@ test('a burst of tunnels to one worktree shares one allow-list lookup', async (t
   for (const s of all) await ready(s)
   assert.equal(lookups() - before, 1)
 })
+
+test('a failed allow-list read (docker ps) closes 4502, transient, not 4404; tunnel.ports answers TOOL_ERROR', async (t) => {
+  const { tunnel, docker, mainSocket, projectId, worktreeId } = await startTunnelServer(t)
+  docker.fails = new Error('Cannot connect to the Docker daemon')
+  const s = await tunnel()
+  assert.equal(await closeCode(s), 4502)
+  assert.deepEqual(s.messages, [])
+  const main = await mainSocket()
+  const res = await main.request('tunnel.ports', { projectId, worktreeId })
+  assert.equal(res.ok, false, JSON.stringify(res))
+  assert.equal(res.error.code, 'TOOL_ERROR')
+  assert.match(res.error.message, /Docker daemon/)
+  const unknown = await main.request('tunnel.ports', { projectId, worktreeId: 'nope' })
+  assert.notEqual(unknown.error?.code, 'TOOL_ERROR', JSON.stringify(unknown))
+})

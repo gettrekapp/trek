@@ -19,6 +19,8 @@ export interface PortForward {
   forwarding: boolean
   /** A forward request is in flight (the buttons wait) */
   pending: boolean
+  /** Main holds a forward for this panel (Stop shows), even when no port forwards */
+  holding: boolean
   /** The last forward request's failure (no answer from main), else null */
   error: string | null
   /** The window's server's name, for "Forwarding … → <name>" */

@@ -2,7 +2,7 @@
 // port's problem next to its link. Where forwarding isn't available the links are the plain ones they always were.
 import { Fragment } from 'react'
 import type { TunnelPort } from '../../../shared/tunnel'
-import { portList } from '../portForwardStates.ts'
+import { portList, unlinkedProblems } from '../portForwardStates.ts'
 import type { PortForward } from '../usePortForward'
 
 interface Props {
@@ -31,6 +31,7 @@ export function ForwardedLinks({ links, ports, pf, children }: Props): React.JSX
     .filter((s) => s.state === 'forwarding')
     .map((s) => s.port)
   const problems = Object.values(pf.states).some((s) => s.state !== 'forwarding')
+  const linked = links.map((l) => l.port)
   const button = (label: string, onClick: () => void): React.JSX.Element => (
     <button type="button" disabled={pf.pending} aria-busy={pf.pending} onClick={onClick}>
       {label}
@@ -60,15 +61,24 @@ export function ForwardedLinks({ links, ports, pf, children }: Props): React.JSX
       })}
       {children}
       {pf.available && pf.forwarding && (
-        <>
-          <span className="muted">
-            Forwarding {portList(forwardingPorts)} → {pf.serverName}
+        <span className="muted">
+          Forwarding {portList(forwardingPorts)} → {pf.serverName}
+        </span>
+      )}
+      {pf.available &&
+        unlinkedProblems(pf.states, linked).map((m) => (
+          <span key={m} className="error-text forward-error">
+            {m}
           </span>
+        ))}
+      {/* Stop whenever main holds this panel's forward (a token refusal leaves ports bound with none forwarding) */}
+      {pf.available && pf.holding && (
+        <>
           {problems && all.length > 0 && button('Retry', () => void pf.forward(all))}
           {button('Stop', pf.stop)}
         </>
       )}
-      {pf.available && !pf.forwarding && all.length > 0 && button('Forward ports', () => void pf.forward(all))}
+      {pf.available && !pf.holding && all.length > 0 && button('Forward ports', () => void pf.forward(all))}
       {pf.available && pf.error && <span className="error-text forward-error">{pf.error}</span>}
     </div>
   )

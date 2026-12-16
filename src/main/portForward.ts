@@ -13,6 +13,7 @@ import { isLocalEntryId } from '../shared/appServerRules.ts'
 import { CLOSE_UNAUTHORIZED, PROTOCOL_VERSION_V2 } from '../shared/protocolV2.ts'
 import { TUNNEL_CLOSE_REFUSED, TUNNEL_HIGH_WATER, TUNNEL_MAX_FRAME, TUNNEL_PATH, TUNNEL_READY, tunnelQuery } from '../shared/tunnel.ts'
 import type { PortForwardEvent, PortForwardPortState, PortForwardRequest } from '../shared/types.ts'
+import { MAX_REQUEST_PORTS } from './portForwardRules.ts'
 
 /** Close a connection whose browser stopped reading with more than this waiting for it */
 export const MAX_PENDING_TO_BROWSER = 8 * 1024 * 1024
@@ -21,7 +22,6 @@ const DRAIN_POLL_MS = 10
 const TCP_END_GRACE_MS = 5000
 /** A connection whose server hasn't said `ready` by then is ended */
 export const READY_TIMEOUT_MS = 15_000
-const MAX_PORTS = 64
 const CONNECTING = 0
 const OPEN = 1
 
@@ -281,7 +281,7 @@ export function createPortForwarder<Owner>(deps: PortForwarderDeps<Owner>) {
     async forward(owner: Owner, req: PortForwardRequest): Promise<PortForwardEvent> {
       if (isLocalEntryId(req.serverEntryId)) throw new Error('the local server needs no forwarding')
       if (!deps.entries.get(req.serverEntryId)) throw new Error('this server is no longer listed')
-      const ports = [...new Set(req.ports)].filter((p) => Number.isInteger(p) && p >= 1 && p <= 65535).slice(0, MAX_PORTS)
+      const ports = [...new Set(req.ports)].filter((p) => Number.isInteger(p) && p >= 1 && p <= 65535).slice(0, MAX_REQUEST_PORTS)
       const key = forwardKey(req)
       // Cancelled by ownerGone: a page reloaded mid-forward keeps none of the ports bound for it
       const call = { gone: false }

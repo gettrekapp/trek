@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useAppStore } from '../store'
 import { getBackend } from '../backend'
 import type { ContainerAction, ContainerInfo } from '../../../shared/types'
-import type { TunnelPort } from '../../../shared/tunnel'
+import { afterPortsRead, EMPTY_PORTS_WATCH, type PortsWatch } from '../portForwardStates.ts'
 import { usePortForward } from '../usePortForward'
 import { ForwardedLinks } from './ForwardedLinks'
 
@@ -31,9 +31,11 @@ export function DockerPanel({ visible, worktreeId }: Props): React.JSX.Element {
   // On a remote server: the main checkout's published compose ports, forwarded to this computer on demand.
   // Forwarding stops once the ports are gone (the stack panel's 'stopped'), so the list is read while forwarding
   // even with the panel hidden.
-  const [ports, setPorts] = useState<TunnelPort[]>([])
+  // One empty read keeps the last list (afterPortsRead): a docker hiccup doesn't stop a forward
+  const [watch, setWatch] = useState<PortsWatch>(EMPTY_PORTS_WATCH)
+  const ports = watch.ports
   const pf = usePortForward(worktreeId, { onWorker: false, active: ports.length > 0, scope: 'docker' })
-  useEffect(() => setPorts([]), [worktreeId])
+  useEffect(() => setWatch(EMPTY_PORTS_WATCH), [worktreeId])
   const watching = (visible || pf.forwarding) && pf.available
   useEffect(() => {
     if (!watching) return undefined
@@ -43,10 +45,10 @@ export function DockerPanel({ visible, worktreeId }: Props): React.JSX.Element {
         .tunnel.ports({ worktreeId })
         .then(
           (next) => {
-            if (!disposed) setPorts(next)
+            if (!disposed) setWatch((prev) => afterPortsRead(prev, next))
           },
           () => {
-            // keep the last list; the next read retries
+            // A failed read (TOOL_ERROR: docker ps failed) keeps the last list and the forward; the next read retries
           }
         )
     }

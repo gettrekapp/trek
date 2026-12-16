@@ -2,7 +2,7 @@
 // forward controller (one request in flight, Stop while pending) against a fake bridge
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { disconnectedStates, isForwarding, mergePortStates, portList } from '../src/renderer/src/portForwardStates.ts'
+import { afterPortsRead, disconnectedStates, EMPTY_PORTS_WATCH, isForwarding, mergePortStates, portList, unlinkedProblems } from '../src/renderer/src/portForwardStates.ts'
 import { createForwardController } from '../src/renderer/src/portForwardController.ts'
 import { stackUrls } from '../src/shared/stacks.ts'
 
@@ -172,4 +172,41 @@ test('a failed request shows its error and can be asked again; a retry re-forwar
   await p3
   assert.deepEqual(b.log, [['forward', [1, 2]], ['forward', [1, 2]], ['forward', [1, 2]]])
   assert.equal(c.snapshot().states[2].state, 'forwarding')
+})
+
+test('the docker ports list: one empty read keeps the last list, two in a row clear it; ports reset the count', () => {
+  const web = [{ port: 3000, label: 'web' }]
+  let w = afterPortsRead(EMPTY_PORTS_WATCH, web)
+  assert.deepEqual(w.ports, web)
+  w = afterPortsRead(w, [])
+  assert.deepEqual(w.ports, web, 'one empty read (a docker hiccup) keeps forwarding')
+  w = afterPortsRead(w, web)
+  w = afterPortsRead(w, [])
+  assert.deepEqual(w.ports, web, 'the count restarted')
+  w = afterPortsRead(w, [])
+  assert.deepEqual(w.ports, [])
+})
+
+test('ports with no link that have a problem are listed for the status line', () => {
+  const states = {
+    41000: { port: 41000, state: 'forwarding' },
+    41002: { port: 41002, state: 'busy', message: 'port 41002 is in use on this computer' },
+    41003: { port: 41003, state: 'refused', message: 'not running on the server' },
+    41001: { port: 41001, state: 'refused', message: 'not running on the server' }
+  }
+  assert.deepEqual(unlinkedProblems(states, [41000, 41001]), ['port 41002 is in use on this computer', '41003: not running on the server'])
+})
+
+test('the controller holds a forward from its answer until Stop, even with no port forwarding (Stop stays reachable)', async () => {
+  const b = fakeBridge()
+  const c = createForwardController(b.api)
+  assert.equal(c.snapshot().holding, false)
+  const p = c.forward(req())
+  await tick()
+  b.answer([{ port: 1, state: 'error', message: 'the server refused the token' }])
+  await p
+  assert.equal(c.snapshot().forwarding, false)
+  assert.equal(c.snapshot().holding, true)
+  c.stop()
+  assert.equal(c.snapshot().holding, false)
 })

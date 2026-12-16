@@ -10,6 +10,8 @@ export interface ForwardSnapshot {
   forwarding: boolean
   /** A forward request is in flight */
   pending: boolean
+  /** Main answered a forward that hasn't been stopped: Stop has something to let go, even with no port forwarding */
+  holding: boolean
   /** The last forward request's failure (main didn't answer with states), else null */
   error: string | null
 }
@@ -26,11 +28,11 @@ export function createForwardController(api: PortForwardApi) {
   let pending: Call | null = null
   /** A cancelled call's answer, still coming: the next forward starts after it */
   let settling: Promise<unknown> = Promise.resolve()
-  let snap: ForwardSnapshot = { states, forwarding: false, pending: false, error }
+  let snap: ForwardSnapshot = { states, forwarding: false, pending: false, holding: false, error }
   const listeners = new Set<() => void>()
 
   const emit = (): void => {
-    snap = { states, forwarding: isForwarding(states), pending: !!pending, error }
+    snap = { states, forwarding: isForwarding(states), pending: !!pending, holding: key !== null, error }
     for (const l of listeners) l()
   }
 

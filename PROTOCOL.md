@@ -1190,7 +1190,7 @@ Windows servers: they have no stack block, but compose ports still count.
 
 | Method | Params | Result |
 |---|---|---|
-| `tunnel.ports` | `{projectId, worktreeId}` | `{ports: TunnelPort[]}` (`{port, label}`): the ports this worktree may tunnel to now, by the allow-list below. The worktree is checked as for `stack.status` (`present`: registered repository, not missing, inside the allowlist); a server without machine services answers `NOT_FOUND` |
+| `tunnel.ports` | `{projectId, worktreeId}` | `{ports: TunnelPort[]}` (`{port, label}`): the ports this worktree may tunnel to now, by the allow-list below. The worktree is checked as for `stack.status` (`present`: registered repository, not missing, inside the allowlist); a server without machine services answers `NOT_FOUND`. A stack status or `docker ps` that fails answers `TOOL_ERROR` (`reason: 'missing'` when docker is not installed), never an empty list: the app keeps its last list and its forward |
 
 **The allow-list.** A worktree may tunnel to:
 
@@ -1201,13 +1201,15 @@ Windows servers: they have no stack block, but compose ports still count.
   `com.docker.compose.project.working_dir` label) is the worktree or below it, both compared by their real paths
   (a worktree whose real path is `/` gets none). Its label is the compose service (`com.docker.compose.service`), or
   `container`. A published range counts its first 100 ports. The list comes from one `docker ps` (running
-  containers only); a `docker` that fails gives no container ports, not an error.
+  containers only); a `docker ps` (or stack status) that fails leaves the list unknown, not empty: `tunnel.ports`
+  answers `TOOL_ERROR`, and a tunnel closes `4502` (below).
 
 Nothing else: never a port this server itself listens on (its socket, the phone listener, its MCP endpoint), whatever
 the list says, and no other service on the server's loopback.
 
 **The socket.** `GET /_tunnel?projectId=<id>&worktreeId=<id>&port=<n>` upgrades to one tunnel, for one TCP
-connection. It is the desktop app's only:
+connection. The path is at the server URL's root: like a plugin stream's, a path prefix on the app's server URL (a
+proxy's) is dropped. It is the desktop app's only:
 
 - an upgrade carrying any `Origin` header is refused with HTTP `403` (with or without the web client: a browser page
   never gets one), and the phone listener refuses the path with `403` too;
@@ -1226,9 +1228,10 @@ except that a tunnel paused for backpressure is not counted dead for unanswered 
 
 Close codes, from the server: `4400` a bad query, a first frame that is not a valid `hello` (or an unsupported
 `protocolVersion`), or a text frame before `ready`; `4404` a port not on the worktree's allow-list now (or an unknown
-project or worktree); `4502` the server could not connect to the port (the service is still starting); `4003` a bad
-token (after 500 ms), or one revoked while the tunnel is open; `4001` no `hello` in 5 s; `1003` a text frame after
-`ready`; `1001` the server shutting down.
+project or worktree); `4502` the server could not connect to the port (the service is still starting), or could
+not read the allow-list (a failed `docker ps` or stack status: transient, as the app takes it, never final like
+`4404`); `4003` a bad token (after 500 ms), or one revoked while the tunnel is open; `4001` no `hello` in 5 s; `1003`
+a text frame after `ready`; `1011` a TCP error on the server's side once piped; `1001` the server shutting down.
 
 ## Skills
 

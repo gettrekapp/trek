@@ -1,7 +1,7 @@
 // scripts/serverTunnelPorts.test.mjs — allowedTunnelPorts (server/src/tunnel/ports.ts) with fake deps
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { allowedTunnelPorts } from '../server/src/tunnel/ports.ts'
+import { allowedTunnelPorts, TunnelPortsUnavailable } from '../server/src/tunnel/ports.ts'
 
 const stopped = { available: true, slug: 'x', port: 41000, containers: 0, upRunning: false, stopping: false, hasAdmin: false, created: true }
 const running = { ...stopped, containers: 1, upRunning: true }
@@ -32,12 +32,22 @@ test('a stopped stack gives nothing; the main checkout gets its compose ports', 
   assert.deepEqual(main, [{ port: 3000, label: 'web' }, { port: 8080, label: 'web' }])
 })
 
-test('paths compare by their physical spelling; a failing dep counts as no ports', async () => {
+test('paths compare by their physical spelling', async () => {
   const real = (p) => p.replace(/^\/var\//, '/private/var/')
   const ports = await allowedTunnelPorts(deps(stopped, [{ workingDir: '/private/var/r', service: 's', ports: [5000] }], real), '/var/r')
   assert.deepEqual(ports.map((p) => p.port), [5000])
-  const failing = { stackStatus: async () => { throw new Error('no docker') }, publishedContainers: async () => { throw new Error('no docker') }, realpath: async (p) => p }
-  assert.deepEqual(await allowedTunnelPorts(failing, '/w/a'), [])
+})
+
+test('a failing stack status or docker ps makes the list unknown (TunnelPortsUnavailable), never empty', async () => {
+  const boom = new Error('no docker')
+  const failingDocker = { ...deps(running, []), publishedContainers: async () => { throw boom } }
+  await assert.rejects(allowedTunnelPorts(failingDocker, '/w/a'), (err) => err instanceof TunnelPortsUnavailable && err.cause === boom && err.message === 'no docker')
+  const failingStack = { ...deps(running, []), stackStatus: async () => { throw boom } }
+  await assert.rejects(allowedTunnelPorts(failingStack, '/w/a'), TunnelPortsUnavailable)
+})
+
+test('a server with no stacks (status null, Windows) still gets its compose ports', async () => {
+  assert.deepEqual(await allowedTunnelPorts(deps(null, [{ workingDir: '/w/a', service: 'web', ports: [3000] }]), '/w/a'), [{ port: 3000, label: 'web' }])
 })
 
 test('a worktree that resolves to / allows no docker ports', async () => {
