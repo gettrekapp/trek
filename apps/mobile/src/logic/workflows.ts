@@ -1,7 +1,8 @@
 // A project's workflows on the phone (W4b): the project screen's row, the Workflows list's cards and
 // its "Waiting on you" cards, a workflow's runs (the snapshot's active ones, then workflowRun.list
 // pages), the Run sheet (its worktree choices, fields, local checks and the server's refusals) and
-// the run view (its header, a paused run (run handling, H3), step rows and a step's sheet). A workflow's problems and trigger come
+// the run view (its header, a paused run (run handling, H3), step rows and a step's sheet), and run handling (H3): a
+// step's action sheet, what each action sends, Pause/Resume, and set-aside records. A workflow's problems and trigger come
 // from the shared code the desktop and the server use (validateWorkflow, the node registry,
 // triggerNeedsWorktree), a run's words and the Run form's rules from src/shared/workflows/runs.ts;
 // the rest follows the desktop's Workflows page (src/renderer/src/workflows.ts and workflowRuns.ts,
@@ -12,9 +13,11 @@ import {
   NODE_DEFS,
   RUN_STATE_WORDS,
   RUN_STATUS_WORDS,
+  STEP_ASK_WORDS,
   agentsLabel,
   anyTicketLabel,
   answeredByText,
+  completePorts,
   describeCron,
   findingGroups,
   findingLocation,
@@ -23,11 +26,14 @@ import {
   fixedLabel,
   hasErrors,
   isNodeKind,
+  manualText,
   pausedText,
   readsText,
   runInputsFrom,
   shownRunState,
   shownStepStatus,
+  stepActions,
+  stepLabels,
   stepServerText,
   startedByText,
   summaryRunState,
@@ -39,12 +45,14 @@ import {
 } from '../shared.ts'
 import type {
   FindingItem,
+  MethodParamsV2,
   PendingWorkflowDecision,
   Project,
   RequestOption,
   RunForm,
   RunState,
   RunStatus,
+  StepAsk,
   StepStatus,
   Workflow,
   WorkflowInput,
@@ -79,6 +87,10 @@ export const MAX_FIELD_TEXT = 20_000
 /** The Run sheet's error keys besides the inputs' own (which start with a letter). */
 export const WORKTREE_FIELD = '#worktree'
 export const TOP_FIELD = '#top'
+/** A set-aside record's tag (run handling): kept in the run's history, it no longer counts */
+export const SET_ASIDE = 'Set aside'
+/** Its line in the step's sheet */
+export const SET_ASIDE_TEXT = "Set aside: kept in the run's history, but it no longer counts (retried, or the run ran again from here or before it)"
 
 export const ACTIVE_STATUSES: readonly RunStatus[] = ['queued', 'running', 'waiting']
 export const isActiveStatus = (s: RunStatus): boolean => ACTIVE_STATUSES.includes(s)
@@ -583,39 +595,36 @@ function optionLabel(run: Pick<WorkflowRun, 'snapshot'>, nodeId: string, key: st
   return typeof label === 'string' && label.trim() ? label.trim() : undefined
 }
 
-const labelOf = (kind: string): string => (isNodeKind(kind) ? NODE_DEFS[kind].label : kind)
-
 export interface StepRow {
   index: number
   label: string
   mark: string
   tone: Tone
   result: string
+  /** Run handling: kept in the run's history but no longer counts: greyed and tagged */
+  setAside: boolean
+  /** Run handling: "Marked complete by you", "Retried by an agent"…; null when nobody acted on it by hand */
+  manual: string | null
+  /** Run handling: it offers an action (stepMenu): its ⋯ (where the server has workflowRunHandling) */
+  menu: boolean
 }
 
-/**
- * W8 (as the desktop's stepRows): a step's label; a node the run visits more than once (a loop) is labelled with its pass,
- * `<label> · pass N`, N its 1-based visit (stepRows counts the same way in one go)
- */
-function stepLabel(run: Pick<WorkflowRun, 'steps'>, index: number): string {
-  const s = run.steps[index]
-  const base = labelOf(s.kind)
-  const visits = run.steps.filter((x) => x.nodeId === s.nodeId).length
-  if (visits <= 1) return base
-  const pass = run.steps.slice(0, index + 1).filter((x) => x.nodeId === s.nodeId).length
-  return `${base} · pass ${pass}`
-}
-
-export function stepRows(run: Pick<WorkflowRun, 'wait' | 'steps' | 'snapshot'> & Partial<Pick<WorkflowRun, 'findings'>>): StepRow[] {
-  const visits = new Map<string, number>()
-  for (const s of run.steps) visits.set(s.nodeId, (visits.get(s.nodeId) ?? 0) + 1)
-  const seen = new Map<string, number>()
+export function stepRows(run: Pick<WorkflowRun, 'status' | 'wait' | 'steps' | 'snapshot'> & Partial<Pick<WorkflowRun, 'findings'>>): StepRow[] {
+  // W8 + run handling: a loop's passes count live records only, as the server's do (shared stepLabels)
+  const labels = stepLabels(run.steps)
   return run.steps.map((s, index) => {
-    const pass = (seen.get(s.nodeId) ?? 0) + 1
-    seen.set(s.nodeId, pass)
-    const label = (visits.get(s.nodeId) ?? 0) > 1 ? `${labelOf(s.kind)} · pass ${pass}` : labelOf(s.kind)
     const status = shownStepStatus(s, index === run.steps.length - 1 ? run.wait : undefined)
-    return { index, label, mark: stepMark(status), tone: toneOf(status), result: stepResult(run, index) }
+    const offers = stepActions(run, index)
+    return {
+      index,
+      label: labels[index],
+      mark: stepMark(status),
+      tone: toneOf(status),
+      result: stepResult(run, index),
+      setAside: s.setAside === true,
+      manual: s.manual ? manualText(s.manual) : null,
+      menu: offers.current || offers.runFrom
+    }
   })
 }
 
@@ -697,6 +706,10 @@ export interface StepSheet {
   findings: Array<{ severity: string; label: string; items: Array<FindingItem & { where: string }> }>
   /** W7b: "1 critical, 1 important"; null when none */
   findingsText: string | null
+  /** Run handling: kept in the run's history but no longer counts (SET_ASIDE_TEXT) */
+  setAside: boolean
+  /** Run handling: "Marked complete by you", "Retried by an agent"…; null when nobody acted on it by hand */
+  manual: string | null
 }
 
 /** The agent that answered: its record's session title, or "an agent" when only outputs.answeredBy says 'mcp' */
@@ -713,7 +726,7 @@ export function stepSheet(run: Pick<WorkflowRun, 'steps' | 'snapshot'> & Partial
   const by = s.kind === 'decide.request' && typeof s.outputs?.answeredBy === 'string' ? s.outputs.answeredBy : null
   const key = by !== null && typeof s.outputs?.answer === 'string' ? s.outputs.answer : null
   return {
-    label: stepLabel(run, index),
+    label: stepLabels(run.steps)[index],
     kind: s.kind,
     nodeId: s.nodeId,
     mark: stepMark(status),
@@ -730,7 +743,9 @@ export function stepSheet(run: Pick<WorkflowRun, 'steps' | 'snapshot'> & Partial
     sessionId: s.sessionId ?? null,
     childRunId: s.kind === 'action.runWorkflow' && typeof s.outputs?.runId === 'string' ? s.outputs.runId : null,
     findings: found ? findingGroups(found).map((g) => ({ ...g, items: g.items.map((i) => ({ ...i, where: findingLocation(i) })) })) : [],
-    findingsText: found && found.total > 0 ? findingsCountText(found) : null
+    findingsText: found && found.total > 0 ? findingsCountText(found) : null,
+    setAside: s.setAside === true,
+    manual: s.manual ? manualText(s.manual) : null
   }
 }
 
@@ -742,4 +757,71 @@ export function answerRefusal(err: unknown): string {
   if (text === 'already answered') return 'Someone already answered this'
   if (text.startsWith('the run already ')) return 'This run has already ended'
   return text
+}
+
+// ── Run handling (H3) ────────────────────────────────────────────────────────────────────────
+
+/** One item of a step's action sheet */
+export interface StepMenuItem {
+  what: StepAsk
+  /** "Mark complete" (one way out: sent at once), "Mark complete…", "Retry step…", "Fail step…", "Run from here…" */
+  label: string
+  danger: boolean
+}
+
+/** What record `index`'s action sheet offers (the desktop's ⋯ menu): empty when nothing */
+export function stepMenu(run: Pick<WorkflowRun, 'status' | 'steps' | 'snapshot'> & Partial<Pick<WorkflowRun, 'wait'>>, index: number): StepMenuItem[] {
+  const offers = stepActions(run, index)
+  const items: StepMenuItem[] = []
+  if (offers.current) {
+    const ports = completePorts(run, index)
+    if (ports.length > 0) items.push({ what: 'complete', label: ports.length > 1 ? `${STEP_ASK_WORDS.complete}…` : STEP_ASK_WORDS.complete, danger: false })
+    items.push({ what: 'retry', label: `${STEP_ASK_WORDS.retry}…`, danger: false }, { what: 'fail', label: `${STEP_ASK_WORDS.fail}…`, danger: true })
+  }
+  if (offers.runFrom) items.push({ what: 'runFrom', label: `${STEP_ASK_WORDS.runFrom}…`, danger: false })
+  return items
+}
+
+/** The six run-handling methods (capability workflowRunHandling); each answers {run} */
+export type HandMethod = 'workflowRun.pause' | 'workflowRun.resume' | 'workflowRun.completeStep' | 'workflowRun.failStep' | 'workflowRun.retryStep' | 'workflowRun.runFrom'
+
+/** A hand action to send: which, its method and params */
+export interface HandRequest {
+  what: 'pause' | 'resume' | StepAsk
+  method: HandMethod
+  params: MethodParamsV2[HandMethod]
+}
+
+export function pauseRequest(action: 'pause' | 'resume', projectId: string, runId: string): HandRequest {
+  return { what: action, method: action === 'pause' ? 'workflowRun.pause' : 'workflowRun.resume', params: { projectId, runId } }
+}
+
+const STEP_METHODS: Record<StepAsk, HandMethod> = { complete: 'workflowRun.completeStep', fail: 'workflowRun.failStep', retry: 'workflowRun.retryStep', runFrom: 'workflowRun.runFrom' }
+
+/** A step's action: `step` is the record's index in the run's steps; `port` only for Mark complete */
+export function stepRequest(what: StepAsk, projectId: string, runId: string, step: number, port?: string): HandRequest {
+  return { what, method: STEP_METHODS[what], params: { projectId, runId, step, ...(what === 'complete' && port !== undefined ? { port } : {}) } }
+}
+
+/**
+ * The run screen's Pause / Resume: on a running or waiting run (a queued one is cancelled instead), where the server
+ * handles runs; "Pausing…" / "Resuming…" while it is sent and the run shown hasn't caught up. Null: no button
+ */
+export function pauseControl(run: Pick<WorkflowRun, 'status'> & Partial<Pick<WorkflowRun, 'paused'>>, canHandle: boolean, sending: boolean): { action: 'pause' | 'resume'; label: string } | null {
+  if (!canHandle || (run.status !== 'running' && run.status !== 'waiting')) return null
+  if (run.paused) return { action: 'resume', label: sending ? 'Resuming…' : 'Resume' }
+  return { action: 'pause', label: sending ? 'Pausing…' : 'Pause' }
+}
+
+/**
+ * The run to show: `incoming`, unless it is an older copy of the run shown. That happens when a workflowRun.get sent
+ * before a hand action lands after the action's answer; showing it would bring back the old menu for a moment
+ */
+export function newerRun(shown: WorkflowRun | null, incoming: WorkflowRun): WorkflowRun {
+  return shown && shown.id === incoming.id && incoming.updatedAt < shown.updatedAt ? shown : incoming
+}
+
+/** The workflow's saved version, which Run from here takes (the run's own when the snapshot has no such workflow) */
+export function savedVersion(workflows: readonly Pick<Workflow, 'id' | 'version'>[] | undefined, run: Pick<WorkflowRun, 'workflowId' | 'workflowVersion'>): number {
+  return workflows?.find((w) => w.id === run.workflowId)?.version ?? run.workflowVersion
 }
