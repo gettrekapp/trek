@@ -1,0 +1,164 @@
+// The preview plugin's snapshot (hosted previews P2): the worktree as git sees it — tracked files and
+// untracked ones that aren't ignored, uncommitted changes included — written as a tar.gz with Node
+// streams (no shell tar, so it works on a Windows server too). Symlinks are stored as links, never
+// followed. A file git lists that is gone now (deleted, not yet committed) is skipped, and so is a
+// submodule (a directory). The gzip bytes are counted while writing and the write stops past the
+// cap. Long names and link targets go in PAX headers.
+import { createReadStream, createWriteStream, lstatSync, readlinkSync, rmSync, type Stats } from 'node:fs'
+import { once } from 'node:events'
+import { Transform } from 'node:stream'
+import { createGzip } from 'node:zlib'
+import { join } from 'node:path'
+import { pluginError } from '../../../src/shared/plugins/server.ts'
+
+export type Run = (command: string, args: readonly string[], options?: { maxBytes?: number; timeoutMs?: number }) => Promise<string>
+
+/** git's files for the worktree: tracked + untracked not ignored, sorted, no duplicates, '/'-separated */
+export async function listSnapshotFiles(run: Run, worktreePath: string): Promise<string[]> {
+  const out = await run('git', ['-C', worktreePath, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
+    maxBytes: 64 * 1024 * 1024,
+    timeoutMs: 60_000
+  })
+  return [...new Set(out.split('\0').filter(Boolean))].sort()
+}
+
+const kb = (n: number): string => `${Math.round(n / 1024)} KB`
+const mbOrKb = (n: number): string => (n >= 1024 * 1024 ? `${Math.round(n / (1024 * 1024))} MB` : kb(n))
+
+function octal(n: number, width: number): string {
+  return n.toString(8).padStart(width - 1, '0') + '\0'
+}
+
+function pax(records: Record<string, string>): Buffer {
+  let body = ''
+  for (const [k, v] of Object.entries(records)) {
+    const rest = ` ${k}=${v}\n`
+    let len = Buffer.byteLength(rest) + 1
+    while (String(len).length + Buffer.byteLength(rest) !== len) len = String(len).length + Buffer.byteLength(rest)
+    body += `${len}${rest}`
+  }
+  return Buffer.from(body, 'utf8')
+}
+
+function header(name: string, opts: { size: number; mode: number; mtime: number; type: '0' | '2' | 'x'; linkname?: string }): Buffer {
+  const h = Buffer.alloc(512, 0)
+  h.write(name.slice(0, 100), 0, 100, 'utf8')
+  h.write(octal(opts.mode & 0o7777, 8), 100, 8, 'ascii')
+  h.write(octal(0, 8), 108, 8, 'ascii')
+  h.write(octal(0, 8), 116, 8, 'ascii')
+  h.write(octal(opts.size, 12), 124, 12, 'ascii')
+  h.write(octal(Math.max(0, Math.floor(opts.mtime)), 12), 136, 12, 'ascii')
+  h.fill(' ', 148, 156)
+  h.write(opts.type, 156, 1, 'ascii')
+  if (opts.linkname) h.write(opts.linkname.slice(0, 100), 157, 100, 'utf8')
+  h.write('ustar\0', 257, 6, 'ascii')
+  h.write('00', 263, 2, 'ascii')
+  let sum = 0
+  for (const b of h) sum += b
+  h.write(sum.toString(8).padStart(6, '0') + '\0 ', 148, 8, 'ascii')
+  return h
+}
+
+const padTo512 = (n: number): Buffer => Buffer.alloc((512 - (n % 512)) % 512, 0)
+const ascii = (s: string): boolean => /^[\x20-\x7e]*$/.test(s)
+
+export interface SnapshotResult {
+  bytes: number
+  files: number
+}
+
+/** Writes `files` (relative to `root`) into `outFile` as a tar.gz; throws BAD_REQUEST reason too-large past `maxBytes` gzip bytes (the partial file removed). */
+export async function writeSnapshot(root: string, files: readonly string[], outFile: string, opts: { maxBytes: number }): Promise<SnapshotResult> {
+  let bytes = 0
+  let tooLarge = false
+  const counter = new Transform({
+    transform(chunk: Buffer, _enc, cb) {
+      bytes += chunk.length
+      if (bytes > opts.maxBytes) {
+        tooLarge = true
+        cb(new Error('too large'))
+        return
+      }
+      cb(null, chunk)
+    }
+  })
+  const gzip = createGzip({ level: 6 })
+  const out = createWriteStream(outFile, { mode: 0o600 })
+  gzip.pipe(counter).pipe(out)
+  let failure: Error | null = null
+  const fail = (e: Error) => {
+    failure ??= e
+  }
+  counter.on('error', fail)
+  out.on('error', fail)
+  gzip.on('error', fail)
+
+  const write = async (buf: Buffer): Promise<void> => {
+    if (failure) throw failure
+    if (!gzip.write(buf)) await Promise.race([once(gzip, 'drain'), once(counter, 'error'), once(out, 'error')])
+    if (failure) throw failure
+  }
+
+  let count = 0
+  try {
+    for (const rel of files) {
+      const abs = join(root, rel)
+      let st: Stats
+      try {
+        st = lstatSync(abs)
+      } catch {
+        continue // deleted since git listed it
+      }
+      const mtime = st.mtimeMs / 1000
+      if (st.isSymbolicLink()) {
+        const target = readlinkSync(abs)
+        await writeEntryHeader(write, rel, { size: 0, mode: 0o777, mtime, type: '2', linkname: target })
+        count++
+        continue
+      }
+      if (!st.isFile()) continue // a submodule's directory, a socket…
+      const mode = st.mode & 0o111 ? 0o755 : 0o644
+      await writeEntryHeader(write, rel, { size: st.size, mode, mtime, type: '0' })
+      let written = 0
+      for await (const chunk of createReadStream(abs)) {
+        const c = chunk as Buffer
+        const take = Math.min(c.length, st.size - written)
+        if (take > 0) await write(take === c.length ? c : c.subarray(0, take))
+        written += take
+        if (written >= st.size) break
+      }
+      if (written < st.size) await write(Buffer.alloc(st.size - written, 0)) // shrank while read
+      await write(padTo512(st.size))
+      count++
+    }
+    await write(Buffer.alloc(1024, 0))
+    gzip.end()
+    await once(out, 'close')
+    if (failure) throw failure
+    return { bytes, files: count }
+  } catch (err) {
+    gzip.destroy()
+    counter.destroy()
+    out.destroy()
+    rmSync(outFile, { force: true })
+    if (tooLarge) throw pluginError('BAD_REQUEST', `the snapshot is over ${mbOrKb(opts.maxBytes)} (gzip); add big folders to .gitignore`, { reason: 'too-large' })
+    throw err
+  }
+}
+
+async function writeEntryHeader(
+  write: (b: Buffer) => Promise<void>,
+  name: string,
+  opts: { size: number; mode: number; mtime: number; type: '0' | '2'; linkname?: string }
+): Promise<void> {
+  const needsPax = Buffer.byteLength(name) > 100 || !ascii(name) || (opts.linkname !== undefined && (Buffer.byteLength(opts.linkname) > 100 || !ascii(opts.linkname)))
+  if (needsPax) {
+    const records: Record<string, string> = { path: name }
+    if (opts.linkname !== undefined) records.linkpath = opts.linkname
+    const body = pax(records)
+    await write(header('PaxHeader', { size: body.length, mode: 0o644, mtime: opts.mtime, type: 'x' }))
+    await write(body)
+    await write(padTo512(body.length))
+  }
+  await write(header(name, opts))
+}
