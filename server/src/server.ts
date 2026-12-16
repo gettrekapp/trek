@@ -51,6 +51,7 @@ import { createPluginRegistry, type PluginRegistry, type PluginTerminalBackend }
 import { ServerLabelsService } from './serverLabels/service.ts'
 import { detectLabels, realProbeDeps } from './serverLabels/detect.ts'
 import { createSessionAccess } from './plugins/sessionAccess.ts'
+import { createFlowAccess, type FlowDispatch } from './plugins/flowAccess.ts'
 import { createAgentRegistry, type AgentRegistry } from './agents/registry.ts'
 import { DEFAULT_AGENT_ID } from '../../src/shared/plugins/agents.ts'
 import { pluginPathChecks } from './plugins/coreChecks.ts'
@@ -263,6 +264,9 @@ export function startServer(
     agentOn: (projectId, id) => agentsLate?.isOn(projectId, id) ?? false,
     recordStarted: (terminalId, projectId) => recordSessionStarted({ history, attribution: BY_TREK }, () => projects.require(projectId), terminalId)
   })
+  // Plugins' reads and adds of a project's Trek setup (learn plugin): its commands run once their context exists (below).
+  let flowDispatch: FlowDispatch | undefined
+  const flowAccess = createFlowAccess({ projects, dispatch: () => flowDispatch })
   const plugins: PluginRegistry | undefined = options.plugins
     ? createPluginRegistry({
         plugins: options.plugins.list,
@@ -285,7 +289,8 @@ export function startServer(
           if (workerId === undefined) return undefined
           return projects.require(projectId).workers?.find((w) => w.id === workerId)?.name ?? workerId
         },
-        sessionAccess
+        sessionAccess,
+        flowAccess
       })
     : undefined
   // Server labels (L): detected in memory (a pass now, not blocking start), custom tags in the config.
@@ -472,6 +477,9 @@ export function startServer(
     : undefined
   // Workflow automations start their runs through the engine
   automations.setWorkflows(workflows)
+  // Plugins' adds run the server's own commands as Trek, in the context MCP tools use (with the workflow engine)
+  const flowContext = { ...toolContext({ store, hub, projects, poller, sessions, machine: options.machine, prWatch, plugins, history, automations, activity, workflows, workflowRuns }), attribution: BY_TREK }
+  flowDispatch = (method, params) => dispatchV2(method, params, flowContext)
   if (workflows) {
     // Agent steps wait on their sessions' status; a session closed, or stopped by Trek, has ended. W6b: Promote steps
     // waiting for a main checkout look again when a worktree of its repository changes
