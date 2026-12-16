@@ -47,10 +47,17 @@ export const freePort = () =>
 
 export const hello = (token) => JSON.stringify({ type: 'hello', protocolVersion: 2, client: 'test', clientVersion: '0', token })
 
-/** The target service a worktree's container would publish, on 127.0.0.1 at a port the OS picks */
-async function startTarget() {
+/**
+ * The target service a worktree's container would publish, on 127.0.0.1 at a port the OS picks. POST /slow-count
+ * stops reading the body for `slowMs` first (TCP backpressure all the way back to the tunnel).
+ */
+async function startTarget(slowMs) {
   const server = createHttpServer((req, res) => {
-    if (req.method === 'POST' && req.url === '/count') {
+    if (req.method === 'POST' && (req.url === '/count' || req.url === '/slow-count')) {
+      if (req.url === '/slow-count') {
+        req.pause()
+        setTimeout(() => req.resume(), slowMs)
+      }
       let count = 0
       req.on('data', (chunk) => {
         count += chunk.length
@@ -93,9 +100,10 @@ async function startTarget() {
  * A server with one token and a project of one real repo, whose (fake) docker publishes the target's port under the
  * repo. `published`: the ports the fake docker lists (push to it to allow more). `tunnelConnect`: the server's
  * test-only connect. `local`: a Local server with phone access (its Tailscale address stood in for by 127.0.0.1)
- * and the `local` token.
+ * and the `local` token. `heartbeatMs`: the tunnels' ping interval (test-only). `slowMs`: how long the target's
+ * POST /slow-count stops reading. `lookups()`: how many times the fake docker was asked for its containers.
  */
-export async function startTunnelServer(t, { tunnelConnect, local = false } = {}) {
+export async function startTunnelServer(t, { tunnelConnect, local = false, heartbeatMs, slowMs = 1000 } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'trek-tunnel-')))
   const repo = join(dir, 'repos', 'a')
   mkdirSync(repo, { recursive: true })
@@ -110,11 +118,15 @@ export async function startTunnelServer(t, { tunnelConnect, local = false } = {}
   })
   let localToken = ''
   if (local) store.update((config) => { localToken = addToken(config, 'local') })
-  const target = await startTarget()
+  const target = await startTarget(slowMs)
   const published = [target.port]
+  let lookupCount = 0
   const machine = {
     stacks: { status: async () => ({ available: false, containers: 0, upRunning: false, stopping: false, hasAdmin: false, created: false }) },
-    publishedContainers: async () => [{ workingDir: repo, service: 'web', ports: [...published] }]
+    publishedContainers: async () => {
+      lookupCount += 1
+      return [{ workingDir: repo, service: 'web', ports: [...published] }]
+    }
   }
   const files = new ProjectStore(join(dir, 'projects'))
   let projects
@@ -129,6 +141,7 @@ export async function startTunnelServer(t, { tunnelConnect, local = false } = {}
       sweepStaleMoves: false,
       machine,
       ...(tunnelConnect ? { tunnelConnect } : {}),
+      ...(heartbeatMs ? { tunnelHeartbeatMs: heartbeatMs } : {}),
       ...(local ? { local: true, onStopRequest: () => {}, phoneAccess: { address: () => '127.0.0.1', recheckMs: 3_600_000 } } : {})
     }
   )
@@ -213,6 +226,7 @@ export async function startTunnelServer(t, { tunnelConnect, local = false } = {}
     targetPort: target.port,
     closeTarget: target.close,
     published,
+    lookups: () => lookupCount,
     open,
     tunnelPath,
     tunnel,

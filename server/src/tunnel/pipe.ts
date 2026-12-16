@@ -63,6 +63,8 @@ export function pipeTunnel(ws: WebSocket, tcp: Socket, early: Buffer[] = []): vo
     if (ws.bufferedAmount > TUNNEL_HIGH_WATER) waitForDrain()
   })
   ws.on('message', (raw: RawData, isBinary: boolean) => {
+    // Closing (revoked, or the other side ended): nothing more is piped
+    if (ws.readyState !== WebSocket.OPEN) return
     if (!isBinary) return end(1003, 'binary frames only')
     toTcp(rawBytes(raw))
   })

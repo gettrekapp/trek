@@ -4,7 +4,9 @@
 // bad token, an Origin header and the phone listener are refused; a revoked token closes a piped tunnel.
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { Socket } from 'node:net'
 import { freePort, hello, startTunnelServer, until } from './tunnelTestServer.mjs'
+import { TUNNEL_HIGH_WATER } from '../src/shared/tunnel.ts'
 
 const READY = '{"type":"ready"}'
 
@@ -144,4 +146,57 @@ test('the phone listener refuses tunnels (403), and its port is refused as a tar
   const toPhone = await tunnel(phonePort)
   assert.equal(await closeCode(toPhone), 4404)
   await app.request('phoneAccess.set', { enabled: false })
+})
+
+test('a request sent with the hello, before ready, is held and delivered', async (t) => {
+  const { open, tunnelPath, token, targetPort } = await startTunnelServer(t)
+  const s = open(tunnelPath(targetPort))
+  await s.opened
+  // Same tick: the server reads both in one go and must hold the request until TCP is up
+  s.ws.send(hello(token))
+  s.ws.send(Buffer.from(`GET / HTTP/1.1\r\nHost: early.localhost:${targetPort}\r\nConnection: close\r\n\r\n`))
+  await until(() => s.bytes().toString().includes(`host=early.localhost:${targetPort}`), 'the echoed host')
+  assert.equal(s.messages[0], READY)
+})
+
+test('more than the high water sent before TCP is up never arrives cut: piped whole, or closed 1009', async (t) => {
+  // TCP connects 300 ms late
+  const tunnelConnect = (port) => {
+    const tcp = new Socket()
+    setTimeout(() => tcp.connect(port, '127.0.0.1'), 300)
+    return tcp
+  }
+  const { open, tunnelPath, token, targetPort } = await startTunnelServer(t, { tunnelConnect })
+  const s = open(tunnelPath(targetPort))
+  await s.opened
+  const size = TUNNEL_HIGH_WATER + 4 * 262144
+  s.ws.send(hello(token))
+  s.ws.send(Buffer.from(`POST /count HTTP/1.1\r\nHost: x\r\nContent-Length: ${size}\r\nConnection: close\r\n\r\n`))
+  for (let sent = 0; sent < size; sent += 262144) s.ws.send(Buffer.alloc(262144, 97))
+  const [code] = await s.closed
+  const text = s.bytes().toString()
+  if (code === 1009) assert.equal(text, '', 'nothing piped before the 1009')
+  else assert.equal(text.slice(text.indexOf('\r\n\r\n') + 4), String(size))
+})
+
+test('a target that stops reading for a while still gets every byte, and the heartbeat does not cut the paused tunnel', async (t) => {
+  // Pings every 50 ms: without the pause rule, three unanswered ones (pongs unread while paused) would terminate it
+  const { tunnel } = await startTunnelServer(t, { heartbeatMs: 50, slowMs: 1000 })
+  const s = await tunnel()
+  await ready(s)
+  const size = 16 * 1024 * 1024
+  s.ws.send(Buffer.from(`POST /slow-count HTTP/1.1\r\nHost: x\r\nContent-Length: ${size}\r\nConnection: close\r\n\r\n`))
+  for (let sent = 0; sent < size; sent += 262144) s.ws.send(Buffer.alloc(262144, 97))
+  const [code] = await s.closed
+  const text = s.bytes().toString()
+  assert.equal(text.slice(text.indexOf('\r\n\r\n') + 4), String(size))
+  assert.equal(code, 1000)
+})
+
+test('a burst of tunnels to one worktree shares one allow-list lookup', async (t) => {
+  const { tunnel, lookups } = await startTunnelServer(t)
+  const before = lookups()
+  const all = await Promise.all(Array.from({ length: 6 }, () => tunnel()))
+  for (const s of all) await ready(s)
+  assert.equal(lookups() - before, 1)
 })

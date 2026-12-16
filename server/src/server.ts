@@ -43,6 +43,7 @@ import { startMcpListener, type McpListener } from './mcp/listener.ts'
 import { coreTools, createToolCaller, toolContext, type ToolCall, MCP_INSTRUCTIONS, MCP_TOOLS } from './mcp/tools.ts'
 import { createEventSink, worktreeTunnelPorts, type Machine } from './integrations/machineHandlers.ts'
 import { pipeTunnel, rawBytes } from './tunnel/pipe.ts'
+import { sharedLookup } from './tunnel/sharedLookup.ts'
 import {
   TUNNEL_CLOSE_BAD_REQUEST,
   TUNNEL_CLOSE_CONNECT_FAILED,
@@ -154,6 +155,8 @@ export interface ServerOptions {
   machine?: Machine
   /** Test-only: how the tunnel route connects to a port (default 127.0.0.1, then ::1) */
   tunnelConnect?: (port: number) => Socket
+  /** Test-only: the tunnels' ping interval (default HEARTBEAT_INTERVAL_MS) */
+  tunnelHeartbeatMs?: number
   /** Tests: stands in for the agents' skills (default: agentIntegrations of the server's agents) */
   integrations?: Integrations
   /** The pull request watch (5c-1): how often it polls through the plugins' PR providers; without it (or without `plugins`) no PR is watched */
@@ -682,7 +685,10 @@ export function startServer(
     }
     for (const [ws, hash] of streamAuthed) {
       if (active.has(hash)) continue
-      console.warn('[auth] token revoked; closing its plugin stream')
+      const tunnel = tunnelSockets.has(ws)
+      console.warn(`[auth] token revoked; closing its ${tunnel ? 'tunnel' : 'plugin stream'}`)
+      // A tunnel paused for backpressure would not read the close handshake's answer
+      if (tunnel) ws.resume()
       closeRevoked(ws, 'token revoked')
     }
   }
@@ -803,6 +809,13 @@ export function startServer(
    * Remote stack port forwarding's tunnels (`/_tunnel`): the desktop app's, never a browser page's, so any Origin
    * at all is refused (with or without the web client), and they sign in with a token only, never the web cookie.
    */
+  /** Open tunnel sockets (for the revoke loop's words and its resume) */
+  const tunnelSockets = new WeakSet<WebSocket>()
+  /** The allow-list lookup, shared by the tunnels a page opens at once (each would run `docker ps`) */
+  const tunnelPortsOf = sharedLookup<TunnelPort[]>((key) => {
+    const [projectId, worktreeId] = key.split('\0')
+    return options.machine ? worktreeTunnelPorts({ projects, store, machine: options.machine }, { projectId, worktreeId }) : Promise.resolve([])
+  })
   const tunnelWss = new WebSocketServer({
     noServer: true,
     maxPayload: TUNNEL_MAX_FRAME,
@@ -963,7 +976,8 @@ export function startServer(
    * binary frames are piped to 127.0.0.1:<port> (one retry on [::1] when refused). Its token revoked, it closes.
    */
   const acceptTunnel = (ws: WebSocket, req: IncomingMessage, url: URL): void => {
-    const stopHeartbeat = startHeartbeat(ws)
+    tunnelSockets.add(ws)
+    const stopHeartbeat = startHeartbeat(ws, undefined, { intervalMs: options.tunnelHeartbeatMs ?? HEARTBEAT_INTERVAL_MS, quietWhilePaused: true })
     const target = parseTunnelQuery(url.searchParams)
     let state: 'hello' | 'rejected' | 'connecting' | 'piped' | 'closed' = 'hello'
     let rejectTimer: NodeJS.Timeout | undefined
@@ -982,7 +996,7 @@ export function startServer(
     const connectTo = async (port: number): Promise<void> => {
       let allowed: TunnelPort[] = []
       try {
-        allowed = options.machine && target ? await worktreeTunnelPorts({ projects, store, machine: options.machine }, target) : []
+        allowed = target ? await tunnelPortsOf(`${target.projectId}\0${target.worktreeId}`) : []
       } catch {
         allowed = []
       }
@@ -997,6 +1011,7 @@ export function startServer(
       const attach = (tcp: Socket, retry: (() => Socket) | null): void => {
         tcp.once('connect', () => {
           if (state !== 'connecting' || ws.readyState !== WebSocket.OPEN || !streamAuthed.has(ws)) return void tcp.destroy()
+          tcp.setNoDelay(true)
           state = 'piped'
           ws.off('message', onMessage)
           // It resumes the socket (paused since the hello) unless TCP is already full
@@ -1606,7 +1621,11 @@ export function startServer(
       ws.close(1001, 'server shutting down')
     }
     for (const ws of streamWss.clients) ws.close(1001, 'server shutting down')
-    for (const ws of tunnelWss.clients) ws.close(1001, 'server shutting down')
+    for (const ws of tunnelWss.clients) {
+      // A paused tunnel (backpressure) would not read the close handshake's answer
+      ws.resume()
+      ws.close(1001, 'server shutting down')
+    }
     // After the loop above, so a phone gets the same frames as everyone else before its listener ends.
     phoneListener?.stop()
     wss.close()
@@ -1620,20 +1639,27 @@ export function startServer(
 }
 
 /**
- * Pings the socket every HEARTBEAT_INTERVAL_MS and terminates it after more than two pings go unanswered;
- * `onPong` hears each answer. Returns the stop, for the socket's close.
+ * Pings the socket every HEARTBEAT_INTERVAL_MS (or `intervalMs`) and terminates it after more than two pings go
+ * unanswered; `onPong` hears each answer. `quietWhilePaused`: no pings, and no count, while the socket is paused.
+ * Returns the stop, for the socket's close.
  */
-function startHeartbeat(ws: WebSocket, onPong?: () => void): () => void {
+function startHeartbeat(ws: WebSocket, onPong?: () => void, { intervalMs = HEARTBEAT_INTERVAL_MS, quietWhilePaused = false } = {}): () => void {
   let missedPongs = 0
   const heartbeat = setInterval(() => {
     if (ws.readyState !== WebSocket.OPEN) return
+    // `quietWhilePaused` (tunnels): a socket paused for backpressure reads no pongs; it is not dead. Counting starts
+    // again once it reads.
+    if (quietWhilePaused && ws.isPaused) {
+      missedPongs = 0
+      return
+    }
     missedPongs += 1
     if (missedPongs > 2) {
       ws.terminate()
       return
     }
     ws.ping()
-  }, HEARTBEAT_INTERVAL_MS)
+  }, intervalMs)
   ws.on('pong', () => {
     missedPongs = 0
     onPong?.()
