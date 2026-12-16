@@ -6,7 +6,7 @@ import { previewLifecycle } from './lifecycle.ts'
 import { PreviewService } from './service.ts'
 import { PREVIEW_INSTRUCTIONS, previewTools } from './tools.ts'
 
-export function setupPreview(host: ServerPluginHost, options: { sleep?: (ms: number) => Promise<void> } = {}): PluginInstance {
+export function setupPreview(host: ServerPluginHost, options: { sleep?: (ms: number, signal?: AbortSignal) => Promise<void> } = {}): PluginInstance {
   const svc = new PreviewService(host)
   return {
     handlers: previewHandlers(host, svc),

@@ -14,6 +14,21 @@ export const PREVIEW_INSTRUCTIONS =
 
 const WAIT_STEP_MS = 5000
 const WAIT_MAX_MS = 15 * 60_000
+/** Polls in a row the cloud may be unreachable before the wait ends */
+const WAIT_OFFLINE_POLLS = 3
+
+/** Resolves after `ms`, or at once when `signal` aborts */
+const sleepFor = (ms: number, signal?: AbortSignal): Promise<void> =>
+  new Promise<void>((resolve) => {
+    if (signal?.aborted) return resolve()
+    const done = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', done)
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    signal?.addEventListener('abort', done, { once: true })
+  })
 
 const schema = (extra: Record<string, unknown> = {}) => ({
   type: 'object',
@@ -28,10 +43,10 @@ const schema = (extra: Record<string, unknown> = {}) => ({
 export function previewTools(deps: {
   host: Pick<ServerPluginHost, 'session' | 'worktrees'>
   svc: Pick<PreviewService, 'deploy' | 'status' | 'logTail' | 'delete'>
-  sleep?: (ms: number) => Promise<void>
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
 }): PluginMcpTool[] {
   const { host, svc } = deps
-  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
+  const sleep = deps.sleep ?? sleepFor
 
   const worktreeOf = (projectId: string, args: Record<string, unknown>): string => {
     if (typeof args.worktree === 'string' && args.worktree.trim()) {
@@ -53,8 +68,8 @@ export function previewTools(deps: {
     return worktreeId
   }
 
-  const view = async (projectId: string, worktreeId: string) => {
-    const s = await svc.status(projectId, worktreeId)
+  const view = async (projectId: string, worktreeId: string, known?: Awaited<ReturnType<PreviewService['status']>>) => {
+    const s = known ?? (await svc.status(projectId, worktreeId))
     const logTail = s.state === 'none' ? [] : await svc.logTail(projectId, worktreeId).catch(() => [])
     return { state: s.state, ...(s.url ? { url: s.url } : {}), ...(s.error ? { error: s.error } : {}), logTail }
   }
@@ -73,10 +88,21 @@ export function previewTools(deps: {
         const { deployId, url } = await svc.deploy(ctx.projectId, worktreeId)
         if (args.wait !== true) return { deployId, url }
         const started = Date.now()
+        let state: string = 'building'
+        let offline = 0
         for (;;) {
-          await sleep(WAIT_STEP_MS)
-          const s = await svc.status(ctx.projectId, worktreeId)
-          if (s.state !== 'building' && s.state !== 'creating') return { deployId, ...(await view(ctx.projectId, worktreeId)), url: s.url ?? url }
+          await sleep(WAIT_STEP_MS, ctx.signal)
+          if (ctx.signal?.aborted) return { deployId, url, state, note: 'stopped waiting' }
+          let s: Awaited<ReturnType<PreviewService['status']>>
+          try {
+            s = await svc.status(ctx.projectId, worktreeId)
+          } catch (err) {
+            return { deployId, url, error: err instanceof Error ? err.message : String(err) }
+          }
+          state = s.state
+          offline = s.state === 'offline' ? offline + 1 : 0
+          const ended = s.state === 'offline' ? offline >= WAIT_OFFLINE_POLLS : s.state !== 'building' && s.state !== 'creating'
+          if (ended) return { deployId, ...(await view(ctx.projectId, worktreeId, s)), url: s.url ?? url }
           if (Date.now() - started > WAIT_MAX_MS) return { deployId, url, state: s.state, note: 'still building after 15 minutes; follow it with get_preview' }
         }
       }

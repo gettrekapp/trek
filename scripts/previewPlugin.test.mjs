@@ -132,6 +132,56 @@ test('deploy_preview wait: polls until it is no longer building; the final state
   assert.deepEqual(sleeps, [5000, 5000])
 })
 
+import { previewTools } from '../plugins/preview/server/tools.ts'
+
+/** deploy_preview over a stub service whose status answers `states` in turn (an Error is thrown) */
+function stubDeploy(states, { sleep } = {}) {
+  const polls = []
+  const svc = {
+    deploy: async () => ({ deployId: 'd1', url: 'https://u.test' }),
+    status: async () => {
+      const next = states[Math.min(polls.length, states.length - 1)]
+      polls.push(next)
+      if (next instanceof Error) throw next
+      return { state: next, url: 'https://u.test', ...(next === 'offline' ? { error: 'down' } : {}) }
+    },
+    logTail: async () => ['tail'],
+    delete: async () => {}
+  }
+  const host = { worktrees: () => [{ id: 'w', repoId: 'r', repoPath: '/r', path: '/r', branch: 'main', present: true }], session: () => ({ worktreeId: 'w' }) }
+  const tool = previewTools({ host, svc, sleep: sleep ?? (async () => {}) }).find((x) => x.definition.name === 'deploy_preview')
+  return { tool, polls }
+}
+
+test('deploy_preview wait: stops when the call is aborted', async () => {
+  const ac = new AbortController()
+  const seen = []
+  const { tool, polls } = stubDeploy(['building'], { sleep: async (ms, signal) => {
+    seen.push(signal)
+    if (seen.length === 2) ac.abort()
+  } })
+  const res = await tool.call({ worktree: 'w', wait: true }, { projectId: 'p', signal: ac.signal })
+  assert.deepEqual(res, { deployId: 'd1', url: 'https://u.test', state: 'building', note: 'stopped waiting' })
+  assert.equal(seen[0], ac.signal, 'the signal reaches sleep')
+  assert.equal(polls.length, 1)
+})
+
+test('deploy_preview wait: a status error answers it instead of throwing', async () => {
+  const { tool } = stubDeploy(['building', new Error('boom')])
+  assert.deepEqual(await tool.call({ worktree: 'w', wait: true }, { projectId: 'p' }), { deployId: 'd1', url: 'https://u.test', error: 'boom' })
+})
+
+test('deploy_preview wait: offline is retried up to 3 polls in a row', async () => {
+  const back = stubDeploy(['offline', 'offline', 'building', 'offline', 'offline', 'live'])
+  const res = await back.tool.call({ worktree: 'w', wait: true }, { projectId: 'p' })
+  assert.equal(res.state, 'live')
+  assert.equal(back.polls.length, 6)
+  const gone = stubDeploy(['offline'])
+  const res2 = await gone.tool.call({ worktree: 'w', wait: true }, { projectId: 'p' })
+  assert.deepEqual([res2.state, res2.error], ['offline', 'down'])
+  assert.equal(gone.polls.length, 3)
+})
+
 test('bot tiers: deploy and get ask, delete never', () => {
   assert.ok(ALWAYS_ASK_TOOLS.has('deploy_preview') && ALWAYS_ASK_TOOLS.has('get_preview'))
   assert.ok(NEVER_TOOLS.has('delete_preview'))
