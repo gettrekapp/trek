@@ -2,7 +2,8 @@
 // branch against trek-cloud. One deploy at a time per branch on this server (CONFLICT busy), settings
 // and account checked before anything reaches the cloud, the snapshot written to a temp file and
 // removed after. Cloud errors become plugin errors (Decisions 2); a NOT_FOUND for a recorded
-// environment means the cloud deleted it (its TTL): the record is forgotten.
+// environment (confirmed with its status when a deploy meets one) means the cloud deleted it (its
+// TTL): the record is forgotten. A delete and a deploy never run at once on a branch.
 import { randomBytes } from 'node:crypto'
 import { rmSync } from 'node:fs'
 import { pluginError, type PluginWorktree, type ServerPluginHost } from '../../../src/shared/plugins/server.ts'
@@ -171,6 +172,7 @@ export class PreviewService {
           } catch (err) {
             if (!(existing && err instanceof CloudError && err.code === 'NOT_FOUND')) throw err
             if ((this.#generation.get(lock) ?? 0) !== generation) throw err // deleted on purpose meanwhile
+            if (!(await this.#environmentGone(client, existing.environmentId))) throw err // a snapshot or deploy NOT_FOUND
             this.records.forget(key, existing.environmentId) // the cloud deleted it (TTL): start over once
             return await attempt(await create())
           }
@@ -182,6 +184,16 @@ export class PreviewService {
       }
     } finally {
       this.#busy.delete(lock)
+    }
+  }
+
+  /** True only when the cloud says the environment itself is gone */
+  async #environmentGone(client: CloudClient, environmentId: string): Promise<boolean> {
+    try {
+      await client.status(environmentId)
+      return false
+    } catch (err) {
+      return err instanceof CloudError && err.code === 'NOT_FOUND'
     }
   }
 

@@ -89,3 +89,13 @@ test('timeouts: create and deploy have their own (3 min by default), injectable;
   assert.match(env.id, /^e/)
   assert.equal(cloud.envs.size, 2, 'the timed-out create still made its environment in the cloud')
 })
+
+test('deploy with an unknown snapshotId is NOT_FOUND "no snapshot <id>", as the real cloud answers', async (t) => {
+  const cloud = await fake(t)
+  const c = new CloudClient({ url: cloud.url, key: cloud.key })
+  const env = await c.create({ label: 'x', size: 'shared-1x' })
+  await assert.rejects(
+    c.deploy(env.id, { snapshotId: 'snope', composeFiles: ['c.yml'], service: 'web', port: 80, env: {} }),
+    (e) => e instanceof CloudError && e.code === 'NOT_FOUND' && e.status === 404 && e.message === 'no snapshot snope'
+  )
+})

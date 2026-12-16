@@ -261,3 +261,16 @@ test("status: a late NOT_FOUND for an old environment doesn't forget a newer rec
   await pending
   assert.equal(s.svc.recordOf('p', s.wt).environmentId, 'e-newer')
 })
+
+test("deploy: a NOT_FOUND that isn't the environment (a lost snapshot) doesn't make a new environment", async (t) => {
+  const s = await setup(t)
+  await s.svc.deploy('p', s.wt.id)
+  const envId = [...s.cloud.envs.keys()][0]
+  s.cloud.finish(envId, 'live')
+  s.cloud.loseSnapshots(true)
+  const r = await s.codeOf(s.svc.deploy('p', s.wt.id))
+  assert.equal(r.code, 'NOT_FOUND')
+  assert.match(r.message, /^no snapshot /)
+  assert.deepEqual([...s.cloud.envs.keys()], [envId])
+  assert.equal(s.svc.recordOf('p', s.wt).environmentId, envId)
+})

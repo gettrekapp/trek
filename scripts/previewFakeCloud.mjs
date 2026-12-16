@@ -20,6 +20,7 @@ export async function startFakeCloud({ key = 'test-key-123', maxSnapshotBytes = 
   const envs = new Map()
   const calls = []
   let hung = null
+  let lose = false
   let n = 0
   const id = (p) => `${p}${(++n).toString(36).padStart(8, '0')}`
   const send = (res, status, body) => {
@@ -93,15 +94,16 @@ export async function startFakeCloud({ key = 'test-key-123', maxSnapshotBytes = 
         if (Number.isFinite(len) && len > maxSnapshotBytes) return fail(res, 413, 'TOO_LARGE', `snapshot is over ${maxSnapshotBytes} bytes`)
         const body = await readBody(req, maxSnapshotBytes)
         const sid = id('s')
-        e.snapshots.set(sid, body)
+        if (!lose) e.snapshots.set(sid, body)
         return send(res, 201, { snapshotId: sid, bytes: body.length })
       }
       if ((m = /^\/v1\/environments\/([^/]+)\/deploys$/.exec(path)) && req.method === 'POST') {
         const e = envs.get(m[1])
         if (!e) return fail(res, 404, 'NOT_FOUND', `no environment ${m[1]}`)
-        if (e.deploys.at(-1)?.state === 'building') return fail(res, 409, 'BUSY', 'a deploy is already running')
         const b = JSON.parse((await readBody(req, 1e6)).toString() || '{}')
-        if (!e.snapshots.has(b.snapshotId)) return fail(res, 400, 'BAD_REQUEST', 'unknown snapshotId')
+        if (typeof b.snapshotId !== 'string' || !b.snapshotId) return fail(res, 400, 'BAD_REQUEST', 'snapshotId is required')
+        if (!e.snapshots.has(b.snapshotId)) return fail(res, 404, 'NOT_FOUND', `no snapshot ${b.snapshotId}`)
+        if (e.deploys.at(-1)?.state === 'building') return fail(res, 409, 'BUSY', 'a deploy is already running')
         const d = { id: id('d'), state: 'building', startedAt: Date.now(), finishedAt: null, request: b, lines: [] }
         e.deploys.push(d)
         e.state = 'building'
@@ -145,6 +147,10 @@ export async function startFakeCloud({ key = 'test-key-123', maxSnapshotBytes = 
     /** Makes a route ('deploy', 'create', …) never answer nor act; null undoes it */
     hang(route) {
       hung = route
+    },
+    /** While on, uploads answer a snapshotId but keep nothing (a deploy then meets "no snapshot") */
+    loseSnapshots(on) {
+      lose = on
     },
     sleep(envId) {
       envs.get(envId).sleeping = true
