@@ -147,7 +147,7 @@ export class PreviewService {
             if (!started) throw err
             deployId = started
           }
-          this.records.update(key, { lastDeployId: deployId, lastDeployAt: Date.now(), lastSnapshotBytes: snap.bytes })
+          this.records.update(key, { lastDeployId: deployId, lastDeployAt: Date.now(), lastSnapshotBytes: snap.bytes }, record.environmentId)
           return { deployId, url: record.url }
         }
         const create = async (): Promise<PreviewRecord> => {
@@ -171,7 +171,7 @@ export class PreviewService {
           } catch (err) {
             if (!(existing && err instanceof CloudError && err.code === 'NOT_FOUND')) throw err
             if ((this.#generation.get(lock) ?? 0) !== generation) throw err // deleted on purpose meanwhile
-            this.records.forget(key) // the cloud deleted it (TTL): start over once
+            this.records.forget(key, existing.environmentId) // the cloud deleted it (TTL): start over once
             return await attempt(await create())
           }
         } catch (err) {
@@ -212,7 +212,7 @@ export class PreviewService {
     } catch (err) {
       if (err instanceof CloudError) {
         if (err.code === 'NOT_FOUND') {
-          this.records.forget(key)
+          this.records.forget(key, record.environmentId)
           return { state: 'none' }
         }
         if (err.code === 'UNAUTHORIZED') return { state: 'signed-out', ...base }
@@ -272,7 +272,7 @@ export class PreviewService {
       } catch (err) {
         if (!(err instanceof CloudError && err.code === 'NOT_FOUND')) throw mapCloudError(err)
       }
-      this.records.forget(key)
+      this.records.forget(key, record.environmentId)
     } finally {
       this.#busy.delete(lock)
     }

@@ -58,17 +58,20 @@ export class RecordStore {
     this.#write(data)
   }
 
-  update(k: RecordKey, patch: Partial<PreviewRecord>): void {
+  /** Patches the record; with `environmentId`, only while the record still names that environment */
+  update(k: RecordKey, patch: Partial<PreviewRecord>, environmentId?: string): void {
     const data = this.#read()
     const cur = data.records[keyOf(k)]
-    if (!cur) return
+    if (!cur || (environmentId !== undefined && cur.environmentId !== environmentId)) return
     data.records[keyOf(k)] = { ...cur, ...patch }
     this.#write(data)
   }
 
-  forget(k: RecordKey): void {
+  /** Drops the record; with `environmentId`, only while the record still names that environment */
+  forget(k: RecordKey, environmentId?: string): void {
     const data = this.#read()
-    if (!(keyOf(k) in data.records)) return
+    const cur = data.records[keyOf(k)]
+    if (!cur || (environmentId !== undefined && cur.environmentId !== environmentId)) return
     delete data.records[keyOf(k)]
     this.#write(data)
   }

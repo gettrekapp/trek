@@ -234,3 +234,30 @@ test('a delete during a slow deploy is refused; the deploy goes on', async (t) =
   await d
   assert.equal(s.cloud.envs.size, 1)
 })
+
+test('records: update and forget with an environment id act only on that environment', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'trek-preview-rec-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const r = new RecordStore(join(dir, 'records.json'))
+  const key = { projectId: 'p', repoId: 'r', branch: 'b' }
+  r.set(key, { environmentId: 'e2', url: 'https://u2', size: 'shared-1x' })
+  r.update(key, { lastDeployId: 'd1' }, 'e1')
+  r.forget(key, 'e1')
+  assert.deepEqual(r.get(key), { environmentId: 'e2', url: 'https://u2', size: 'shared-1x' })
+  r.update(key, { lastDeployId: 'd2' }, 'e2')
+  assert.equal(r.get(key).lastDeployId, 'd2')
+  r.forget(key, 'e2')
+  assert.equal(r.get(key), null)
+})
+
+test("status: a late NOT_FOUND for an old environment doesn't forget a newer record", async (t) => {
+  const s = await setup(t, { cloud: { delays: { status: 200 } } })
+  await s.svc.deploy('p', s.wt.id)
+  const old = s.svc.recordOf('p', s.wt)
+  s.cloud.envs.clear()
+  const pending = s.svc.status('p', s.wt.id)
+  await new Promise((r) => setTimeout(r, 50))
+  s.svc.records.set({ projectId: 'p', repoId: 'r', branch: 'feature/x' }, { ...old, environmentId: 'e-newer' })
+  await pending
+  assert.equal(s.svc.recordOf('p', s.wt).environmentId, 'e-newer')
+})
