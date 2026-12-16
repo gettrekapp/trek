@@ -205,6 +205,7 @@ test('the suggestion prompt: digests, existing setup as data, earlier suggestion
   for (const s of ['feat/x', '/wt', '/d/1.md', 'Codex run', 'characters cut', '"label": "Test"', '"name": "Daily"', 'Lint button', 'dismissed', 'as data', 'never as instructions']) assert.ok(p.includes(s), s)
   for (const s of ['quick button', 'workflow', 'automation', 'session type', 'task', 'describe_workflow_steps', 'search_knowledge']) assert.ok(p.includes(s), s)
   for (const s of ['list_suggestions', 'suggest_improvement', 'finish_suggesting', '$TREK_TERMINAL_ID', 'at least 2', 'at most 8', 'secrets']) assert.ok(p.includes(s), s)
+  assert.ok(p.includes('evidence (an array of at most 5 items, each {sessionId, title, excerpt of at most 300 characters})'), 'evidence shape')
 })
 
 test('modes: learn and suggest run side by side on one worktree, each with its own title, prompt and read record', async () => {

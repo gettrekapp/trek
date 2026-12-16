@@ -8,6 +8,7 @@ import { createSuggestionStore } from './suggestionStore.ts'
 import { createPasses } from './passes.ts'
 import { learnHandlers } from './handlers.ts'
 import { learnTools, LEARN_MCP_INSTRUCTIONS } from './tools.ts'
+import { suggestTools } from './suggestTools.ts'
 import { learningPrompt } from './prompt.ts'
 import { suggestionPrompt } from './suggestionPrompt.ts'
 
@@ -39,7 +40,7 @@ export function setupLearn(host: ServerPluginHost): PluginInstance {
   })
   return {
     handlers: learnHandlers({ host, store, passes }),
-    mcpTools: learnTools({ host, store, passes }),
+    mcpTools: [...learnTools({ host, store, passes }), ...suggestTools({ host, suggestions, passes })],
     mcpInstructions: LEARN_MCP_INSTRUCTIONS,
     dispose: () => passes.dispose()
   }

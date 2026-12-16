@@ -1,5 +1,5 @@
-// scripts/learnPlugin.test.mjs — the learn plugin's server half: learn.* handlers, its four MCP tools (only a
-// running Learn session writes), registration after github, the bot's tiers for its tools, and its tools
+// scripts/learnPlugin.test.mjs — the learn plugin's server half: learn.* handlers, its MCP tools (only a running
+// Learn session writes knowledge, only a running suggestion session suggests), registration after github, the bot's tiers for its tools, and its tools
 // listed over trek-dev only in projects where it is on (it is off by default).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -23,7 +23,7 @@ const tempDir = (t) => {
 }
 
 // A fake host for setup() (campsitePlugin.test.mjs style), with the session methods.
-function fakeHost(dir, { enabled = true, sessionOf, startGlobalSession, emitted = [] } = {}) {
+function fakeHost(dir, { enabled = true, sessionOf, startGlobalSession, emitted = [], added = [] } = {}) {
   writeFileSync(join(dir, 't1.jsonl'), 'raw')
   return {
     id: 'learn',
@@ -37,6 +37,11 @@ function fakeHost(dir, { enabled = true, sessionOf, startGlobalSession, emitted 
     agentTranscript: async () => ({ provider: 'claude', file: join(dir, 't1.jsonl'), digest: (t) => t }),
     startGlobalSession: startGlobalSession ?? (() => ({ terminalId: 'learn-1' })),
     projectFlow: () => ({ quickButtons: { worktree: [], global: [] }, sessionTypes: [], automations: [], workflows: [], tasks: [] }),
+    addWorkflow: async (projectId, w) => (added.push(['workflow', projectId, w]), { id: 'wf1', name: w.name, steps: w.nodes?.length ?? 0, problems: [] }),
+    addQuickButton: async (projectId, p) => (added.push(['quick-button', projectId, p]), { id: 'qb1' }),
+    addAutomation: async (projectId, p) => (added.push(['automation', projectId, p]), { id: 'au1' }),
+    addSessionType: async (projectId, p) => (added.push(['session-type', projectId, p]), { id: 'st1' }),
+    addTask: async (projectId, p) => (added.push(['task', projectId, p]), { id: 'tk1' }),
     log: { info() {}, warn() {} }
   }
 }
@@ -50,7 +55,7 @@ const call = (instance, name, args, projectId = 'p1') => instance.mcpTools.find(
 test('tools: only the Learn session writes; reads find what it wrote; finish marks learned', async (t) => {
   const emitted = []
   const instance = setup(t, fakeHost(tempDir(t), { emitted }))
-  assert.deepEqual(instance.mcpTools.map((tool) => tool.definition.name).sort(), ['finish_learning', 'get_knowledge', 'save_knowledge', 'search_knowledge'])
+  assert.deepEqual(instance.mcpTools.map((tool) => tool.definition.name).sort(), ['finish_learning', 'finish_suggesting', 'get_knowledge', 'list_suggestions', 'save_knowledge', 'search_knowledge', 'suggest_improvement'])
   assert.match(instance.mcpInstructions, /search_knowledge/)
   await assert.rejects(async () => call(instance, 'save_knowledge', { terminalId: 'other', kind: 'decision', title: 'T', body: 'B' }), (e) => e.code === 'BAD_REQUEST' && /Learn session/.test(e.message))
   await assert.rejects(async () => call(instance, 'finish_learning', { terminalId: 'other', summary: 'x' }), (e) => e.code === 'BAD_REQUEST' && /Learn session/.test(e.message))
@@ -155,6 +160,7 @@ test('registered right after github; bot: writes never', () => {
   const ids = BUILTIN_SERVER_PLUGINS.map((p) => p.manifest.id)
   assert.equal(ids.indexOf('learn'), ids.indexOf('github') + 1)
   assert.ok(NEVER_TOOLS.has('save_knowledge') && NEVER_TOOLS.has('finish_learning'))
+  assert.ok(['list_suggestions', 'suggest_improvement', 'finish_suggesting'].every((t) => NEVER_TOOLS.has(t)))
 })
 
 test('learn MCP: its tools are listed over trek-dev only where Learn is on (off by default)', async (t) => {
@@ -177,10 +183,50 @@ test('learn MCP: its tools are listed over trek-dev only where Learn is on (off 
   const mcp = (projectId) => ({ serverVersion: 'test', ...mcpContext(projectId, core, registry, MCP_TOOLS) })
   const rpc = async (projectId, method, params) => (await handleMcpBody(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), mcp(projectId))).json.result
   const names = async (projectId) => (await rpc(projectId, 'tools/list', {})).tools.map((tool) => tool.name)
-  const learnTools = ['search_knowledge', 'get_knowledge', 'save_knowledge', 'finish_learning']
+  const learnTools = ['search_knowledge', 'get_knowledge', 'save_knowledge', 'finish_learning', 'list_suggestions', 'suggest_improvement', 'finish_suggesting']
   assert.deepEqual((await names('on')).filter((n) => learnTools.includes(n)).sort(), [...learnTools].sort())
   assert.equal((await names('off')).some((n) => learnTools.includes(n)), false)
   assert.match((await rpc('on', 'initialize', {})).instructions, /search_knowledge/)
   const searched = await rpc('on', 'tools/call', { name: 'search_knowledge', arguments: { query: 'sqlite' } })
   assert.deepEqual(searched, { content: [{ type: 'text', text: JSON.stringify([], null, 2) }], isError: false })
+})
+
+test('suggestion tools: only a suggestion session; drafts stored open, a workflow saved off at once; finish counts', async (t) => {
+  const emitted = []
+  const added = []
+  const instance = setup(t, fakeHost(tempDir(t), { emitted, added }))
+  const ctx = { projectId: 'p1', caller: '' }
+  const ev = [{ sessionId: 't1', title: 'One', excerpt: 'run npm test' }]
+  const qbArgs = { target: 'quick-button', title: 'Run the tests', why: 'Typed twice.', evidence: ev, draft: { list: 'worktree', label: 'Test', text: 'npm test' } }
+  await assert.rejects(async () => call(instance, 'suggest_improvement', { terminalId: 'other', ...qbArgs }), (e) => e.code === 'BAD_REQUEST' && /suggestion session/.test(e.message))
+  await assert.rejects(async () => call(instance, 'list_suggestions', { terminalId: 'other' }), (e) => e.code === 'BAD_REQUEST' && /suggestion session/.test(e.message))
+  await assert.rejects(async () => call(instance, 'finish_suggesting', { terminalId: 'other', summary: 'x' }), (e) => e.code === 'BAD_REQUEST' && /suggestion session/.test(e.message))
+  // A Learn session is not a suggestion session, and the other way round
+  await instance.handlers.start({ projectId: 'p1', worktreeId: 'w1' }, ctx)
+  await assert.rejects(async () => call(instance, 'suggest_improvement', { terminalId: 'learn-1', ...qbArgs }), (e) => /suggestion session/.test(e.message))
+  await call(instance, 'finish_learning', { terminalId: 'learn-1', summary: 'none' })
+  const s = await instance.handlers.suggest({ projectId: 'p1', worktreeId: 'w1' }, ctx)
+  assert.equal(s.started, true)
+  await assert.rejects(async () => call(instance, 'save_knowledge', { terminalId: s.terminalId, kind: 'decision', title: 'T', body: 'B' }), (e) => /Learn session/.test(e.message))
+  const qb = await call(instance, 'suggest_improvement', { terminalId: s.terminalId, ...qbArgs })
+  assert.deepEqual([qb.status, typeof qb.id], ['open', 'string'])
+  assert.deepEqual(emitted.at(-1), ['p1', 'changed', { projectId: 'p1' }])
+  const wf = await call(instance, 'suggest_improvement', { terminalId: s.terminalId, target: 'workflow', title: 'Review then fix', why: 'Done 3 times.', evidence: ev, draft: { name: 'Review then fix', nodes: [{ id: 'a', kind: 'trigger.manual', config: {} }], edges: [] } })
+  assert.deepEqual([wf.status, wf.workflowId, wf.problems], ['accepted', 'wf1', []])
+  assert.deepEqual(added.map((a) => a[0]), ['workflow'], 'only the workflow is applied at once')
+  await assert.rejects(async () => call(instance, 'suggest_improvement', { terminalId: s.terminalId, ...qbArgs, draft: { list: 'x' } }), (e) => e.code === 'BAD_REQUEST')
+  const listed = await call(instance, 'list_suggestions', { terminalId: s.terminalId })
+  assert.deepEqual(listed.map((x) => [x.target, x.status]).sort(), [['quick-button', 'open'], ['workflow', 'accepted']])
+  assert.deepEqual(await call(instance, 'finish_suggesting', { terminalId: s.terminalId, summary: 'Two.' }), { 'quick-button': 1, workflow: 1, sessions: 1 })
+  assert.deepEqual(emitted.find((e) => e[1] === 'finished' && e[2].mode === 'suggest')?.[2].counts, { 'quick-button': 1, workflow: 1 })
+  const again = await instance.handlers.suggest({ projectId: 'p1', worktreeId: 'w1' }, ctx)
+  assert.deepEqual(again, { started: false, reason: 'nothing-new', skipped: [] })
+})
+
+test('suggest_improvement: at most 8 per pass', async (t) => {
+  const instance = setup(t, fakeHost(tempDir(t)))
+  const s = await instance.handlers.suggest({ projectId: 'p1', worktreeId: 'w1' }, { projectId: 'p1', caller: '' })
+  const add = (i) => call(instance, 'suggest_improvement', { terminalId: s.terminalId, target: 'task', title: `T${i}`, why: 'w', draft: { title: `T${i}` } })
+  for (let i = 0; i < 8; i++) await add(i)
+  await assert.rejects(async () => add(8), (e) => e.code === 'BAD_REQUEST' && /At most 8/.test(e.message))
 })

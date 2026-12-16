@@ -34,6 +34,8 @@ export function learnHandlers(deps: { host: Pick<ServerPluginHost, 'isEnabled' |
         throw err
       }
     },
+    // Minimal until the suggestion handlers land (Task 7 shares start's NOT_CONFIGURED mapping with it)
+    suggest: async (p) => passes.start(project(p), id(p, 'worktreeId'), 'suggest'),
     status: (p) => ({ running: passes.running(project(p)) }),
     list: (p) => {
       const projectId = project(p)

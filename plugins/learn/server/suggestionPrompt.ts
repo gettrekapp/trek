@@ -32,7 +32,7 @@ Look for these patterns, each seen at least 2 times in the sessions (a task: onc
 Prefer improving what exists over adding a near copy: you can only add new items, so say in why which existing one this would replace. Check search_knowledge for the user's conventions and follow them.
 
 Rules:
-- First call list_suggestions. Then, for each suggestion, call suggest_improvement with target, title (at most ${SUGGESTION_LIMITS.title} characters), why (the pattern and how often you saw it), evidence (at most ${SUGGESTION_LIMITS.evidence}: sessionId, the session's title, a short excerpt of at most ${SUGGESTION_LIMITS.excerpt} characters) and draft.
+- First call list_suggestions. Then, for each suggestion, call suggest_improvement with target, title (at most ${SUGGESTION_LIMITS.title} characters), why (the pattern and how often you saw it), evidence (an array of at most ${SUGGESTION_LIMITS.evidence} items, each {sessionId, title, excerpt of at most ${SUGGESTION_LIMITS.excerpt} characters}) and draft.
 - Make at most ${SUGGESTION_LIMITS.perPass} suggestions, the ones that save the most repetition first. Skip anything you saw only once (tasks aside) and anything you would have to guess.
 - A workflow is saved at once, switched off; the user turns it on on the Workflows page. The others wait for the user to accept them.
 - Never put secrets, credentials, tokens or personal data in a draft, even when a session shows them.
