@@ -2,10 +2,13 @@
 // over a fake host (real git) and the in-memory fake cloud.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { RecordStore } from '../plugins/preview/server/records.ts'
+import { PreviewService } from '../plugins/preview/server/service.ts'
+import { startFakeCloud } from './previewFakeCloud.mjs'
+import { makeHost } from './previewHost.mjs'
 
 test('records: per project, repository and branch; saved 0600; updated; forgotten', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'trek-preview-rec-'))
@@ -32,4 +35,132 @@ test('records: an unreadable file reads as empty and is not overwritten until a 
   const r = new RecordStore(file)
   assert.equal(r.get({ projectId: 'p', repoId: 'r', branch: 'b' }), null)
   assert.equal(readFileSync(file, 'utf8'), '{oops')
+})
+
+async function setup(t, opts = {}) {
+  const h = makeHost(t, opts)
+  const cloud = await startFakeCloud(opts.cloud)
+  t.after(() => cloud.close())
+  h.state.secrets.set('preview', JSON.stringify({ url: cloud.url, key: cloud.key }))
+  h.state.repoSettings = { service: 'web', port: 80, env: 'A=1' }
+  const wt = h.addWorktree('feature/x', 'fx')
+  const svc = new PreviewService(h.host)
+  const codeOf = (p) => p.then(() => null, (e) => ({ code: e.code, reason: e.reason ?? e.details?.reason, message: e.message }))
+  return { ...h, cloud, wt, svc, codeOf }
+}
+
+test('deploy: creates the environment, uploads the worktree as it is, starts a deploy, records it', async (t) => {
+  const s = await setup(t)
+  writeFileSync(join(s.wt.path, 'uncommitted.txt'), 'work in progress\n')
+  s.state.branchSettings['feature/x'] = { env: 'B=2' }
+  const res = await s.svc.deploy('p', s.wt.id)
+  assert.match(res.deployId, /^d/)
+  assert.equal(res.url, 'https://x-abcdef.preview.test')
+  const [env] = [...s.cloud.envs.values()]
+  assert.equal(env.label, 'x')
+  assert.equal(env.size, 'shared-1x')
+  assert.deepEqual(env.deploys[0].request, { snapshotId: [...env.snapshots.keys()][0], composeFiles: ['docker-compose.yml'], service: 'web', port: 80, env: { A: '1', B: '2' } })
+  assert.deepEqual(s.cloud.snapshotNames(env.id).sort(), ['docker-compose.yml', 'uncommitted.txt'])
+  const rec = JSON.parse(readFileSync(join(s.dataDir, 'records.json'), 'utf8')).records
+  const only = Object.values(rec)[0]
+  assert.equal(only.environmentId, env.id)
+  assert.equal(only.lastDeployId, res.deployId)
+  assert.ok(only.lastSnapshotBytes > 0)
+  assert.deepEqual(readdirSync(s.dataDir).filter((f) => f.startsWith('upload-')), [], 'the temp tarball is removed')
+})
+
+test('a second deploy reuses the environment; a deploy while one runs is CONFLICT busy', async (t) => {
+  const s = await setup(t)
+  const first = await s.svc.deploy('p', s.wt.id)
+  assert.deepEqual(await s.codeOf(s.svc.deploy('p', s.wt.id)), { code: 'CONFLICT', reason: 'busy', message: 'a deploy is already running' })
+  const envId = [...s.cloud.envs.keys()][0]
+  s.cloud.finish(envId, 'live')
+  const second = await s.svc.deploy('p', s.wt.id)
+  assert.notEqual(second.deployId, first.deployId)
+  assert.equal(s.cloud.envs.size, 1)
+  const both = Promise.all([s.svc.deploy('p', s.wt.id), s.svc.deploy('p', s.wt.id)].map((p) => s.codeOf(p)))
+  const [a, b] = await both
+  assert.ok([a, b].some((r) => r?.reason === 'busy'), 'two at once here: one is refused before any upload')
+})
+
+test('settings and account problems answer before anything reaches the cloud', async (t) => {
+  const s = await setup(t)
+  s.state.repoSettings = { port: 80 }
+  assert.equal((await s.codeOf(s.svc.deploy('p', s.wt.id))).reason, 'not-configured')
+  s.state.repoSettings = { service: 'web', port: 80, env: 'bad line' }
+  assert.equal((await s.codeOf(s.svc.deploy('p', s.wt.id))).code, 'BAD_REQUEST')
+  s.state.repoSettings = { service: 'web', port: 80 }
+  s.state.secrets.delete('preview')
+  assert.equal((await s.codeOf(s.svc.deploy('p', s.wt.id))).code, 'NOT_SIGNED_IN')
+  s.state.enabled = false
+  assert.equal((await s.codeOf(s.svc.deploy('p', s.wt.id))).code, 'BAD_REQUEST')
+  assert.deepEqual(s.cloud.calls, [])
+})
+
+test('status: none without a record; the cloud state with the url; NOT_FOUND forgets; signed-out and offline once a record exists', async (t) => {
+  const s = await setup(t)
+  assert.deepEqual(await s.svc.status('p', s.wt.id), { state: 'none' })
+  await s.svc.deploy('p', s.wt.id)
+  const envId = [...s.cloud.envs.keys()][0]
+  const building = await s.svc.status('p', s.wt.id)
+  assert.equal(building.state, 'building')
+  assert.equal(building.url, 'https://x-abcdef.preview.test')
+  s.cloud.finish(envId, 'failed', { error: 'compose up failed' })
+  const failed = await s.svc.status('p', s.wt.id)
+  assert.deepEqual([failed.state, failed.error], ['failed', 'compose up failed'])
+  s.state.secrets.set('preview', JSON.stringify({ url: s.cloud.url, key: 'wrong-key-000' }))
+  assert.equal((await s.svc.status('p', s.wt.id)).state, 'signed-out')
+  s.state.secrets.set('preview', JSON.stringify({ url: 'http://127.0.0.1:1', key: s.cloud.key }))
+  assert.equal((await s.svc.status('p', s.wt.id)).state, 'offline')
+  s.state.secrets.set('preview', JSON.stringify({ url: s.cloud.url, key: s.cloud.key }))
+  s.cloud.envs.delete(envId) // the cloud's TTL deleted it
+  assert.deepEqual(await s.svc.status('p', s.wt.id), { state: 'none' })
+  assert.equal(Object.keys(JSON.parse(readFileSync(join(s.dataDir, 'records.json'), 'utf8')).records).length, 0)
+})
+
+test('deploy after the cloud deleted the environment: a new one is made', async (t) => {
+  const s = await setup(t)
+  await s.svc.deploy('p', s.wt.id)
+  s.cloud.envs.clear()
+  const again = await s.svc.deploy('p', s.wt.id)
+  assert.equal(s.cloud.envs.size, 1)
+  assert.equal([...s.cloud.envs.values()][0].deploys[0].id, again.deployId)
+})
+
+test('log: the last deploy by default, after a seq', async (t) => {
+  const s = await setup(t)
+  const { deployId } = await s.svc.deploy('p', s.wt.id)
+  const envId = [...s.cloud.envs.keys()][0]
+  s.cloud.log(envId, 'one', 'two')
+  assert.deepEqual(await s.svc.log('p', s.wt.id, {}), { deployId, lines: [{ seq: 1, text: 'one' }, { seq: 2, text: 'two' }], done: false })
+  assert.deepEqual((await s.svc.log('p', s.wt.id, { after: 1 })).lines, [{ seq: 2, text: 'two' }])
+  const none = await setup(t)
+  assert.deepEqual(await none.svc.log('p', none.wt.id, {}), { deployId: null, lines: [], done: true })
+})
+
+test('delete: the cloud environment and the record; a NOT_FOUND counts as done; nothing to delete is fine', async (t) => {
+  const s = await setup(t)
+  await s.svc.deploy('p', s.wt.id)
+  await s.svc.delete('p', s.wt.id)
+  assert.equal(s.cloud.envs.size, 0)
+  assert.deepEqual(await s.svc.status('p', s.wt.id), { state: 'none' })
+  await s.svc.deploy('p', s.wt.id)
+  s.cloud.envs.clear()
+  await s.svc.delete('p', s.wt.id)
+  assert.deepEqual(await s.svc.status('p', s.wt.id), { state: 'none' })
+  await s.svc.delete('p', s.wt.id)
+})
+
+test('the record follows the branch: a worktree on the same branch elsewhere sees it', async (t) => {
+  const s = await setup(t)
+  await s.svc.deploy('p', s.wt.id)
+  s.worktrees.find((w) => w.id === 'fx').path = join(s.root, 'moved') // moved: same repo and branch
+  assert.equal((await s.svc.status('p', s.wt.id)).state, 'building')
+  assert.equal(s.svc.hasRecord('p', { repoId: 'r', branch: 'feature/x' }), true)
+})
+
+test('upload errors map: TOO_LARGE from the cloud is BAD_REQUEST too-large; the temp file is removed', async (t) => {
+  const s = await setup(t, { cloud: { maxSnapshotBytes: 10 } })
+  assert.equal((await s.codeOf(s.svc.deploy('p', s.wt.id))).reason, 'too-large')
+  assert.deepEqual(readdirSync(s.dataDir).filter((f) => f.startsWith('upload-')), [])
 })
