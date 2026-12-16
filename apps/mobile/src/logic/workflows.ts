@@ -1,7 +1,7 @@
 // A project's workflows on the phone (W4b): the project screen's row, the Workflows list's cards and
 // its "Waiting on you" cards, a workflow's runs (the snapshot's active ones, then workflowRun.list
 // pages), the Run sheet (its worktree choices, fields, local checks and the server's refusals) and
-// the run view (its header, step rows and a step's sheet). A workflow's problems and trigger come
+// the run view (its header, a paused run (run handling, H3), step rows and a step's sheet). A workflow's problems and trigger come
 // from the shared code the desktop and the server use (validateWorkflow, the node registry,
 // triggerNeedsWorktree), a run's words and the Run form's rules from src/shared/workflows/runs.ts;
 // the rest follows the desktop's Workflows page (src/renderer/src/workflows.ts and workflowRuns.ts,
@@ -10,6 +10,8 @@
 import {
   FINDING_STEPS,
   NODE_DEFS,
+  RUN_STATE_WORDS,
+  RUN_STATUS_WORDS,
   agentsLabel,
   anyTicketLabel,
   answeredByText,
@@ -21,12 +23,14 @@ import {
   fixedLabel,
   hasErrors,
   isNodeKind,
+  pausedText,
   readsText,
   runInputsFrom,
-  shownRunStatus,
+  shownRunState,
   shownStepStatus,
   stepServerText,
   startedByText,
+  summaryRunState,
   ticketScopeOf,
   ticketSearchFilter,
   ticketSearchProblem,
@@ -39,6 +43,7 @@ import type {
   Project,
   RequestOption,
   RunForm,
+  RunState,
   RunStatus,
   StepStatus,
   Workflow,
@@ -81,9 +86,11 @@ export const isActiveStatus = (s: RunStatus): boolean => ACTIVE_STATUSES.include
 // ── Marks and words ──────────────────────────────────────────────────────────────────────────
 
 export const RUN_MARK: Record<RunStatus, string> = { queued: '●', running: '●', waiting: '●', succeeded: '✓', failed: '✕', cancelled: '–' }
-export const RUN_WORDS: Record<RunStatus, string> = { queued: 'Queued', running: 'Running', waiting: 'Waiting', succeeded: 'Succeeded', failed: 'Failed', cancelled: 'Cancelled' }
+export const RUN_WORDS: Record<RunStatus, string> = RUN_STATUS_WORDS
 export const STEP_MARK: Record<StepStatus, string> = { running: '●', waiting: '●', succeeded: '✓', failed: '✕', interrupted: '–', cancelled: '–' }
 export const STEP_WORDS: Record<StepStatus, string> = { running: 'Running', waiting: 'Waiting', succeeded: 'Succeeded', failed: 'Failed', interrupted: 'Interrupted', cancelled: 'Cancelled' }
+/** Run handling: a run's state (a status, or paused) as marked: two bars while paused */
+export const STATE_MARK: Record<RunState, string> = { ...RUN_MARK, paused: '‖' }
 
 /** A status a newer server may send that this phone doesn't know: a grey dash, and the status as it came */
 const UNKNOWN_MARK = '–'
@@ -92,13 +99,15 @@ export const runMark = (s: RunStatus): string => lookup(RUN_MARK, s, UNKNOWN_MAR
 export const runWords = (s: RunStatus): string => lookup(RUN_WORDS, s, String(s))
 export const stepMark = (s: StepStatus): string => lookup(STEP_MARK, s, UNKNOWN_MARK)
 export const stepWords = (s: StepStatus): string => lookup(STEP_WORDS, s, String(s))
+export const stateMark = (s: RunState): string => lookup(STATE_MARK, s, UNKNOWN_MARK)
+export const stateWords = (s: RunState): string => lookup(RUN_STATE_WORDS, s, String(s))
 
-/** A mark's colour: green done, red failed, amber going or waiting, grey stopped */
+/** A mark's colour: green done, red failed, amber going, waiting or paused (as the desktop's Paused bars), grey stopped */
 export type Tone = 'ok' | 'bad' | 'active' | 'muted'
-export function toneOf(status: RunStatus | StepStatus): Tone {
+export function toneOf(status: RunState | StepStatus): Tone {
   if (status === 'succeeded') return 'ok'
   if (status === 'failed') return 'bad'
-  if (status === 'queued' || status === 'running' || status === 'waiting') return 'active'
+  if (status === 'queued' || status === 'running' || status === 'waiting' || status === 'paused') return 'active'
   return 'muted'
 }
 
@@ -192,19 +201,26 @@ export function runBlock(w: Workflow): string | null {
   return t.kind === 'trigger.manual' ? null : startsOnText(t)
 }
 
-/** A card's last-run line: an active run's state first (running, then waiting, then queued), else the last run's mark and age */
-export function lastRunLine(w: Workflow, active: readonly WorkflowRunSummary[] | undefined, now: number): string {
+/** The state a card names for its workflow's active runs: running, then waiting, then paused, then queued (the desktop's order); the last run's when no active list has it */
+function goingState(w: Workflow, active: readonly WorkflowRunSummary[] | undefined): RunState | undefined {
   const mine = (active ?? []).filter((r) => r.workflowId === w.id)
-  const going = (['running', 'waiting', 'queued'] as const).find((s) => mine.some((r) => r.status === s)) ?? (w.lastRun && isActiveStatus(w.lastRun.status) ? w.lastRun.status : undefined)
-  if (going) return `${runMark(going)} ${runWords(going).toLowerCase()}`
+  return (
+    (['running', 'waiting', 'paused', 'queued'] as const).find((s) => mine.some((r) => summaryRunState(r) === s)) ??
+    (w.lastRun && isActiveStatus(w.lastRun.status) ? summaryRunState(w.lastRun) : undefined)
+  )
+}
+
+/** A card's last-run line: an active run's state first (running, then waiting, then paused, then queued; a paused run reads ‖ paused), else the last run's mark and age */
+export function lastRunLine(w: Workflow, active: readonly WorkflowRunSummary[] | undefined, now: number): string {
+  const going = goingState(w, active)
+  if (going) return `${stateMark(going)} ${stateWords(going).toLowerCase()}`
   if (!w.lastRun) return 'Not run yet'
   return `${runMark(w.lastRun.status)} ${ago(w.lastRun.endedAt ?? w.lastRun.startedAt, now)}`
 }
 
 /** The colour of a card's last-run line: the state lastRunLine names; muted when it has never run */
 export function lastRunTone(w: Workflow, active: readonly WorkflowRunSummary[] | undefined): Tone {
-  const mine = (active ?? []).filter((r) => r.workflowId === w.id)
-  const going = (['running', 'waiting', 'queued'] as const).find((s) => mine.some((r) => r.status === s)) ?? (w.lastRun && isActiveStatus(w.lastRun.status) ? w.lastRun.status : undefined)
+  const going = goingState(w, active)
   if (going) return toneOf(going)
   return w.lastRun ? toneOf(w.lastRun.status) : 'muted'
 }
@@ -300,20 +316,8 @@ export function nextRunsLimit(limit: number): number {
   return Math.min(MAX_RUNS_LIMIT, limit + RUNS_PAGE)
 }
 
-/** Changes when a run of the workflow starts, changes state or ends (not on every step): the runs list refetches on it */
-export function runsListKey(workflowId: string, lastRun: WorkflowRunSummary | undefined, active: readonly WorkflowRunSummary[] | undefined): string {
-  const mine = (active ?? [])
-    .filter((r) => r.workflowId === workflowId)
-    .map((r) => `${r.id}:${r.status}`)
-    .sort()
-  return JSON.stringify([lastRun ? `${lastRun.id}:${lastRun.status}` : null, mine])
-}
-
-/** Changes whenever the open run does: its summary's state and updatedAt while it is active, then 'ended' once the summary is gone */
-export function runFollowKey(runId: string, active: readonly WorkflowRunSummary[] | undefined): string {
-  const s = (active ?? []).find((r) => r.id === runId)
-  return s ? `${s.status}:${s.updatedAt}` : 'ended'
-}
+/** The runs list's and the run view's refetch keys: the desktop's (a pause or resume refetches the list) */
+export { runFollowKey, runsListKey } from '../shared.ts'
 
 export interface RunRow {
   id: string
@@ -328,12 +332,13 @@ export interface RunRow {
 }
 
 export function runRow(r: WorkflowRunSummary, project: Repos | null, pending: readonly PendingWorkflowDecision[] | undefined, now: number): RunRow {
+  const state = summaryRunState(r)
   return {
     id: r.id,
     where: worktreeLabel(project, r.subject?.worktreeId),
-    mark: runMark(r.status),
-    tone: toneOf(r.status),
-    status: runWords(r.status),
+    mark: stateMark(state),
+    tone: toneOf(state),
+    status: stateWords(state),
     age: ago(r.startedAt, now),
     waiting: (pending ?? []).some((d) => d.runId === r.id)
   }
@@ -440,19 +445,23 @@ export interface RunHeader {
   cancellable: boolean
   /** A run another workflow's Run workflow step started: that run, to open */
   parent: { runId: string; label: string } | null
+  /** Run handling: "Paused by you at 10:12" once held, "Pausing after this step (…)" while its step finishes; null when not paused */
+  paused: string | null
 }
 
 /** `where` is '' until the project's snapshot is there (its worktree can't be told yet) */
 export function runHeader(run: WorkflowRun, project: Repos | null, now: number): RunHeader {
+  const state = shownRunState(run)
   return {
     title: run.workflowName,
     where: project ? worktreeLabel(project, run.subject?.worktreeId) : '',
-    mark: runMark(shownRunStatus(run)),
-    tone: toneOf(shownRunStatus(run)),
-    status: runWords(shownRunStatus(run)),
+    mark: stateMark(state),
+    tone: toneOf(state),
+    status: stateWords(state),
     line: `${startedByText(run)} · ${ago(run.startedAt, now)}`,
     cancellable: isActiveStatus(run.status),
-    parent: run.startedByRun ? { runId: run.startedByRun.runId, label: `Open the ${run.startedByRun.workflowName} run` } : null
+    parent: run.startedByRun ? { runId: run.startedByRun.runId, label: `Open the ${run.startedByRun.workflowName} run` } : null,
+    paused: pausedText(run, historyTime)
   }
 }
 

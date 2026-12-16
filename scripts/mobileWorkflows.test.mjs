@@ -58,6 +58,8 @@ import {
   runsListKey,
   shownSteps,
   sortWorkflows,
+  stateMark,
+  stateWords,
   stepResult,
   stepRows,
   stepSheet,
@@ -317,7 +319,7 @@ test('run view: a long run shows its last 50 steps first; the header, the waitin
   const run = runOf([stepOf('start', 'trigger.manual', { port: 'next' }), ask], { status: 'waiting', wait: { kind: 'decision', question: 'Ship it?', options: [{ key: 'ship', label: 'Ship it' }] } })
   assert.deepEqual(requestWait(run), { nodeId: 'ask', step: 1, question: 'Ship it?', options: [{ key: 'ship', label: 'Ship it' }] })
   assert.equal(requestWait({ ...run, status: 'running' }), null)
-  assert.deepEqual(runHeader(run, PROJECT, NOW), { title: 'Review a branch', where: 'fix/login-timeout', mark: '●', tone: 'active', status: 'Waiting', line: 'Started by you · 10 min ago', cancellable: true, parent: null })
+  assert.deepEqual(runHeader(run, PROJECT, NOW), { title: 'Review a branch', where: 'fix/login-timeout', mark: '●', tone: 'active', status: 'Waiting', line: 'Started by you · 10 min ago', cancellable: true, parent: null, paused: null })
   assert.equal(runHeader({ ...run, status: 'failed' }, PROJECT, NOW).cancellable, false)
   assert.equal(runHeader({ ...run, trigger: { kind: 'schedule', by: 'schedule', test: false, slot: 0 } }, PROJECT, NOW).line, 'Started by its schedule · 10 min ago')
   // Before the project's snapshot is there, its place is not told (not "A worktree no longer here")
@@ -386,13 +388,14 @@ test('waiting card: an answer someone gave first, or to a run that ended, reads 
 })
 
 test('workflows: a status from a newer server reads as itself, with a grey dash', () => {
-  const paused = summary({ status: 'paused' })
-  assert.deepEqual(runRow(paused, PROJECT, [], NOW), { id: 'r1', where: 'fix/login-timeout', mark: '–', tone: 'muted', status: 'paused', age: '2 h ago', waiting: false })
+  // Not 'paused': since run handling that is a state the phone knows (a summary's paused flag)
+  const paused = summary({ status: 'snoozed' })
+  assert.deepEqual(runRow(paused, PROJECT, [], NOW), { id: 'r1', where: 'fix/login-timeout', mark: '–', tone: 'muted', status: 'snoozed', age: '2 h ago', waiting: false })
   assert.equal(lastRunLine(workflow({ lastRun: paused }), [], NOW), '– 2 h ago')
   assert.equal(lastRunLine(workflow({ lastRun: summary({ status: 'constructor' }) }), [], NOW), '– 2 h ago')
-  const run = runOf([stepOf('tests', 'action.shell', { status: 'skipped', outputs: { exitCode: 0 } })], { status: 'paused' })
+  const run = runOf([stepOf('tests', 'action.shell', { status: 'skipped', outputs: { exitCode: 0 } })], { status: 'snoozed' })
   const header = runHeader(run, PROJECT, NOW)
-  assert.deepEqual([header.mark, header.tone, header.status, header.cancellable], ['–', 'muted', 'paused', false])
+  assert.deepEqual([header.mark, header.tone, header.status, header.cancellable], ['–', 'muted', 'snoozed', false])
   assert.deepEqual(stepRows(run).map((r) => [r.mark, r.tone]), [['–', 'muted']])
   const sheet = stepSheet(run, 0)
   assert.deepEqual([sheet.mark, sheet.tone, sheet.status], ['–', 'muted', 'skipped'])
@@ -640,4 +643,44 @@ test('stepSheet (2c-1): the worker name or offline note', () => {
   assert.equal(sheet(step).server, 'on mac-mini')
   assert.equal(sheet({ ...step, offline: true }).server, 'mac-mini offline')
   assert.equal(sheet({ ...step, server: undefined }).server, '')
+})
+
+// ── Run handling (H3) ────────────────────────────────────────────────────────────────────────
+test('H3: a paused run reads ‖ Paused in amber; the cards, the runs and their keys; an ended run never does', () => {
+  assert.equal(stateMark('paused'), '‖')
+  assert.equal(stateWords('paused'), 'Paused')
+  assert.equal(toneOf('paused'), 'active')
+  assert.equal(stateWords('running'), 'Running')
+  const ran = workflow({ lastRun: summary() })
+  // The card's line: running, then waiting, then paused, then queued (the desktop's order)
+  assert.equal(lastRunLine(ran, [summary({ id: 'r2', status: 'waiting', paused: true, endedAt: undefined })], NOW), '‖ paused')
+  assert.equal(lastRunLine(ran, [summary({ id: 'r2', status: 'waiting', paused: true }), summary({ id: 'r3', status: 'waiting' })], NOW), '● waiting')
+  assert.equal(lastRunLine(ran, [summary({ id: 'r2', status: 'running', paused: true }), summary({ id: 'r3', status: 'queued' })], NOW), '‖ paused')
+  assert.equal(workflowCard(ran, [summary({ id: 'r2', status: 'waiting', paused: true })], NOW).lastTone, 'active')
+  // Only the last run known (the active list not in yet)
+  assert.equal(lastRunLine(workflow({ lastRun: summary({ status: 'running', paused: true, endedAt: undefined }) }), [], NOW), '‖ paused')
+  const row = runRow(summary({ status: 'waiting', paused: true, endedAt: undefined }), PROJECT, [], NOW)
+  assert.deepEqual([row.mark, row.status, row.tone], ['‖', 'Paused', 'active'])
+  assert.equal(runRow(summary({ status: 'failed', paused: true }), PROJECT, [], NOW).status, 'Failed', 'ended: never paused')
+})
+
+test('H3: a pause or resume refetches the runs list; the keys are the shared ones', () => {
+  const going = [summary({ status: 'waiting', endedAt: undefined })]
+  const paused = [summary({ status: 'waiting', paused: true, endedAt: undefined })]
+  assert.notEqual(runsListKey('wf1', undefined, going), runsListKey('wf1', undefined, paused))
+  assert.equal(runsListKey, sharedHandling.runsListKey)
+  assert.equal(runFollowKey, sharedHandling.runFollowKey)
+})
+
+test("H3: the run header's state and its pause line", () => {
+  const at = NOW - 60_000
+  const done = stepOf('tests', 'action.shell', { port: 'next' })
+  const held = runOf([done], { status: 'waiting', wait: { kind: 'paused' }, paused: { by: 'phone', at } })
+  const h = runHeader(held, PROJECT, NOW)
+  assert.deepEqual([h.mark, h.tone, h.status, h.cancellable], ['‖', 'active', 'Paused', true])
+  assert.equal(h.paused, `Paused by you at ${historyTime(at)}`)
+  const pausing = runOf([stepOf('w', 'logic.wait', { status: 'waiting', endedAt: undefined })], { status: 'waiting', wait: { kind: 'time', at: NOW }, paused: { by: 'mcp', at, agent: { sessionTitle: 'Fixer' } } })
+  assert.equal(runHeader(pausing, PROJECT, NOW).paused, `Pausing after this step (paused by Fixer (agent) at ${historyTime(at)})`)
+  assert.equal(runHeader(pausing, PROJECT, NOW).status, 'Paused')
+  assert.equal(runHeader(runOf([done]), PROJECT, NOW).paused, null)
 })
