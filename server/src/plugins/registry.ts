@@ -50,6 +50,7 @@ import { commandFromEnv, runCommand, spawnCommand, SPAWN_KILL_GRACE_MS } from '.
 import { realOrResolved } from '../repos.ts'
 import { pluginRepo, pluginWorktree, pluginWorktreeIn } from './worktrees.ts'
 import type { SessionAccess } from './sessionAccess.ts'
+import type { FlowAccess } from './flowAccess.ts'
 import { anyBusy, busyReason } from '../teardown/teardown.ts'
 import type { TopicHub } from '../topicHub'
 
@@ -129,6 +130,8 @@ export interface PluginRegistryOptions {
   workerOf?: (projectId: string, worktreeId: string) => string | undefined
   /** Plugins' session access (learn plugin): unset in tests and on servers without sessions */
   sessionAccess?: SessionAccess
+  /** Plugins' reads and adds of a project's Trek setup (learn plugin); absent: those methods throw NOT_CONFIGURED */
+  flowAccess?: FlowAccess
 }
 
 /** What the registry's host.terminals runs on (the SessionManager's plugin ptys, shell terminals) */
@@ -355,6 +358,15 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
     revokes.set(manifest.id, () => {
       revoked = true
     })
+    /** The project-setup access (learn plugin's Suggest improvements), refused once this host's instance is removed */
+    const flowOf = (projectId: string): FlowAccess => {
+      if (revoked) throw new Error(`plugin ${manifest.id} was removed`)
+      if (!options.flowAccess) throw pluginError('NOT_CONFIGURED', 'This server keeps no project setup')
+      // A project that is not there stays NOT_FOUND; one with this plugin off is refused
+      options.projects.require(projectId)
+      if (!enabled(projectId, manifest.id)) throw codedError('BAD_REQUEST', `${manifest.name} is turned off in this project`)
+      return options.flowAccess
+    }
     /** When this plugin's onActivity listener failure was last logged */
     let activityWarnedAt: number | undefined
     /**
@@ -492,6 +504,12 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
         if (!options.sessionAccess) throw pluginError('NOT_CONFIGURED', 'This server runs no sessions')
         return options.sessionAccess.startGlobalSession(projectId, p)
       },
+      projectFlow: (projectId) => flowOf(projectId).projectFlow(projectId),
+      addQuickButton: async (projectId, p) => flowOf(projectId).addQuickButton(projectId, p),
+      addAutomation: async (projectId, p) => flowOf(projectId).addAutomation(projectId, p),
+      addSessionType: async (projectId, p) => flowOf(projectId).addSessionType(projectId, p),
+      addTask: async (projectId, p) => flowOf(projectId).addTask(projectId, p),
+      addWorkflow: async (projectId, w) => flowOf(projectId).addWorkflow(projectId, w),
       terminals: options.terminals
         ? {
             spawn: (projectId, start, onEnd) => {

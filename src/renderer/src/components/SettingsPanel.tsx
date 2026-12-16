@@ -59,6 +59,17 @@ export function SettingsPanel({ visible }: Props): React.JSX.Element {
   const backend = useSyncExternalStore(subscribeBackend, getBackend)
   const [pluginPick, setPluginPick] = useState<{ backend: WindowBackend; selection: PluginSelection } | null>(null)
   const pluginSelection = pluginPick?.backend === backend ? pluginPick.selection : null
+  // A plugin asked to show its settings (host.openPage('pluginSettings')): the Plugins tab, that plugin's row.
+  // Also run on mount (the ask may come before the panel mounts); consumed once applied, so a later
+  // remount (another project or server) doesn't replay it.
+  const pluginRequest = useAppStore((s) => s.pluginSettingsRequest)
+  useEffect(() => {
+    if (!pluginRequest) return
+    setChosen('plugins')
+    setPluginPick({ backend, selection: { kind: 'plugin', id: pluginRequest.pluginId } })
+    useAppStore.setState({ pluginSettingsRequest: null })
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only a new request moves the panel
+  }, [pluginRequest])
   const tabs = visibleSettingsTabs({
     plugins: hasPluginSettings(pluginEntries, installedPlugins),
     usage: features.agentUsage,

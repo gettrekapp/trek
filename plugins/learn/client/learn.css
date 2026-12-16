@@ -1,4 +1,4 @@
-/* The learn plugin: its notice (overlay) and the Knowledge base's entry editor in Settings. */
+/* The learn plugin: its notice (overlay) and its settings' Knowledge and Suggestions tabs. */
 .learn-notice {
   position: fixed;
   right: 16px;
@@ -12,6 +12,10 @@
   color: var(--text);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
   font-size: 13px;
+}
+
+.learn-notice-action {
+  margin-left: 8px;
 }
 
 .learn-filters {
@@ -52,4 +56,37 @@
 .learn-entry-actions {
   display: flex;
   gap: 8px;
+}
+
+.learn-tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.learn-why {
+  white-space: pre-wrap;
+}
+
+.learn-evidence {
+  margin: 4px 0;
+  padding-left: 16px;
+}
+
+.learn-draft {
+  margin: 0;
+}
+
+.learn-draft div {
+  margin-bottom: 6px;
+}
+
+.learn-draft dd {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.learn-mono {
+  font-family: var(--mono);
+  font-size: 12px;
 }

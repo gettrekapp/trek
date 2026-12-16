@@ -338,6 +338,25 @@ export interface PluginTerminals {
   has(ptyId: string): boolean
 }
 
+/** A project's Trek setup as plugins read it (learn plugin's Suggest improvements): summaries, not the stored records */
+export interface PluginProjectFlow {
+  quickButtons: { worktree: { label: string; text: string }[]; global: { label: string; text: string }[] }
+  sessionTypes: { name: string; systemPrompt: string; initialMessage?: string }[]
+  automations: { name: string; cron: string; enabled: boolean; runsWorkflow: boolean }[]
+  /** `trigger`: its trigger step's kind (trigger.manual, trigger.schedule, …), null without one */
+  workflows: { name: string; enabled: boolean; trigger: string | null; steps: number }[]
+  /** Open tasks: neither completed nor archived */
+  tasks: { title: string }[]
+}
+
+/** addWorkflow's answer: the workflow saved (off) and its problems (Workflows page's) */
+export interface PluginAddedWorkflow {
+  id: string
+  name: string
+  steps: number
+  problems: { severity: string; message: string }[]
+}
+
 export interface ServerPluginHost {
   readonly id: string
   /** A name its manifest lists in `secrets`; any other throws */
@@ -428,6 +447,19 @@ export interface ServerPluginHost {
    * wire code (it reaches a client as TOOL_ERROR), so callers map it to their own answer.
    */
   startGlobalSession(projectId: string, p: { title: string; prompt: string; provider?: string; addDirs?: string[] }): { terminalId: string }
+  /** The project's quick buttons, session types, automations, workflows and open tasks (learn plugin); NOT_FOUND for a project that is not there */
+  projectFlow(projectId: string): PluginProjectFlow
+  /**
+   * Add to the project's Trek setup as Trek (learn plugin's Accept): each runs the server's own command, so it is
+   * checked (BAD_REQUEST, CONFLICT… with its message), stored, shown in every window and recorded in the history as
+   * the app's saves are. An automation is made off and a workflow is stored off: only the user turns them on.
+   * Throw TOOL_ERROR before the server is ready, NOT_CONFIGURED on a server without project setup.
+   */
+  addQuickButton(projectId: string, p: { list: 'worktree' | 'global'; label: string; text: string }): Promise<{ id: string }>
+  addAutomation(projectId: string, p: { name: string; prompt: string; cron: string; timezone?: string }): Promise<{ id: string }>
+  addSessionType(projectId: string, p: { name: string; systemPrompt: string; initialMessage?: string }): Promise<{ id: string }>
+  addTask(projectId: string, p: { title: string; details: string }): Promise<{ id: string }>
+  addWorkflow(projectId: string, workflow: Record<string, unknown>): Promise<PluginAddedWorkflow>
   /** The project's name (campsite part 3b); NOT_FOUND for a project that is not there */
   projectName(projectId: string): string
   /** The project's worktrees, every repository's, in order (plugins E1); NOT_FOUND for a project that is not there */

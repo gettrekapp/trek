@@ -7,15 +7,20 @@ export interface PromptInput {
   skipped: readonly { title: string; reason: string }[]
 }
 
-export function learningPrompt(p: PromptInput): string {
+/** The digests to read, the cut marker, the sessions left out and the branch's changes: both modes' prompts start with it */
+export function digestSection(p: PromptInput): string {
   const skipped = p.skipped.length ? `\nSessions left out (no transcript to read):\n${p.skipped.map((s) => `- ${s.title}: ${s.reason}`).join('\n')}\n` : ''
-  return `You are Trek's Learn session. Build this project's knowledge base from the work done on branch ${p.branch} (worktree ${p.worktreePath}, repository ${p.repoPath}).
-
-Read these session digests (the user's prompts, the agent's replies, one line per tool call):
+  return `Read these session digests (the user's prompts, the agent's replies, one line per tool call):
 ${p.digests.map((d) => `- ${d}`).join('\n')}
 A long digest keeps its start and its end; a line "… N characters cut …" marks where N characters of the middle were left out.
 ${skipped}
-Also look at what the branch changed: in ${p.worktreePath}, find the default branch (git symbolic-ref refs/remotes/origin/HEAD, else main or master) and read git log --stat <default>..HEAD and the diff where it helps.
+Also look at what the branch changed: in ${p.worktreePath}, find the default branch (git symbolic-ref refs/remotes/origin/HEAD, else main or master) and read git log --stat <default>..HEAD and the diff where it helps.`
+}
+
+export function learningPrompt(p: PromptInput): string {
+  return `You are Trek's Learn session. Build this project's knowledge base from the work done on branch ${p.branch} (worktree ${p.worktreePath}, repository ${p.repoPath}).
+
+${digestSection(p)}
 
 Record only:
 1. decisions: a choice made with a stated or clearly implied reason. Body: context, the choice, why, alternatives rejected (one short paragraph each, markdown).

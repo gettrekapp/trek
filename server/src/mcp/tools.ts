@@ -14,7 +14,8 @@ import type { ConfigStore } from '../configStore'
 import { codedError, type Outcome } from '../errors.ts'
 import type { GitPoller } from '../git/poller.ts'
 import type { ProjectState } from '../projects/state.ts'
-import { checkTitle, MAX_PTY_WRITE, MAX_TITLE_LENGTH, MAX_QUEUE_ENTRY, MAX_SESSION_TYPES } from '../sessions/limits.ts'
+import { checkTitle, MAX_PTY_WRITE, MAX_TITLE_LENGTH, MAX_QUEUE_ENTRY } from '../sessions/limits.ts'
+import { newSessionType } from '../sessions/sessionTypes.ts'
 import { findSession, type FoundSession } from '../sessions/locate.ts'
 import type { SessionManager } from '../sessions/manager.ts'
 import type { TopicHub } from '../topicHub'
@@ -2008,15 +2009,7 @@ export function createToolCaller(deps: ToolDeps): (projectId: string) => ToolCal
           await saveSessionTypes(types.map((t) => (t.id === updated.id ? updated : t)))
           return withoutIcon(updated)
         }
-        if (!name) throw bad('name is required to create a session type')
-        if (types.length >= MAX_SESSION_TYPES) throw bad(`A project holds at most ${MAX_SESSION_TYPES} session types`)
-        const created: SessionType = {
-          id: randomUUID(),
-          name,
-          systemPrompt: systemPrompt ?? '',
-          ...(initialMessage !== undefined ? { initialMessage } : {}),
-          ...(llm ? { llm } : {})
-        }
+        const created = newSessionType(types, { name: name ?? '', systemPrompt, initialMessage, llm: llm ?? undefined }, randomUUID())
         await saveSessionTypes([...types, created])
         return created
       },

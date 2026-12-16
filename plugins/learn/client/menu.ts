@@ -1,8 +1,9 @@
-// The learn plugin's worktree menu entry: Learn From, or Learning… (disabled) while the worktree's
-// pass runs. Pure (no JSX): the window's menus render what `items` returns.
+// The learn plugin's worktree menu entries: Learn From and Suggest improvements, each disabled ("Learning…",
+// "Suggesting…") while its pass runs (a pass's end emits changed, which refreshes them). Pure (no JSX): the
+// window's menus render what `items` returns. The overlay (Notice.tsx) shows a suggestion pass's end.
 import type { ClientPluginHost, PluginMenuItem, PluginWorktree, WorktreeMenuSlot } from '../../../src/shared/plugins/client.ts'
-import type { LearnStartResult } from '../shared/types.ts'
-import { startMessage } from './notice.ts'
+import type { LearnStartResult, PassMode } from '../shared/types.ts'
+import { startMessage, suggestStartMessage, type NoticeAction } from './notice.ts'
 
 export type LearnMenu = WorktreeMenuSlot & {
   /** Re-reads which worktrees have a pass running (learn.status), then tells the subscribers */
@@ -10,10 +11,11 @@ export type LearnMenu = WorktreeMenuSlot & {
 }
 
 const TITLE = "Have an agent read this worktree's sessions and record the decisions and conventions in the project's knowledge base"
+const SUGGEST_TITLE = "Have an agent read this worktree's sessions and suggest quick buttons, workflows, automations, session types and tasks"
 
-export function createLearnMenu(deps: { show(text: string): void }): LearnMenu {
-  // The worktrees with a pass running, by id, as the last learn.status answered.
-  let running = new Set<string>()
+export function createLearnMenu(deps: { show(text: string, action?: NoticeAction): void }): LearnMenu {
+  // Each worktree's running passes' modes, by its id, as the last learn.status answered.
+  let running = new Map<string, Set<PassMode>>()
   // The host whose events refresh `running`, and their unsubscribes.
   let watching: ClientPluginHost | undefined
   // The host the latest items() was given: the first subscribe watches it
@@ -26,12 +28,17 @@ export function createLearnMenu(deps: { show(text: string): void }): LearnMenu {
 
   const refresh = async (host: ClientPluginHost): Promise<void> => {
     const mine = ++seq
-    let next: Set<string>
+    let next = new Map<string, Set<PassMode>>()
     try {
-      const { running: list } = await host.request<{ running: { worktreeId: string }[] }>('status', { projectId: host.projectId })
-      next = new Set(list.map((r) => r.worktreeId))
+      const { running: list } = await host.request<{ running: { worktreeId: string; mode?: PassMode }[] }>('status', { projectId: host.projectId })
+      for (const r of list) {
+        const modes = next.get(r.worktreeId) ?? new Set<PassMode>()
+        // An older server's entries have no mode: it runs Learn passes only
+        modes.add(r.mode ?? 'learn')
+        next.set(r.worktreeId, modes)
+      }
     } catch {
-      next = new Set()
+      next = new Map()
     }
     if (mine !== seq) return
     running = next
@@ -50,9 +57,12 @@ export function createLearnMenu(deps: { show(text: string): void }): LearnMenu {
   const watch = (host: ClientPluginHost): void => {
     if (watching === host) return
     stopWatching()
-    running = new Set()
+    running = new Map()
     watching = host
-    unwatch = [host.onEvent('changed', () => void refresh(host)), host.onChanged(() => void refresh(host))]
+    unwatch = [
+      host.onEvent('changed', () => void refresh(host)),
+      host.onChanged(() => void refresh(host))
+    ]
     void refresh(host)
   }
 
@@ -75,23 +85,21 @@ export function createLearnMenu(deps: { show(text: string): void }): LearnMenu {
       // No listener (the sidebar's right-click only counts the items): don't start watching
       if (listeners.size > 0) watch(host)
       if (!worktree.id || worktree.missing) return []
-      const busy = running.has(worktree.id)
+      const busy = running.get(worktree.id) ?? new Set<PassMode>()
+      const start = (mode: PassMode): void => {
+        const method = mode === 'learn' ? 'start' : 'suggest'
+        void host
+          .request<LearnStartResult>(method, { projectId: host.projectId, worktreeId: worktree.id })
+          .then((r) => {
+            deps.show(mode === 'learn' ? startMessage(r) : suggestStartMessage(r))
+            if (r.started) host.focusSession(r.terminalId)
+            void refresh(host)
+          })
+          .catch((err: unknown) => deps.show(`${mode === 'learn' ? 'Learn From' : 'Suggest improvements'} failed: ${err instanceof Error ? err.message : String(err)}`))
+      }
       return [
-        {
-          label: busy ? 'Learning…' : 'Learn From',
-          title: TITLE,
-          disabled: busy,
-          run: () => {
-            void host
-              .request<LearnStartResult>('start', { projectId: host.projectId, worktreeId: worktree.id })
-              .then((r) => {
-                deps.show(startMessage(r))
-                if (r.started) host.focusSession(r.terminalId)
-                void refresh(host)
-              })
-              .catch((err: unknown) => deps.show(`Learn From failed: ${err instanceof Error ? err.message : String(err)}`))
-          }
-        }
+        { label: busy.has('learn') ? 'Learning…' : 'Learn From', title: TITLE, disabled: busy.has('learn'), run: () => start('learn') },
+        { label: busy.has('suggest') ? 'Suggesting…' : 'Suggest improvements', title: SUGGEST_TITLE, disabled: busy.has('suggest'), run: () => start('suggest') }
       ]
     }
   }

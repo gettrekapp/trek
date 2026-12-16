@@ -120,3 +120,9 @@ test("the view reset forgets the Workflows page's selection", () => {
   assert.equal(VIEW_RESET.workflowChosen, null)
   assert.equal(VIEW_RESET.workflowRunChosen, null)
 })
+
+test("the view reset drops a plugin's pending ask to show its settings", () => {
+  assert.equal(VIEW_RESET.pluginSettingsRequest, null)
+  assert.equal(INSTALL_PATCH.pluginSettingsRequest, null)
+  assert.equal(LEAVE_PATCH.pluginSettingsRequest, null)
+})

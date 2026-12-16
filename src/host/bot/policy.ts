@@ -71,12 +71,16 @@ export const ALWAYS_ASK_TOOLS: ReadonlySet<string> = new Set([
  * Trek tools the bot may never call, even with the user's approval, each with its reason. `report_finding` (W7b) is for
  * the agents a workflow starts: its `terminalId` is self-reported, so the bot could report findings into any workflow run
  * of the project. `save_knowledge` and `finish_learning` (learn plugin) are the Learn session's: that session is Trek's
- * own, never a bot's, and their `terminalId` is self-reported too.
+ * own, never a bot's, and their `terminalId` is self-reported too. `list_suggestions`, `suggest_improvement` and
+ * `finish_suggesting` are the suggestion session's, for the same reason.
  */
 const NEVER_TOOL_REASONS: Readonly<Record<string, string>> = {
   report_finding: "Only the agents a workflow starts report findings; the bot can't.",
   save_knowledge: "Only a Learn session writes to the knowledge base; the bot can't.",
-  finish_learning: "Only a Learn session finishes learning; the bot can't."
+  finish_learning: "Only a Learn session finishes learning; the bot can't.",
+  list_suggestions: "Only a suggestion session lists its project's suggestions; the bot can't.",
+  suggest_improvement: "Only a suggestion session makes suggestions; the bot can't.",
+  finish_suggesting: "Only a suggestion session finishes suggesting; the bot can't."
 }
 export const NEVER_TOOLS: ReadonlySet<string> = new Set(Object.keys(NEVER_TOOL_REASONS))
 

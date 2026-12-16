@@ -1,9 +1,9 @@
 // The knowledge base (learn plugin): one JSON file for the server, keyed by project — entries and the
 // sessions already learned from. Read once, written whole after each change (temp file + rename).
-// A file that can't be read is set aside as knowledge.json.bad-<time> and the store starts empty.
-import { existsSync, readFileSync, renameSync } from 'node:fs'
+// A file that can't be read is set aside (jsonFile.ts) and the store starts empty.
 import { randomUUID } from 'node:crypto'
-import { pluginError, writeFileAtomic } from '../../../src/shared/plugins/server.ts'
+import { pluginError } from '../../../src/shared/plugins/server.ts'
+import { readJsonStore, writeJsonStore } from './jsonFile.ts'
 import { KNOWLEDGE_KINDS, LIMITS, type KnowledgeEntry, type KnowledgeKind, type KnowledgeSource } from '../shared/types.ts'
 
 interface ProjectKnowledge { entries: KnowledgeEntry[]; learned: string[] }
@@ -76,31 +76,22 @@ export interface KnowledgeStore {
 export function createKnowledgeStore(opts: { file: string; now?: () => string; newId?: () => string; warn: (m: string) => void }): KnowledgeStore {
   const now = opts.now ?? (() => new Date().toISOString())
   const newId = opts.newId ?? randomUUID
-  let data: FileShape = { version: 1, projects: {} }
-  if (existsSync(opts.file)) {
-    try {
-      const parsed = JSON.parse(readFileSync(opts.file, 'utf8'))
+  const data: FileShape = readJsonStore(
+    opts.file,
+    'knowledge',
+    (parsed) => {
       if (!isRecord(parsed) || !isRecord(parsed.projects)) throw new Error('not a knowledge file')
       for (const [id, p] of Object.entries(parsed.projects)) {
         if (!isRecord(p)) throw new Error(`project ${id} is not an object`)
         p.entries ??= []
         p.learned ??= []
       }
-      data = parsed as unknown as FileShape
-    } catch (err) {
-      const aside = `${opts.file}.bad-${Date.now()}`
-      let where: string
-      try {
-        renameSync(opts.file, aside)
-        where = `kept as ${aside}`
-      } catch (renameErr) {
-        // left in place; the next write replaces it
-        where = `could not set aside (${(renameErr as Error).message})`
-      }
-      opts.warn(`[learn] knowledge file unreadable (${(err as Error).message}); ${where}, starting empty`)
-    }
-  }
-  const write = (): void => writeFileAtomic(opts.file, `${JSON.stringify(data, null, 2)}\n`, 0o600)
+      return parsed as unknown as FileShape
+    },
+    () => ({ version: 1, projects: {} }),
+    opts.warn
+  )
+  const write = (): void => writeJsonStore(opts.file, data)
   const project = (id: string): ProjectKnowledge => (data.projects[id] ??= { entries: [], learned: [] })
   const find = (projectId: string, id: string): KnowledgeEntry => {
     const e = data.projects[projectId]?.entries.find((x) => x.id === id)

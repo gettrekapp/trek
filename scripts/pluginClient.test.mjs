@@ -429,3 +429,23 @@ test('cachedProjectSettings (plugins A2): a plugin\'s string values, made again 
   assert.deepEqual(read('claude', ['claudePermissionMode', 'claudeArgs']), { claudePermissionMode: 'auto' })
   assert.deepEqual(cachedProjectSettings(() => null)('claude', ['claudePermissionMode']), {})
 })
+
+test('openPage: passes the page and the plugin id to the window; unknown pages do nothing', () => {
+  const fake = fakeBackend()
+  const opened = []
+  const host = createClientHost(voice, fake.backend, {
+    appSettings: fakeAppSettings(),
+    terminalLabel: String,
+    currentBackend: () => fake.backend,
+    openPage: (pluginId, page) => opened.push([pluginId, page])
+  })
+  host.openPage('pluginSettings')
+  host.openPage('automations')
+  host.openPage('workflows')
+  host.openPage('tasks')
+  host.openPage('nowhere')
+  host.openPage('settings')
+  assert.deepEqual(opened, [[host.id, 'pluginSettings'], [host.id, 'automations'], [host.id, 'workflows'], [host.id, 'tasks']])
+  const bare = createClientHost(voice, fake.backend, { appSettings: fakeAppSettings(), terminalLabel: String, currentBackend: () => fake.backend })
+  bare.openPage('tasks')
+})

@@ -17,7 +17,7 @@ export function learnTools(deps: { host: Pick<ServerPluginHost, 'session' | 'emi
   const learnPass = (projectId: string, terminalId: unknown) => {
     const { sessionId } = deps.host.session(projectId, terminalId)
     const pass = passes.byTerminal(projectId, sessionId)
-    if (!pass) throw pluginError('BAD_REQUEST', NOT_LEARN)
+    if (!pass || pass.mode !== 'learn') throw pluginError('BAD_REQUEST', NOT_LEARN)
     return pass
   }
   return [
@@ -101,7 +101,8 @@ export function learnTools(deps: { host: Pick<ServerPluginHost, 'session' | 'emi
       },
       call: (args, { projectId }) => {
         const pass = learnPass(projectId, args.terminalId)
-        return passes.finish(projectId, pass.terminalId, typeof args.summary === 'string' ? args.summary : '')
+        const { counts, sessions } = passes.finish(projectId, pass.terminalId, typeof args.summary === 'string' ? args.summary : '')
+        return { decisions: counts.decision ?? 0, conventions: counts.convention ?? 0, sessions }
       }
     }
   ]

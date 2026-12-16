@@ -742,6 +742,18 @@ test("save_knowledge and finish_learning are never the bot's (learn plugin): den
   }
 })
 
+test("list_suggestions, suggest_improvement and finish_suggesting are never the bot's (learn plugin): denied even when POLICY.json frees them or the user approved them", { skip }, () => {
+  for (const name of ['list_suggestions', 'suggest_improvement', 'finish_suggesting']) {
+    const call = { tool: trek(name), input: { terminalId: 't' } }
+    const denied = decide(call, ctx())
+    assert.equal(denied.decision, 'deny', name)
+    assert.match(denied.reason, /suggestion session/, name)
+    assert.equal(decide(call, ctx({ overrides: { free: [name] } })).decision, 'deny', name)
+    const approvals = [{ id: 'a1', tool: call.tool, input: call.input, reason: 'r', requestedAt: 1, status: 'approved' }]
+    assert.equal(decide(call, ctx({ approvals })).decision, 'deny', name)
+  }
+})
+
 test("report_finding is never the bot's (W7b): denied even when POLICY.json frees it or the user approved it", { skip }, () => {
   const call = { tool: trek('report_finding'), input: { terminalId: 't', severity: 'minor', title: 'x' } }
   assert.equal(decide(call, ctx()).decision, 'deny')

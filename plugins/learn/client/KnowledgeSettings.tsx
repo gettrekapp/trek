@@ -1,4 +1,4 @@
-// Settings → Plugins → Learn: the project's knowledge base: filter, search, open, edit, delete.
+// Settings → Plugins → Learn → Knowledge: the project's knowledge base: filter, search, open, edit, delete.
 import { useEffect, useRef, useState } from 'react'
 import { usePluginHost } from '../../../src/shared/plugins/client.ts'
 import type { KnowledgeEntry, KnowledgeKind } from '../shared/types.ts'
@@ -112,8 +112,7 @@ export function KnowledgeSettings(): React.JSX.Element {
   }
 
   return (
-    <div className="learn-settings">
-      <h3>Learn</h3>
+    <div className="learn-knowledge">
       <div className="settings-row">
         <span className="settings-label">
           <span className="settings-name">Knowledge base</span>
