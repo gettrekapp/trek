@@ -102,6 +102,22 @@ test('the tools: deploy_preview, get_preview, delete_preview; the caller worktre
   assert.equal(s.cloud.envs.size, 0)
 })
 
+test('the tools: a name several worktrees share is ambiguous; an id or a path names one', async (t) => {
+  const s = await setup(t)
+  await s.call('setAccount', { url: s.cloud.url, key: s.cloud.key })
+  s.addRepo('r2', 'other')
+  const other = s.addWorktree('feature/x', 'fx2', { repoId: 'r2' })
+  const ctx = { projectId: 'p' }
+  const get = toolOf(s.plugin, 'get_preview')
+  await assert.rejects(get.call({ worktree: 'feature/x' }, ctx), (e) => e.code === 'BAD_REQUEST' && /matches several worktrees/.test(e.message) && /app\/feature\/x/.test(e.message) && /other\/feature\/x/.test(e.message))
+  assert.equal((await get.call({ worktree: 'main' }, ctx)).state, 'none', "the id 'main' wins over the two main branches")
+  await toolOf(s.plugin, 'deploy_preview').call({ worktree: 'fx2' }, ctx)
+  assert.equal((await get.call({ worktree: 'fx2' }, ctx)).state, 'building', 'by id')
+  assert.equal((await get.call({ worktree: other.path }, ctx)).state, 'building', 'by path')
+  assert.equal((await get.call({ worktree: s.wt.path }, ctx)).state, 'none', 'the other by path')
+  await assert.rejects(get.call({ worktree: 'nope' }, ctx), (e) => e.code === 'NOT_FOUND')
+})
+
 test('deploy_preview wait: polls until it is no longer building; the final state and the log tail', async (t) => {
   const s = await setup(t)
   await s.call('setAccount', { url: s.cloud.url, key: s.cloud.key })

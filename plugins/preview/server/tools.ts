@@ -1,8 +1,8 @@
 // The preview plugin's MCP tools (hosted previews P2): an agent deploys its worktree's branch to Trek
 // Cloud and gets the URL (deploy_preview, optionally waiting for the build), reads its state and log
-// tail (get_preview), or deletes it (delete_preview). `worktree` names one (id, branch or folder
-// name); without it, the calling session's worktree (its $TREK_TERMINAL_ID), as the sim tools do.
-import { basename } from 'node:path'
+// tail (get_preview), or deletes it (delete_preview). `worktree` names one (id, path, or a branch or
+// folder name only one worktree has); without it, the calling session's worktree (its $TREK_TERMINAL_ID), as the sim tools do.
+import { basename, isAbsolute } from 'node:path'
 import { pluginError, type PluginMcpTool, type ServerPluginHost } from '../../../src/shared/plugins/server.ts'
 import type { PreviewService } from './service.ts'
 
@@ -10,7 +10,7 @@ export const PREVIEW_INSTRUCTIONS =
   "Preview environments: deploy_preview sends this worktree's branch (as it is on disk, uncommitted changes included) " +
   'to Trek Cloud and answers its public URL (wait: true waits for the build, up to 15 minutes, and adds the final state ' +
   "and the build log's last lines); get_preview reads its state, URL and log tail; delete_preview deletes it. Pass your " +
-  '$TREK_TERMINAL_ID, or worktree (an id, branch or folder name).'
+  '$TREK_TERMINAL_ID, or worktree (an id, path, branch or folder name).'
 
 const WAIT_STEP_MS = 5000
 const WAIT_MAX_MS = 15 * 60_000
@@ -19,7 +19,7 @@ const schema = (extra: Record<string, unknown> = {}) => ({
   type: 'object',
   properties: {
     terminalId: { type: 'string', description: 'Your $TREK_TERMINAL_ID (the worktree is yours)' },
-    worktree: { type: 'string', description: 'A worktree id, branch or folder name, instead of your own' },
+    worktree: { type: 'string', description: 'A worktree id, path, branch or folder name, instead of your own' },
     ...extra
   },
   additionalProperties: false
@@ -37,9 +37,16 @@ export function previewTools(deps: {
     if (typeof args.worktree === 'string' && args.worktree.trim()) {
       const want = args.worktree.trim()
       const all = host.worktrees(projectId)
-      const found = all.find((w) => w.id === want) ?? all.find((w) => w.branch === want) ?? all.find((w) => basename(w.path) === want)
-      if (!found) throw pluginError('NOT_FOUND', `no worktree ${JSON.stringify(want)} in this project`)
-      return found.id
+      const byId = all.find((w) => w.id === want)
+      if (byId) return byId.id
+      // A branch or folder name (or an absolute path) several repositories share is ambiguous
+      const matches = all.filter((w) => w.branch === want || basename(w.path) === want || (isAbsolute(want) && w.path === want))
+      if (matches.length === 1) return matches[0].id
+      if (matches.length > 1) {
+        const list = matches.map((w) => `${basename(w.repoPath)}/${w.branch ?? '(detached)'} at ${w.path}`).join(', ')
+        throw pluginError('BAD_REQUEST', `${JSON.stringify(want)} matches several worktrees (${list}); pass a worktree id or path`)
+      }
+      throw pluginError('NOT_FOUND', `no worktree ${JSON.stringify(want)} in this project`)
     }
     const { worktreeId } = host.session(projectId, args.terminalId)
     if (!worktreeId) throw pluginError('BAD_REQUEST', 'The Global session has no worktree; pass worktree (an id, branch or folder name)')
