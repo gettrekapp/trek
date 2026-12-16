@@ -711,8 +711,8 @@ network, so a server on this Mac at a LAN address works, with a warning for `ws:
     - The step the run is on has a **⋯**: **Mark complete…** (on the Request decision, its answers by
       label; on a step with one way out, **Mark complete** goes at once), **Retry step…** and **Fail
       step…** ask in the sheet first. A retried step stays, greyed, tagged "Set aside", with "Retried by
-      you" under it, and the step runs again as "· pass 2" only if it ran before. **Fail step** fails
-      the run.
+      you" under it, and the step runs again as "· pass 2" only if it ran before. **Fail step**: its On
+      error applies (with none, the run fails).
     - A failed or cancelled run: each step that isn't set aside has a **⋯** → **Run from here…**
       ("Runs again from <step> on the saved workflow (version N). Steps from here on are set aside.");
       the run goes again in place. A refusal (another run of a one-at-a-time workflow active) shows in
@@ -752,8 +752,9 @@ network, so a server on this Mac at a LAN address works, with a warning for `ws:
     - Workflows: Needs you lists "Decision: Ship it?" for *Review a branch*; the project's
       **Workflows · 1** row says "1 waiting on you". **Ship it** on the card: the run goes on,
       tags `fix/login-timeout` In Review (History shows it) and ends ✓. **Run…** with **Ask
-      before tagging** off on `main`: the run's steps appear one by one and it ends ✓ in a few
-      seconds; with it on, it stops at "Ship it?" and a new card is on top of the list.
+      before tagging** off on `main`: the run's steps appear one by one and it ends ✓ in about 15
+      seconds (Run command takes about 8 s, long enough to act on it); with it on, it stops at
+      "Ship it?" and a new card is on top of the list.
     - Run handling: **Run…** with **Ask before tagging** on; **Pause** while Run command runs: the
       run holds after it ("‖ Paused"); **Resume**: it stops at "Ship it?". **⋯** on it → **Mark
       complete…** → **Not yet**: the run ends ✓, "Marked complete by you" under the step. Another run:

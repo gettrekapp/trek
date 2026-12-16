@@ -6,12 +6,13 @@
 // logic/workflows.ts'. Run handling (H3, a server with `workflowRunHandling`): Pause / Resume beside Cancel run and
 // the pause line; a ⋯ on the step the run is on (Mark complete, Retry, Fail) and on each live step of a failed or
 // cancelled run (Run from here), in an action sheet; set-aside steps greyed and tagged, and who acted by hand. After a
-// hand action, the run it answered with is shown at once and the controls hold until the run shown is at least that
-// new (10 s at most from the server's answer).
+// hand action, the run it answered with is shown at once, and an older copy of the run (a workflowRun.get sent before
+// the action, landing after its answer) never replaces it (newerRun), so the old controls don't come back. The hand
+// controls are held only while an action is on its way. A Pause or Resume refusal stays until Dismiss or the next send.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Pressable, ScrollView, Text, View } from 'react-native'
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router'
-import { CAPABILITY, completePorts, holdLeft, primaryLines, sendHold, stackLines, type SendHold, type StepAsk, type WorkflowRun } from '../../../../../src/shared.ts'
+import { CAPABILITY, completePorts, primaryLines, stackLines, type StepAsk, type WorkflowRun } from '../../../../../src/shared.ts'
 import {
   CANCEL_QUESTION,
   RUN_GONE,
@@ -74,8 +75,6 @@ export default function WorkflowRunScreen(): React.JSX.Element {
   const [menuStep, setMenuStep] = useState<number | null>(null)
   /** A hand action on its way (Pause, Resume, a step's) */
   const [handSending, setHandSending] = useState<HandRequest['what'] | null>(null)
-  /** After a hand action: held until the run shown is as new as the server's answer (never past 10 s from the server's answer) */
-  const [hold, setHold] = useState<(SendHold & { what: HandRequest['what'] }) | null>(null)
   /** Pause's or Resume's refusal */
   const [pauseError, setPauseError] = useState<string | null>(null)
   // One hand action at a time, also for two taps before the buttons are drawn disabled
@@ -124,9 +123,9 @@ export default function WorkflowRunScreen(): React.JSX.Element {
       setFetched((shown) => newerRun(shown, r.run))
       setGone(false)
       setLoadError(null)
-      // A fresh state of the run: an earlier Cancel run, Pause or Resume refusal no longer applies
+      // A fresh state of the run: an earlier Cancel run refusal no longer applies (a Pause or Resume refusal stays until
+      // Dismiss or the next send, as the desktop's)
       setCancelError(null)
-      setPauseError(null)
     } catch (err) {
       if (!mounted.current || n !== asked.current) return
       if (isRunGone(err)) {
@@ -151,6 +150,7 @@ export default function WorkflowRunScreen(): React.JSX.Element {
       if (!mounted.current) return
       setCancelling(true)
       setCancelError(null)
+      setPauseError(null)
       const s = getServer.current(serverId)
       if (!s) throw new Error('Not connected')
       await s.connection.request('workflowRun.cancel', { projectId, runId })
@@ -174,21 +174,9 @@ export default function WorkflowRunScreen(): React.JSX.Element {
   if (welcome) canHandleRef.current = welcome.capabilities.includes(CAPABILITY.workflowRunHandling)
   const canHandle = canHandleRef.current
 
-  const shownUpdatedAt = run?.updatedAt ?? null
-  useEffect(() => {
-    if (!hold) return
-    if (shownUpdatedAt !== null && shownUpdatedAt >= hold.until) {
-      setHold(null)
-      return
-    }
-    // A fixed deadline: a refetch that moves updatedAt but not far enough doesn't extend it
-    const timer = setTimeout(() => setHold(null), holdLeft(hold, Date.now()))
-    return () => clearTimeout(timer)
-  }, [hold, shownUpdatedAt])
-  const catchingUp = hold !== null && (run === null || run.updatedAt < hold.until)
-  /** The hand controls are held: one is on its way, or sent and the run shown not caught up yet */
-  const handHeld = handSending !== null || catchingUp
-  const pauseSending = handSending === 'pause' || handSending === 'resume' || (catchingUp && (hold?.what === 'pause' || hold?.what === 'resume'))
+  /** The hand controls are held while an action is on its way. Its answer is shown at once (newerRun keeps it over an older copy) */
+  const handHeld = handSending !== null
+  const pauseSending = handSending === 'pause' || handSending === 'resume'
 
   /** Sends a hand action and shows the run it answers with; resolves to null once taken, else the refusal's words */
   const sendHand = async (req: HandRequest): Promise<string | null> => {
@@ -200,9 +188,8 @@ export default function WorkflowRunScreen(): React.JSX.Element {
       if (!s) throw new Error('Not connected')
       const { run: answer } = await s.connection.request(req.method, req.params)
       if (!mounted.current) return null
+      // The run as the action left it, at once; a workflowRun.get sent before it and landing later doesn't replace it
       setFetched((shown) => newerRun(shown, answer))
-      // Measured from the answer's arrival: the controls hold until the run shown is this new, 10 s at most
-      setHold({ ...sendHold(answer, Date.now()), what: req.what })
       return null
     } catch (err) {
       return errorMessage(err)
@@ -214,6 +201,7 @@ export default function WorkflowRunScreen(): React.JSX.Element {
 
   const togglePause = async (action: 'pause' | 'resume'): Promise<void> => {
     setPauseError(null)
+    setCancelError(null)
     const refusal = await sendHand(pauseRequest(action, projectId, runId))
     if (refusal !== null && mounted.current) setPauseError(refusal)
   }
@@ -227,7 +215,8 @@ export default function WorkflowRunScreen(): React.JSX.Element {
 
   const header = run ? runHeader(run, project, now) : null
   const wait = run ? requestWait(run) : null
-  const shown = run ? shownSteps(stepRows(run), allSteps) : { rows: [], earlier: 0 }
+  const rows = run ? stepRows(run) : []
+  const shown = shownSteps(rows, allSteps)
   const sheet = run && open !== null ? stepSheet(run, open) : null
 
   return (
@@ -292,7 +281,14 @@ export default function WorkflowRunScreen(): React.JSX.Element {
             </View>
           ) : null}
           <ErrorLine text={header.cancellable ? cancelError : null} />
-          <ErrorLine text={pause ? pauseError : null} />
+          {pause && pauseError ? (
+            <View style={{ gap: 4 }}>
+              <ErrorLine text={pauseError} />
+              <View style={ui.row}>
+                <Button ghost label="Dismiss" accessibilityLabel="Dismiss the refusal" onPress={() => setPauseError(null)} />
+              </View>
+            </View>
+          ) : null}
         </View>
       ) : null}
 
@@ -374,7 +370,7 @@ export default function WorkflowRunScreen(): React.JSX.Element {
       {run && menuStep !== null && menuItems.length > 0 ? (
         <WorkflowStepActionSheet
           key={`${runId}:${menuStep}`}
-          label={stepRows(run)[menuStep]?.label ?? ''}
+          label={rows[menuStep]?.label ?? ''}
           items={menuItems}
           ports={completePorts(run, menuStep)}
           version={savedVersion(project?.workflows, run)}
