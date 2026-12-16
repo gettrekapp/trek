@@ -30,3 +30,17 @@ export const LIMITS = { title: 120, body: 4000, tags: 12, tag: 40, paths: 20, pa
 export type LearnStartResult =
   | { started: true; terminalId: string; sessions: number; skipped: { title: string; reason: string }[] }
   | { started: false; reason: 'nothing-new' | 'no-transcripts' | 'ended'; skipped: { title: string; reason: string }[] }
+
+/** A pass's mode: Learn From (knowledge) or Suggest improvements (suggestions) */
+export type PassMode = 'learn' | 'suggest'
+
+/** The `learn.finished` event: a pass's session called finish_learning or finish_suggesting */
+export interface PassFinished {
+  projectId: string
+  worktreeId: string
+  branch: string
+  mode: PassMode
+  /** Saved this pass, by an entry's kind or a suggestion's target */
+  counts: Record<string, number>
+  sessions: number
+}
