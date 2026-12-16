@@ -288,6 +288,24 @@ export interface V2StreamApi {
   onEvent(callback: (event: StreamRelayEvent) => void): () => void
 }
 
+/** Remote stack port forwarding: which worktree, on which server entry, and its ports */
+export interface PortForwardRequest {
+  serverEntryId: string
+  projectId: string
+  worktreeId: string
+  ports: number[]
+}
+export type PortForwardPortState =
+  | { port: number; state: 'forwarding' }
+  | { port: number; state: 'busy'; message: string }
+  | { port: number; state: 'refused'; message: string }
+  | { port: number; state: 'error'; message: string }
+export interface PortForwardEvent {
+  /** `${serverEntryId}:${projectId}:${worktreeId}` */
+  key: string
+  ports: PortForwardPortState[]
+}
+
 /** The result of a one-shot v2 connection test. */
 export interface AppServerTest {
   status: string
