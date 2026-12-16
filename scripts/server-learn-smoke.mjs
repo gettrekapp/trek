@@ -9,7 +9,9 @@
 // Claude transcript and starts a Global session "Learn: <branch>"; save_knowledge refuses a session
 // that is not the Learn one; the Learn session saves a decision and a convention, search_knowledge
 // finds them, finish_learning counts them and the pass's digests go; a second start has nothing new;
-// learn.list/save/delete; the plugin off takes its tools away.
+// learn.list/save/delete; Suggest improvements reads the same session (its own record), its session saves five
+// suggestions (a workflow saved off at once), finish counts them, Accept adds the quick button, the automation (off),
+// the session type and the task; dismiss/restore; the plugin off takes its tools away.
 //
 // Prints SERVER LEARN SMOKE PASS (n checks) or SERVER LEARN SMOKE FAIL and exits 0 or 1.
 import './smokeGh.mjs'
@@ -193,7 +195,7 @@ try {
 
   const r = await sdk.request('learn.start', { projectId, worktreeId })
   check('learn.start starts a pass over the one session', [r.started, r.sessions, r.skipped], [true, 1, []])
-  check('learn.status lists the pass', (await sdk.request('learn.status', { projectId })).running, [{ worktreeId, terminalId: r.terminalId }])
+  check('learn.status lists the pass', (await sdk.request('learn.status', { projectId })).running, [{ worktreeId, terminalId: r.terminalId, mode: 'learn' }])
   const learnSession = await until(async () => (await project()).globalSessions.find((s) => s.id === r.terminalId)?.title ?? null, 'Learn: feature-x')
   check('the Learn session is a Global session titled "Learn: feature-x"', learnSession, 'Learn: feature-x')
   const projectDigests = join(data, 'plugins', 'learn', 'digests', projectId)
@@ -281,12 +283,58 @@ try {
   await sdk.request('learn.delete', { projectId, id: conventionId })
   check('learn.delete removes it', (await sdk.request('learn.list', { projectId })).entries.map((e) => e.id), [decisionId])
 
+  // ---- 7b. Suggest improvements ------------------------------------------------------------------------
+
+  const s = await sdk.request('learn.suggest', { projectId, worktreeId })
+  check('learn.suggest reads the session Learn From read (each mode reads it once)', [s.started, s.sessions], [true, 1])
+  check('learn.status lists the suggest pass', (await sdk.request('learn.status', { projectId })).running, [{ worktreeId, terminalId: s.terminalId, mode: 'suggest' }])
+  check('the suggestion session is titled "Suggest: feature-x"', await until(async () => (await project()).globalSessions.find((g) => g.id === s.terminalId)?.title ?? null, 'Suggest: feature-x'), 'Suggest: feature-x')
+  const SUGGEST_TOOLS = ['list_suggestions', 'suggest_improvement', 'finish_suggesting']
+  const names2 = await toolNames()
+  check('tools/list has the suggestion tools', SUGGEST_TOOLS.map((n) => names2.includes(n)), [true, true, true])
+  const notSuggest = await tool('suggest_improvement', { terminalId: started.sessionId, target: 'task', title: 'x', why: 'y', draft: { title: 'x' } })
+  check('suggest_improvement from another session is refused', [notSuggest.isError, /suggestion session/.test(String(notSuggest.value))], [true, true])
+  // Evidence cites one of the pass's own sessions: the worktree session (its digest is <sessionId>.md)
+  const ev = [{ sessionId: started.sessionId, title: 'Claude', excerpt: 'Use sqlite' }]
+  const add = (target, title, draft) => tool('suggest_improvement', { terminalId: s.terminalId, target, title, why: 'Seen twice.', evidence: ev, draft })
+  const qb = await add('quick-button', 'Run the tests', { list: 'worktree', label: 'Test', text: 'Run npm test and fix failures' })
+  const au = await add('automation', 'Morning PR check', { name: 'PR check', prompt: 'Check open PRs', cron: '0 9 * * 1-5', timezone: 'UTC' })
+  const st = await add('session-type', 'Reviewer', { name: 'Reviewer', systemPrompt: 'You review diffs.' })
+  const tk = await add('task', 'Write the migration guide', { title: 'Write the migration guide', details: 'Put off in a session.' })
+  const wf = await add('workflow', 'Review then fix', { name: 'Review then fix', nodes: [{ id: 'start', kind: 'trigger.manual', config: {} }], edges: [] })
+  check('four drafts are stored open', [qb, au, st, tk].map((x) => [x.isError, x.value?.status]), [[false, 'open'], [false, 'open'], [false, 'open'], [false, 'open']])
+  check('the workflow suggestion is accepted at once', [wf.isError, wf.value?.status, typeof wf.value?.workflowId], [false, 'accepted', 'string'])
+  const storedWf = (await project()).workflows?.find((w) => w.id === wf.value?.workflowId)
+  check('…and the workflow is stored, off', [storedWf?.name, storedWf?.enabled], ['Review then fix', false])
+  check('list_suggestions has all five', (await tool('list_suggestions', { terminalId: s.terminalId })).value?.length, 5)
+  check('learn.status still lists the suggest pass while it runs', (await sdk.request('learn.status', { projectId })).running.map((p) => p.mode), ['suggest'])
+  const fin = await tool('finish_suggesting', { terminalId: s.terminalId, summary: 'Five.' })
+  check('finish_suggesting counts by target', fin.value, { 'quick-button': 1, automation: 1, 'session-type': 1, task: 1, workflow: 1, sessions: 1 })
+  check('learn.status: the suggest pass is gone', (await sdk.request('learn.status', { projectId })).running, [])
+  check('learn.suggest again: nothing new', [(await sdk.request('learn.suggest', { projectId, worktreeId })).reason], ['nothing-new'])
+
+  check('learn.suggestions open: four', (await sdk.request('learn.suggestions', { projectId, status: 'open' })).suggestions.length, 4)
+  await sdk.request('learn.dismiss', { projectId, id: tk.value.id })
+  check('learn.dismiss: the task suggestion is dismissed', (await sdk.request('learn.suggestions', { projectId, status: 'dismissed' })).suggestions.map((x) => x.id), [tk.value.id])
+  check('a dismissed one can not be accepted', /dismissed/.test((await rejection(sdk.request('learn.accept', { projectId, id: tk.value.id }))) ?? ''), true)
+  await sdk.request('learn.restore', { projectId, id: tk.value.id })
+  check('learn.restore: open again', (await sdk.request('learn.suggestions', { projectId, status: 'open' })).suggestions.length, 4)
+  for (const x of [qb, au, st, tk]) await sdk.request('learn.accept', { projectId, id: x.value.id })
+  const after = await project()
+  check('Accept: the quick button is on the worktree bar', (after.settings.terminalButtons ?? []).some((b) => b.label === 'Test' && b.text === 'Run npm test and fix failures'), true)
+  check('Accept: the automation is there, off', (after.automations ?? []).filter((a) => a.name === 'PR check').map((a) => [a.enabled, a.schedule.cron, a.schedule.tz]), [[false, '0 9 * * 1-5', 'UTC']])
+  check('Accept: the session type is there', (after.settings.sessionTypes ?? []).some((t) => t.name === 'Reviewer' && t.systemPrompt === 'You review diffs.'), true)
+  check('Accept: the task is there', (after.tasks ?? []).some((t) => t.title === 'Write the migration guide'), true)
+  check('accepting again is refused', /accepted/.test((await rejection(sdk.request('learn.accept', { projectId, id: qb.value.id }))) ?? ''), true)
+  check('learn.suggestions accepted: five', (await sdk.request('learn.suggestions', { projectId, status: 'accepted' })).suggestions.length, 5)
+  check('suggestions.json is on disk', existsSync(join(data, 'plugins', 'learn', 'suggestions.json')), true)
+
   // ---- 8. The plugin off: its tools go ------------------------------------------------------------------
 
   await sdk.request('project.updateSettings', { projectId, settings: { plugins: { learn: { enabled: false } } } })
-  check('off: tools/list lacks the knowledge tools', await until(async () => {
+  check('off: tools/list lacks the knowledge and suggestion tools', await until(async () => {
     const n = await toolNames()
-    return LEARN_TOOLS.some((t) => n.includes(t))
+    return [...LEARN_TOOLS, ...SUGGEST_TOOLS].some((t) => n.includes(t))
   }, false), false)
   const offSearch = await tool('search_knowledge', { query: 'sqlite' })
   check('off: search_knowledge is refused as unknown', [offSearch.isError, offSearch.value], [true, 'Unknown tool: search_knowledge'])
