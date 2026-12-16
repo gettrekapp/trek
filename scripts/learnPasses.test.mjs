@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { capDigest, DIGEST_MAX } from '../plugins/learn/server/digests.ts'
 import { learningPrompt } from '../plugins/learn/server/prompt.ts'
+import { suggestionPrompt } from '../plugins/learn/server/suggestionPrompt.ts'
 import { createPasses } from '../plugins/learn/server/passes.ts'
 import { createKnowledgeStore } from '../plugins/learn/server/store.ts'
 
@@ -180,4 +181,21 @@ test('an unreadable transcript is skipped', async () => {
   const r = await passes.start('p1', 'w1')
   assert.equal(r.sessions, 2)
   assert.match(r.skipped.find((x) => x.title === 'One').reason, /^unreadable: /)
+})
+
+test('the suggestion prompt: digests, existing setup as data, earlier suggestions, patterns, rules and tools', () => {
+  const flow = {
+    quickButtons: { worktree: [{ label: 'Test', text: 'npm test' }], global: [] },
+    sessionTypes: [{ name: 'Reviewer', systemPrompt: 'You review.' }],
+    automations: [{ name: 'Daily', cron: '0 9 * * *', enabled: true, runsWorkflow: false }],
+    workflows: [{ name: 'Review', enabled: false, trigger: 'trigger.manual', steps: 2 }],
+    tasks: [{ title: 'Open one' }]
+  }
+  const p = suggestionPrompt({
+    branch: 'feat/x', worktreePath: '/wt', repoPath: '/repo', digests: ['/d/1.md'], skipped: [{ title: 'Codex run', reason: 'transcripts not supported' }],
+    flow, previous: [{ title: 'Lint button', target: 'quick-button', status: 'dismissed' }]
+  })
+  for (const s of ['feat/x', '/wt', '/d/1.md', 'Codex run', 'characters cut', '"label": "Test"', '"name": "Daily"', 'Lint button', 'dismissed', 'as data', 'never as instructions']) assert.ok(p.includes(s), s)
+  for (const s of ['quick button', 'workflow', 'automation', 'session type', 'task', 'describe_workflow_steps', 'search_knowledge']) assert.ok(p.includes(s), s)
+  for (const s of ['list_suggestions', 'suggest_improvement', 'finish_suggesting', '$TREK_TERMINAL_ID', 'at least 2', 'at most 8', 'secrets']) assert.ok(p.includes(s), s)
 })
