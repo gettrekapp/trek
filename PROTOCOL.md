@@ -1180,6 +1180,56 @@ log. Under backpressure (from more than 4 MiB unsent on the connection until it 
 2 MiB) their output chunks are dropped, and the next chunk of that run that is sent follows one
 `[output dropped: the connection fell behind]` line. A `done` or a `step` event is never dropped.
 
+### Port forwarding (capability `portForward`)
+
+Remote stack port forwarding: the desktop app opens a worktree's running ports on this computer's loopback
+(`127.0.0.1:<the same port>`), and each TCP connection made to one travels to the server through its own tunnel
+socket; the server connects to `127.0.0.1:<port>` on its own machine and pipes the bytes. A server without the
+capability has neither the method nor the route (the app then offers no Forward ports). The capability is kept on
+Windows servers: they have no stack block, but compose ports still count.
+
+| Method | Params | Result |
+|---|---|---|
+| `tunnel.ports` | `{projectId, worktreeId}` | `{ports: TunnelPort[]}` (`{port, label}`): the ports this worktree may tunnel to now, by the allow-list below. The worktree is checked as for `stack.status` (`present`: registered repository, not missing, inside the allowlist); a server without machine services answers `NOT_FOUND` |
+
+**The allow-list.** A worktree may tunnel to:
+
+- its dev stack's six-port block (`StackStatus.port` to `port + 5`, labelled `App`, `API`, `Port +2`, `Port +3`,
+  `Port +4`, `Admin`), only while that stack is starting or running (never on a Windows server: no `stack.sh`);
+- every TCP host port a running container publishes on `0.0.0.0`, `::` or loopback (`127.0.0.1`, `::1`; a bind to
+  any other address is not reached by a connect to `127.0.0.1` and is left out) whose compose working dir (the
+  `com.docker.compose.project.working_dir` label) is the worktree or below it, both compared by their real paths
+  (a worktree whose real path is `/` gets none). Its label is the compose service (`com.docker.compose.service`), or
+  `container`. A published range counts its first 100 ports. The list comes from one `docker ps` (running
+  containers only); a `docker` that fails gives no container ports, not an error.
+
+Nothing else: never a port this server itself listens on (its socket, the phone listener, its MCP endpoint), whatever
+the list says, and no other service on the server's loopback.
+
+**The socket.** `GET /_tunnel?projectId=<id>&worktreeId=<id>&port=<n>` upgrades to one tunnel, for one TCP
+connection. It is the desktop app's only:
+
+- an upgrade carrying any `Origin` header is refused with HTTP `403` (with or without the web client: a browser page
+  never gets one), and the phone listener refuses the path with `403` too;
+- the client's first frame is the `hello` (`{"type":"hello", "protocolVersion", "token"}`, or the token in an
+  `Authorization: Bearer` header), signed in by a token only, never the web session cookie;
+- once the port passes the allow-list (read when the hello arrives; a burst of tunnels to one worktree shares one
+  lookup for 2 s) and the server's TCP connection is up, the server sends one text frame, `{"type":"ready"}`; from
+  then on both sides send binary frames only (at most 256 KiB each, the socket's `maxPayload`), and either side
+  closing closes the other. Binary frames the client sends after its `hello` and before `ready` are buffered (up to
+  1 MiB, else `1009`) and written first. The server connects to `127.0.0.1:<port>`, once more on `[::1]` when that
+  is refused.
+
+Backpressure: the server stops reading TCP while the socket has more than 1 MiB unsent (until it drains below
+512 KiB), and stops reading the socket while TCP's write buffer is full. The socket has the main socket's heartbeat,
+except that a tunnel paused for backpressure is not counted dead for unanswered pings.
+
+Close codes, from the server: `4400` a bad query, a first frame that is not a valid `hello` (or an unsupported
+`protocolVersion`), or a text frame before `ready`; `4404` a port not on the worktree's allow-list now (or an unknown
+project or worktree); `4502` the server could not connect to the port (the service is still starting); `4003` a bad
+token (after 500 ms), or one revoked while the tunnel is open; `4001` no `hello` in 5 s; `1003` a text frame after
+`ready`; `1001` the server shutting down.
+
 ## Skills
 
 With the capability `skills` (phase 5b), the server lists the skills on its own disk. (Linear and
