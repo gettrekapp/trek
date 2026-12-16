@@ -38,7 +38,7 @@ export function StackPanel({ visible, worktreeId, status, onChanged, server }: P
   const state = stackState(status)
   const active = state !== 'stopped'
   // On a remote server: forward the stack's ports to this computer (2c-2b worker rows don't)
-  const pf = usePortForward(worktreeId, { onWorker: !!server, active })
+  const pf = usePortForward(worktreeId, { onWorker: !!server, active, scope: 'stack' })
 
   useEffect(() => {
     fileRef.current = { id: 0, offset: 0 }

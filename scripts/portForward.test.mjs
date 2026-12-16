@@ -523,3 +523,40 @@ test('parsePortForwardRequest refuses bad ids, ports and shapes', () => {
   ]
   for (const req of bad) assert.throws(() => parsePortForwardRequest(req), /bad port forward request/, String(JSON.stringify(req)).slice(0, 80))
 })
+
+test("a scope is its own forward: stopping one panel leaves the other panel's ports alone", async () => {
+  const { fwd } = setup()
+  const [a, b] = [await freePort(), await freePort()]
+  const stack = { serverEntryId: 'remote', projectId: 'p', worktreeId: 'w', ports: [a], scope: 'stack' }
+  const docker = { serverEntryId: 'remote', projectId: 'p', worktreeId: 'w', ports: [b], scope: 'docker' }
+  assert.equal(forwardKey(stack), 'remote:p:w:stack')
+  assert.equal(forwardKey({ ...stack, scope: undefined }), 'remote:p:w')
+  assert.equal((await fwd.forward('w1', stack)).key, 'remote:p:w:stack')
+  assert.equal((await fwd.forward('w1', docker)).ports[0].state, 'forwarding')
+  fwd.stop('w1', forwardKey(stack))
+  await untilRefuses(a)
+  const c = connect(b, '127.0.0.1')
+  await once(c, 'connect')
+  c.destroy()
+  fwd.ownerGone('w1')
+  await untilRefuses(b)
+})
+
+test("a port another scope forwards is busy, and says so", async () => {
+  const { fwd } = setup()
+  const port = await freePort()
+  await fwd.forward('w1', { serverEntryId: 'remote', projectId: 'p', worktreeId: 'w', ports: [port], scope: 'stack' })
+  const res = await fwd.forward('w1', { serverEntryId: 'remote', projectId: 'p', worktreeId: 'w', ports: [port], scope: 'docker' })
+  assert.deepEqual(res.ports, [{ port, state: 'busy', message: `port ${port} is forwarded by another panel or worktree` }])
+  fwd.ownerGone('w1')
+  await untilRefuses(port)
+})
+
+test('parsePortForwardRequest keeps a good scope and refuses a bad one', () => {
+  const good = { serverEntryId: 's', projectId: 'p', worktreeId: 'w', ports: [3000] }
+  assert.equal(parsePortForwardRequest({ ...good, scope: 'docker' }).scope, 'docker')
+  assert.equal('scope' in parsePortForwardRequest(good), false)
+  for (const scope of ['', 'Stack', 'a:b', 'x'.repeat(17), 1, null]) {
+    assert.throws(() => parsePortForwardRequest({ ...good, scope }), /bad port forward request/, String(scope))
+  }
+})

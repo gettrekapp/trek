@@ -22,10 +22,11 @@ export const disconnectedStates = (s: PortStates): PortStates => {
   return next
 }
 
-/** "41000–41005", or one port alone */
-export const portRange = (ports: number[]): string => {
-  if (ports.length === 0) return ''
-  const lo = Math.min(...ports)
-  const hi = Math.max(...ports)
-  return lo === hi ? String(lo) : `${lo}–${hi}`
+/** "41000–41005" for a run of ports, "3000, 8080" for scattered ones, one port alone; '' for none */
+export const portList = (ports: number[]): string => {
+  const sorted = [...new Set(ports)].sort((a, b) => a - b)
+  if (sorted.length === 0) return ''
+  if (sorted.length === 1) return String(sorted[0])
+  const run = sorted.every((p, i) => i === 0 || p === sorted[i - 1] + 1)
+  return run ? `${sorted[0]}–${sorted[sorted.length - 1]}` : sorted.join(', ')
 }

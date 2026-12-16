@@ -49,13 +49,13 @@ export interface PortForwarderDeps<Owner> {
   readyTimeoutMs?: number
 }
 
-export const forwardKey = (r: Pick<PortForwardRequest, 'serverEntryId' | 'projectId' | 'worktreeId'>): string =>
-  `${r.serverEntryId}:${r.projectId}:${r.worktreeId}`
+export const forwardKey = (r: Pick<PortForwardRequest, 'serverEntryId' | 'projectId' | 'worktreeId' | 'scope'>): string =>
+  `${r.serverEntryId}:${r.projectId}:${r.worktreeId}${r.scope ? `:${r.scope}` : ''}`
 
 interface Listener<Owner> {
   port: number
   key: string
-  target: Omit<PortForwardRequest, 'ports'>
+  target: Omit<PortForwardRequest, 'ports' | 'scope'>
   owners: Set<Owner>
   servers: Server[]
   /** Each connection's kill (cut now, even mid-flush) */
@@ -254,7 +254,7 @@ export function createPortForwarder<Owner>(deps: PortForwarderDeps<Owner>) {
   const forwardOne = async (owner: Owner, req: PortForwardRequest, key: string, port: number): Promise<PortForwardPortState> => {
     const existing = listeners.get(port)
     if (existing) {
-      if (existing.key !== key) return { port, state: 'busy', message: `port ${port} is forwarded for another worktree` }
+      if (existing.key !== key) return { port, state: 'busy', message: `port ${port} is forwarded by another panel or worktree` }
       existing.owners.add(owner)
       const state: PortForwardPortState = (await existing.bound) ?? { port, state: 'forwarding' }
       if (state.state !== 'forwarding') existing.owners.delete(owner)
@@ -263,6 +263,7 @@ export function createPortForwarder<Owner>(deps: PortForwarderDeps<Owner>) {
     const l: Listener<Owner> = {
       port,
       key,
+      // No scope: the tunnel names the worktree, the scope is only this side's key
       target: { serverEntryId: req.serverEntryId, projectId: req.projectId, worktreeId: req.worktreeId },
       owners: new Set([owner]),
       servers: [],

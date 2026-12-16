@@ -12,7 +12,7 @@
 // opens. It checks:
 //   - the window's features: docker and portForward on;
 //   - the main checkout's Docker panel says docker is unavailable, and still shows its Ports row: `web localhost:P`;
-//   - Forward ports: the panel says it forwards P; a GET to 127.0.0.1:P from this process (Host localhost:P) reaches
+//   - Forward ports (double-clicked, asked once): the panel says it forwards P; a GET to 127.0.0.1:P from this process (Host localhost:P) reaches
 //     the target through the tunnel, Host kept;
 //   - Stop: Forward ports is back, and 127.0.0.1:P refuses connections;
 //   - the renderer never holds the token; no console or page errors.
@@ -197,8 +197,9 @@ try {
 
   // ---- 4. Forward ports, a request through the tunnel, then Stop -------------------------------------
 
-  await portsRow.locator('button', { hasText: 'Forward ports' }).click()
-  check('Forward ports: the panel says it forwards P', await until(async () => ((await portsRow.locator('.muted', { hasText: 'Forwarding' }).count()) ? (await portsRow.locator('.muted', { hasText: 'Forwarding' }).innerText()).includes(String(forwardPort)) : false), true), true)
+  // A double click asks once: a second request's late answer must not let go of the first's listeners
+  await portsRow.locator('button', { hasText: 'Forward ports' }).dblclick()
+  check('Forward ports (double-clicked): the panel says it forwards P', await until(async () => ((await portsRow.locator('.muted', { hasText: 'Forwarding' }).count()) ? (await portsRow.locator('.muted', { hasText: 'Forwarding' }).innerText()).includes(String(forwardPort)) : false), true), true)
   check('no port problem is shown', await portsRow.locator('.forward-error').count(), 0)
   check('a GET to 127.0.0.1:P reaches the target through the tunnel, Host kept', await until(() => get(forwardPort), `host=localhost:${forwardPort}`), `host=localhost:${forwardPort}`)
   check('and a second one too', await get(forwardPort), `host=localhost:${forwardPort}`)

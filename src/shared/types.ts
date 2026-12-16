@@ -294,6 +294,11 @@ export interface PortForwardRequest {
   projectId: string
   worktreeId: string
   ports: number[]
+  /**
+   * Which panel forwards ('stack', 'docker'): each scope is its own forward with its own key, so one panel's Stop
+   * leaves the other's ports alone. Lowercase letters, at most 16 (PORT_FORWARD_SCOPE_RE).
+   */
+  scope?: string
 }
 export type PortForwardPortState =
   | { port: number; state: 'forwarding' }
@@ -301,7 +306,7 @@ export type PortForwardPortState =
   | { port: number; state: 'refused'; message: string }
   | { port: number; state: 'error'; message: string }
 export interface PortForwardEvent {
-  /** `${serverEntryId}:${projectId}:${worktreeId}` */
+  /** `${serverEntryId}:${projectId}:${worktreeId}`, then `:${scope}` when the request has one */
   key: string
   ports: PortForwardPortState[]
 }

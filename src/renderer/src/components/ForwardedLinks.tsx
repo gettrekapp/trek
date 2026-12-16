@@ -1,8 +1,8 @@
-// The stack / docker panel's links, and on a remote server (spec 2026-12-16): Forward ports, Stop, and a port's
-// problem next to its link. Where forwarding isn't available the links are the plain ones they always were.
+// The stack / docker panel's links, and on a remote server (spec 2026-12-16): Forward ports, Stop, Retry, and a
+// port's problem next to its link. Where forwarding isn't available the links are the plain ones they always were.
 import { Fragment } from 'react'
 import type { TunnelPort } from '../../../shared/tunnel'
-import { portRange, type PortStates } from '../portForwardStates.ts'
+import { portList } from '../portForwardStates.ts'
 import type { PortForward } from '../usePortForward'
 
 interface Props {
@@ -15,14 +15,27 @@ interface Props {
   children?: React.ReactNode
 }
 
+// window.open goes where a target=_blank link goes: main's window-open handler opens it in the browser.
+const openUrl = (url: string): void => void window.open(url, '_blank', 'noreferrer')
+
 export function ForwardedLinks({ links, ports, pf, children }: Props): React.JSX.Element {
   const all = ports.map((p) => p.port)
-  // Not forwarding yet: forward the lot, then open the link once its port listens (else its message shows).
-  // window.open goes where a target=_blank link goes: main's window-open handler opens it in the browser.
+  // A link whose port forwards opens. Otherwise forward the lot (a retry for this port too: main keeps the ports
+  // already forwarding), then open it if its port now listens; if not, its message shows beside it.
   const open = async (url: string, port: number): Promise<void> => {
-    const states: PortStates = await pf.forward(all)
-    if (states[port]?.state === 'forwarding') window.open(url, '_blank', 'noreferrer')
+    if (pf.states[port]?.state === 'forwarding') return openUrl(url)
+    const states = await pf.forward(all.length > 0 ? all : [port])
+    if (states[port]?.state === 'forwarding') openUrl(url)
   }
+  const forwardingPorts = Object.values(pf.states)
+    .filter((s) => s.state === 'forwarding')
+    .map((s) => s.port)
+  const problems = Object.values(pf.states).some((s) => s.state !== 'forwarding')
+  const button = (label: string, onClick: () => void): React.JSX.Element => (
+    <button type="button" disabled={pf.pending} aria-busy={pf.pending} onClick={onClick}>
+      {label}
+    </button>
+  )
   return (
     <div className="env-links stack-links">
       {links.map((l) => {
@@ -34,9 +47,9 @@ export function ForwardedLinks({ links, ports, pf, children }: Props): React.JSX
               target="_blank"
               rel="noreferrer"
               onClick={(e) => {
-                if (!pf.available || pf.forwarding) return
+                if (!pf.available) return
                 e.preventDefault()
-                void open(l.url, l.port)
+                if (!pf.pending) void open(l.url, l.port)
               }}
             >
               {l.label} {l.url.replace('http://', '')}
@@ -46,19 +59,16 @@ export function ForwardedLinks({ links, ports, pf, children }: Props): React.JSX
         )
       })}
       {children}
-      {pf.available &&
-        (pf.forwarding ? (
-          <>
-            <span className="muted">
-              Forwarding {portRange(all)} → {pf.serverName}
-            </span>
-            <button onClick={pf.stop}>Stop</button>
-          </>
-        ) : (
-          <button disabled={all.length === 0} onClick={() => void pf.forward(all)}>
-            Forward ports
-          </button>
-        ))}
+      {pf.available && pf.forwarding && (
+        <>
+          <span className="muted">
+            Forwarding {portList(forwardingPorts)} → {pf.serverName}
+          </span>
+          {problems && all.length > 0 && button('Retry', () => void pf.forward(all))}
+          {button('Stop', pf.stop)}
+        </>
+      )}
+      {pf.available && !pf.forwarding && all.length > 0 && button('Forward ports', () => void pf.forward(all))}
       {pf.available && pf.error && <span className="error-text forward-error">{pf.error}</span>}
     </div>
   )

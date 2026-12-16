@@ -29,11 +29,14 @@ export function DockerPanel({ visible, worktreeId }: Props): React.JSX.Element {
   const favoriteSet = new Set(favorites ?? [])
 
   // On a remote server: the main checkout's published compose ports, forwarded to this computer on demand.
-  // Forwarding stops once the ports are gone (the stack panel's 'stopped').
+  // Forwarding stops once the ports are gone (the stack panel's 'stopped'), so the list is read while forwarding
+  // even with the panel hidden.
   const [ports, setPorts] = useState<TunnelPort[]>([])
-  const pf = usePortForward(worktreeId, { onWorker: false, active: ports.length > 0 })
+  const pf = usePortForward(worktreeId, { onWorker: false, active: ports.length > 0, scope: 'docker' })
+  useEffect(() => setPorts([]), [worktreeId])
+  const watching = (visible || pf.forwarding) && pf.available
   useEffect(() => {
-    if (!visible || !pf.available) return undefined
+    if (!watching) return undefined
     let disposed = false
     const read = (): void => {
       getBackend()
@@ -53,7 +56,7 @@ export function DockerPanel({ visible, worktreeId }: Props): React.JSX.Element {
       disposed = true
       clearInterval(interval)
     }
-  }, [visible, pf.available, worktreeId])
+  }, [watching, worktreeId])
 
   const refresh = useCallback(async (): Promise<void> => {
     try {
