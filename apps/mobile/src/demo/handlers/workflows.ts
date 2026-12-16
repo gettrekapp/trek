@@ -7,7 +7,7 @@
 // entry), End ends the run. Workflows are made and edited on the desktop only: the demo has none of
 // workflow.save, workflow.delete or test events.
 import type { Repository, RunSubject, StepRecord, WorkflowInput, WorkflowNode, WorkflowRun, Worktree } from '../../shared.ts'
-import { MAX_RUN_INPUT_TEXT, NODE_DEFS, completePorts } from '../../shared.ts'
+import { MAX_RUN_INPUT_TEXT, MAX_RUN_NOTE, MAX_RUN_NOTES, NODE_DEFS, completePorts } from '../../shared.ts'
 import { DemoError, notInDemo } from '../demoError.ts'
 import type { DemoHandlers } from '../demoHandlers.ts'
 import { checkProject } from '../demoProject.ts'
@@ -187,19 +187,29 @@ function move(ctx: DemoContext, run: WorkflowRun, now: number): void {
 /** Each run's newest play(): a timer from an earlier one does nothing, so a hand action never makes the run move twice */
 const plays = new WeakMap<WorkflowRun, number>()
 
-/** Plays a running run on: its next move after `workflowStepMs` */
+/**
+ * A running Run command step takes this many moves to finish: long enough (7.5 s at the demo's 1.5 s a move) to tap its
+ * ⋯ and Retry step or Fail step, or Pause, while it runs (the README's checklist 19)
+ */
+export const RUN_COMMAND_MOVES = 5
+
+/** Plays a running run on: its next move after `workflowStepMs` (RUN_COMMAND_MOVES of them while a Run command step runs) */
 function play(ctx: DemoContext, run: WorkflowRun): void {
   if (run.status !== 'running') return
   const n = (plays.get(run) ?? 0) + 1
   plays.set(run, n)
+  const last = run.steps.at(-1)
+  const moves = last?.status === 'running' && last.kind === 'action.shell' ? RUN_COMMAND_MOVES : 1
   ctx.server.later(() => {
     if (plays.get(run) === n) advance(ctx, run)
-  }, ctx.server.workflowStepMs)
+  }, ctx.server.workflowStepMs * moves)
 }
 
 /** A note naming who acted, as the engine's: "Paused by you" (the demo's only client is this phone) */
 function handNote(run: WorkflowRun, words: string): void {
-  ;(run.notes ??= []).push(`${words} by you`)
+  // As the engine's addRunNote: each cut to MAX_RUN_NOTE characters (code points), the newest MAX_RUN_NOTES kept
+  const note = Array.from(`${words} by you`).slice(0, MAX_RUN_NOTE).join('')
+  run.notes = [...(run.notes ?? []), note].slice(-MAX_RUN_NOTES)
 }
 
 /** Saved and told: the run moved, and the project's summaries follow */
@@ -350,12 +360,14 @@ export const WORKFLOW_HANDLERS: DemoHandlers<WorkflowMethod> = {
     const now = ctx.server.clock.now()
     delete run.paused
     handNote(run, 'Resumed')
-    if (run.status === 'waiting' && run.wait?.kind === 'paused') {
+    // Held before its next step: it goes on now (the engine's kick). Not held yet: its step's own timer plays it on
+    const held = run.status === 'waiting' && run.wait?.kind === 'paused'
+    if (held) {
       delete run.wait
       run.status = 'running'
     }
     const out = touched(ctx, run, now)
-    play(ctx, run)
+    if (held) play(ctx, run)
     return out
   },
   'workflowRun.completeStep': (ctx, p) => {
@@ -403,6 +415,7 @@ export const WORKFLOW_HANDLERS: DemoHandlers<WorkflowMethod> = {
     if (run.status !== 'failed' && run.status !== 'cancelled') throw new DemoError('CONFLICT', 'only a failed or cancelled run can run again')
     const record = run.steps[p.step]
     if (!Number.isInteger(p.step) || !record || record.setAside) throw new DemoError('BAD_REQUEST', 'choose a step the run reached that is not set aside')
+    // Left out: the engine's "the workflow has problems" and step-limit refusals (unreachable: the demo's workflows can't be edited)
     const w = findWorkflow(ctx, run.workflowId)
     if (!w.enabled) throw new DemoError('BAD_REQUEST', 'the workflow is off: turn it on first')
     const node = w.nodes.find((n) => n.id === record.nodeId)

@@ -785,22 +785,38 @@ export function stepMenu(run: Pick<WorkflowRun, 'status' | 'steps' | 'snapshot'>
 /** The six run-handling methods (capability workflowRunHandling); each answers {run} */
 export type HandMethod = 'workflowRun.pause' | 'workflowRun.resume' | 'workflowRun.completeStep' | 'workflowRun.failStep' | 'workflowRun.retryStep' | 'workflowRun.runFrom'
 
-/** A hand action to send: which, its method and params */
-export interface HandRequest {
-  what: 'pause' | 'resume' | StepAsk
-  method: HandMethod
-  params: MethodParamsV2[HandMethod]
+/** Each method's action, by name */
+interface HandWhat {
+  'workflowRun.pause': 'pause'
+  'workflowRun.resume': 'resume'
+  'workflowRun.completeStep': 'complete'
+  'workflowRun.failStep': 'fail'
+  'workflowRun.retryStep': 'retry'
+  'workflowRun.runFrom': 'runFrom'
 }
+
+/** A hand action to send: which, its method and that method's params (one per method: they can't be mixed up) */
+export type HandRequest = { [M in HandMethod]: { what: HandWhat[M]; method: M; params: MethodParamsV2[M] } }[HandMethod]
 
 export function pauseRequest(action: 'pause' | 'resume', projectId: string, runId: string): HandRequest {
-  return { what: action, method: action === 'pause' ? 'workflowRun.pause' : 'workflowRun.resume', params: { projectId, runId } }
+  return action === 'pause'
+    ? { what: 'pause', method: 'workflowRun.pause', params: { projectId, runId } }
+    : { what: 'resume', method: 'workflowRun.resume', params: { projectId, runId } }
 }
-
-const STEP_METHODS: Record<StepAsk, HandMethod> = { complete: 'workflowRun.completeStep', fail: 'workflowRun.failStep', retry: 'workflowRun.retryStep', runFrom: 'workflowRun.runFrom' }
 
 /** A step's action: `step` is the record's index in the run's steps; `port` only for Mark complete */
 export function stepRequest(what: StepAsk, projectId: string, runId: string, step: number, port?: string): HandRequest {
-  return { what, method: STEP_METHODS[what], params: { projectId, runId, step, ...(what === 'complete' && port !== undefined ? { port } : {}) } }
+  const params = { projectId, runId, step }
+  switch (what) {
+    case 'complete':
+      return { what, method: 'workflowRun.completeStep', params: port !== undefined ? { ...params, port } : params }
+    case 'fail':
+      return { what, method: 'workflowRun.failStep', params }
+    case 'retry':
+      return { what, method: 'workflowRun.retryStep', params }
+    case 'runFrom':
+      return { what, method: 'workflowRun.runFrom', params }
+  }
 }
 
 /**

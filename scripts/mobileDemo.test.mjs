@@ -952,3 +952,99 @@ test('demo (run handling): a cancelled run can run again; a paused run cancelled
     h.close()
   }
 })
+
+test('demo (run handling): a pause between a Retry and its new record holds with startAt kept; resume makes the record and consumes it', async () => {
+  const h = harness({ workflowStepMs: 100 })
+  try {
+    await until(() => h.conn.status === 'connected')
+    const ref = { projectId: DEMO_PROJECT_ID }
+    const { runId } = await h.conn.request('workflow.run', { ...ref, workflowId: DEMO_WORKFLOW_ID, worktreeId: 'wt-main', inputs: { ask: false } })
+    const run = h.server.state.runs.find((r) => r.id === runId)
+    await until(() => run.steps.at(-1)?.nodeId === 'tests' && run.steps.at(-1).status === 'running', 5000)
+    await h.conn.request('workflowRun.retryStep', { ...ref, runId, step: 1 })
+    await h.conn.request('workflowRun.pause', { ...ref, runId })
+    await until(() => run.wait?.kind === 'paused', 5000)
+    // Held before the retried step's new record: none made yet, startAt kept
+    assert.deepEqual([run.status, run.steps.length, run.startAt], ['waiting', 2, { nodeId: 'tests' }])
+    const summary = h.server.state.project.workflowRuns.find((r) => r.id === runId)
+    assert.deepEqual([summary.status, summary.paused], ['waiting', true])
+    await assert.rejects(h.conn.request('workflowRun.retryStep', { ...ref, runId, step: 1 }), { code: 'CONFLICT', message: 'the run is paused before its next step: resume it first' })
+    await h.conn.request('workflowRun.resume', { ...ref, runId })
+    await until(() => run.steps.length === 3, 5000)
+    assert.deepEqual([run.steps[2].nodeId, run.startAt], ['tests', undefined])
+    await until(() => run.status === 'succeeded', 5000)
+    assert.deepEqual(run.steps.map((s) => [s.nodeId, s.setAside === true]), [['start', false], ['tests', true], ['tests', false], ['check', false], ['tag', false], ['done', false]])
+  } finally {
+    h.close()
+  }
+})
+
+test("demo (run handling): a hand action on a running step doesn't make the run move twice (the step's old timer does nothing)", async () => {
+  const h = harness({ workflowStepMs: 100 })
+  try {
+    await until(() => h.conn.status === 'connected')
+    const ref = { projectId: DEMO_PROJECT_ID }
+    const { runId } = await h.conn.request('workflow.run', { ...ref, workflowId: DEMO_WORKFLOW_ID, worktreeId: 'wt-main', inputs: { ask: false } })
+    const run = h.server.state.runs.find((r) => r.id === runId)
+    await until(() => run.steps.at(-1)?.nodeId === 'tests' && run.steps.at(-1).status === 'running', 5000)
+    // Paused and resumed before it held: no new timer (its step's own plays it on)
+    await h.conn.request('workflowRun.pause', { ...ref, runId })
+    await h.conn.request('workflowRun.resume', { ...ref, runId })
+    await h.conn.request('workflowRun.completeStep', { ...ref, runId, step: 1 })
+    // One record a move: never two new records between two looks 5 ms apart
+    let seen = run.steps.length
+    await until(() => {
+      assert.ok(run.steps.length - seen <= 1, `moved twice at once: ${run.steps.map((s) => s.nodeId).join(' ')}`)
+      seen = run.steps.length
+      return run.status === 'succeeded'
+    }, 5000)
+    assert.deepEqual(run.steps.map((s) => s.nodeId), ['start', 'tests', 'check', 'tag', 'done'])
+    assert.deepEqual(run.notes, ['Paused by you', 'Resumed by you', 'Marked tests complete by you'])
+  } finally {
+    h.close()
+  }
+})
+
+test('demo (run handling): an older run that went again (Run from here) is the workflow last run, and stays it after it ends', async () => {
+  const h = harness({ workflowStepMs: 40 })
+  try {
+    await until(() => h.conn.status === 'connected')
+    const ref = { projectId: DEMO_PROJECT_ID }
+    const start = async () => {
+      const { runId } = await h.conn.request('workflow.run', { ...ref, workflowId: DEMO_WORKFLOW_ID, worktreeId: 'wt-main', inputs: { ask: false } })
+      const run = h.server.state.runs.find((r) => r.id === runId)
+      await until(() => run.steps.at(-1)?.nodeId === 'tests' && run.steps.at(-1).status === 'running')
+      await h.conn.request('workflowRun.failStep', { ...ref, runId, step: 1 })
+      return run
+    }
+    const a = await start()
+    // B starts later (the demo's clock is real time)
+    await new Promise((r) => setTimeout(r, 5))
+    const b = await start()
+    const card = () => h.server.state.project.workflows.find((w) => w.id === DEMO_WORKFLOW_ID).lastRun
+    assert.deepEqual([card().id, card().status], [b.id, 'failed'])
+    await h.conn.request('workflowRun.runFrom', { ...ref, runId: a.id, step: 1 })
+    assert.equal(card().id, a.id, 'going again: the last run')
+    await until(() => a.status === 'succeeded', 5000)
+    assert.deepEqual([card().id, card().status], [a.id, 'succeeded'], 'it stays after it ends: the card shows its ✓')
+  } finally {
+    h.close()
+  }
+})
+
+test('demo (run handling): notes are capped as the engine caps them', async () => {
+  const h = harness({ workflowStepMs: 1 })
+  try {
+    await until(() => h.conn.status === 'connected')
+    const ref = { projectId: DEMO_PROJECT_ID }
+    for (let i = 0; i < 12; i++) {
+      await h.conn.request('workflowRun.pause', { ...ref, runId: DEMO_WAITING_RUN_ID })
+      await h.conn.request('workflowRun.resume', { ...ref, runId: DEMO_WAITING_RUN_ID })
+    }
+    const run = h.server.state.runs.find((r) => r.id === DEMO_WAITING_RUN_ID)
+    assert.equal(run.notes.length, 20)
+    assert.equal(run.notes.at(-1), 'Resumed by you')
+  } finally {
+    h.close()
+  }
+})
