@@ -127,3 +127,24 @@ test('stepPasses / stepLabels: a loop pass counts live records only; a set-aside
   assert.deepEqual(handling.stepLabels([r('w', 'logic.wait', { setAside: true }), r('w', 'logic.wait')]), ['Wait', 'Wait'])
   assert.equal(handling.nodeKindLabel('action.shell'), 'Run command')
 })
+
+test('sendHold / holdLeft: held until the shown run is as new as the answer, at most SEND_HOLD_MS after the send', () => {
+  const hold = handling.sendHold({ updatedAt: 500 }, 1_000)
+  assert.deepEqual(hold, { until: 500, deadline: 1_000 + handling.SEND_HOLD_MS })
+  assert.equal(handling.SEND_HOLD_MS, 10_000)
+  assert.equal(handling.holdLeft(hold, 4_000), 7_000)
+  assert.equal(handling.holdLeft(hold, 99_000), 0, 'past the deadline')
+})
+
+test('runStepText: the step a run is on; held paused, "next: …" when it knows its next step, else nothing', () => {
+  const snapshot = { inputs: [], edges: [], nodes: [{ id: 'a', kind: 'logic.wait', position: { x: 0, y: 0 }, config: {} }, { id: 'b', kind: 'action.shell', position: { x: 0, y: 0 }, config: {} }] }
+  const r = (nodeId, kind, status, extra = {}) => ({ nodeId, kind, status, startedAt: 1, ...extra })
+  const going = { status: 'running', snapshot, steps: [r('a', 'logic.wait', 'running')] }
+  assert.equal(handling.runStepText(going), 'Wait')
+  const held = { status: 'waiting', wait: { kind: 'paused' }, paused: { by: 'desktop', at: 1 }, snapshot, steps: [r('a', 'logic.wait', 'succeeded', { port: 'next' })] }
+  assert.equal(handling.runStepText(held), null, 'held with no next step known: no step')
+  const retried = { ...held, steps: [r('b', 'action.shell', 'cancelled', { setAside: true })], startAt: { nodeId: 'b' } }
+  assert.equal(handling.runStepText(retried), 'next: Run command')
+  // Pausing (its step still finishing): the step it is on, as before
+  assert.equal(handling.runStepText({ ...going, paused: { by: 'desktop', at: 1 } }), 'Wait')
+})

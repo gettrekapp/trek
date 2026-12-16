@@ -31,19 +31,22 @@ export type { RunForm } from '../../../src/shared/workflows/runs.ts'
 export {
   RUN_STATE_WORDS,
   RUN_STATUS_WORDS,
+  SEND_HOLD_MS,
   STEP_ASK_WORDS,
   completePorts,
+  holdLeft,
   nodeKindLabel,
   runFollowKey,
   runStepLabel,
   runsListKey,
+  sendHold,
   stepActions,
   stepAskOffered,
   stepAskText,
   stepLabels,
   stepPasses
 } from '../../../src/shared/workflows/handling.ts'
-export type { StepActions, StepAsk } from '../../../src/shared/workflows/handling.ts'
+export type { SendHold, StepActions, StepAsk } from '../../../src/shared/workflows/handling.ts'
 export { manualText, pausedHeld, pausedText, shownRunState, summaryRunState } from '../../../src/shared/workflows/runs.ts'
 export type { RunState } from '../../../src/shared/workflows/runs.ts'
 // W7b: a run's findings, as the desktop and the server read them

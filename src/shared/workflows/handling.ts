@@ -153,3 +153,32 @@ export const STEP_ASK_WORDS: Record<StepAsk, string> = { complete: 'Mark complet
 export function stepAskOffered(actions: StepActions, what: StepAsk): boolean {
   return what === 'runFrom' ? actions.runFrom : actions.current
 }
+
+/** How long a sent hand action holds its controls at most, when the client's copy of the run never catches up (its refetch failed) */
+export const SEND_HOLD_MS = 10_000
+
+/** A sent hand action's hold: until the shown run is as new as the server's answer (`until`, its updatedAt), and never past `deadline` */
+export interface SendHold {
+  until: number
+  deadline: number
+}
+
+/** The hold after a send the server answered with `answer` (the run as it is now), sent at `now` */
+export function sendHold(answer: Pick<WorkflowRun, 'updatedAt'>, now: number): SendHold {
+  return { until: answer.updatedAt, deadline: now + SEND_HOLD_MS }
+}
+
+/** How long until the hold lets go by its deadline (0 when past): the timer that ends it. A fixed deadline, so refetches never extend it */
+export function holdLeft(hold: SendHold, now: number): number {
+  return Math.max(0, hold.deadline - now)
+}
+
+/**
+ * The step a run's one-line summary names (the worktree strip): runStepLabel's. While the run is held paused there is no
+ * current step. It then reads "next: <step>" when the run knows its next one (startAt: a Retry step or Run from here
+ * whose record isn't made yet), else nothing
+ */
+export function runStepText(run: Pick<WorkflowRun, 'status' | 'steps'> & Partial<Pick<WorkflowRun, 'wait' | 'startAt' | 'snapshot'>>): string | null {
+  if (!pausedHeld(run)) return runStepLabel(run)
+  return run.startAt ? `next: ${startAtLabel(run, run.startAt.nodeId)}` : null
+}
