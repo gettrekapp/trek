@@ -43,6 +43,11 @@
 // ending stops its stack (a note) and the second takes the slot; a cancelled run stops the stack it started.
 // Run handling (section 13), saved and run through the server: a Wait step paused (the run holds after it), Mark complete on
 // the Wait, resumed; a Run command that fails, fixed in the workflow, then Run from here succeeds on version 2.
+// Run handling in the window (section 14): Pause in the run view (Pausing after this step), a step's ⋯ menu Retry step… asked
+// and confirmed (the old record greyed and tagged Set aside; the paused run held: "Paused by you at …"), Resume, Mark complete
+// (one way out, sent at once), Mark complete… on a Request decision by its answers' labels, the run failing, a fix saved, and
+// Run from here… asked with the saved version; the run succeeds, the graph ignores the set-aside failure, the notes name each
+// hand action.
 //
 // Prints SERVER WORKFLOWS SMOKE PASS (n checks) or SERVER WORKFLOWS SMOKE FAIL and exits 0 or 1.
 import './smokeGh.mjs'
@@ -70,8 +75,8 @@ const shot = async (win, name) => {
 // engine's 10 s poll), W7a's section 6 about 15 s (three agents settling, a quick button), W7b's section 7 about 30 s (two
 // passes of two agents, two findings fixed, a decision answered twice), 7b about 75 s (a 1-minute Wait between two passes),
 // W7c's section 8 about 5 s (one Global tab, two short runs), and the Run workflow section 11 about 10 s (a child run waited
-// for, two short saves, one run opened in the UI), to the earlier sections' run, with room left for a slow machine
-const WATCHDOG_MS = 560_000
+// for, two short saves, one run opened in the UI), and run handling's section 14 about 15 s, to the earlier sections' run, with room left for a slow machine
+const WATCHDOG_MS = 590_000
 const DAEMON_READY_MS = 15_000
 
 const checks = []
@@ -1469,6 +1474,102 @@ try {
     const final = await runOf()
     check('…its failed record is set aside and the new one ran', final.steps.map((s) => `${s.nodeId}:${s.status}${s.setAside ? ':aside' : ''}`), ['t:succeeded', 'w:succeeded', 'sh:failed:aside', 'sh:succeeded', 'end:succeeded'])
   }
+
+  // ---- 14. Run handling in the window: Pause, a step's ⋯ menu (Retry, Mark complete), Run from here -------------------
+  {
+    check("the window's run handling follows the capability", await until(() => win.evaluate(() => window.__features().workflowRunHandling), true), true)
+    const main = (await project()).repositories[0].worktrees.find((w) => w.branch === 'main')
+    const draft = (command) => ({
+      name: 'Handling UI', enabled: true, inputs: [], settings: { concurrency: 'skip' },
+      nodes: [
+        wfNode('t', 'trigger.manual', 0),
+        wfNode('w', 'logic.wait', 280, { minutes: 60 }),
+        wfNode('ask', 'decide.request', 560, { question: 'Go on?', options: [{ key: 'go', label: 'Go on' }, { key: 'stop', label: 'Stop here' }] }),
+        wfNode('sh', 'action.shell', 840, { command }),
+        wfNode('end', 'logic.end', 1120)
+      ],
+      edges: [wfEdge('t', 'next', 'w'), wfEdge('w', 'next', 'ask'), wfEdge('ask', 'go', 'sh'), wfEdge('ask', 'stop', 'end'), wfEdge('sh', 'next', 'end')]
+    })
+    const saved = await sdk.request('workflow.save', { projectId, workflow: draft('exit 3') })
+    check('the Handling UI workflow saves with no problems', saved.problems, [])
+    const { runId } = await sdk.request('workflow.run', { projectId, workflowId: saved.id, worktreeId: main.id, inputs: {} })
+    const runOf = async () => (await sdk.request('workflowRun.get', { projectId, runId })).run
+    const shape = async () => (await runOf()).steps.map((s) => `${s.nodeId}:${s.status}${s.setAside ? ':aside' : ''}${s.manual ? `:${s.manual.action}` : ''}`)
+    // The window: the workflow in Runs, this run shown
+    await panel.locator(`.workflow-row[data-workflow="${saved.id}"] .ld-row-main`).click()
+    await panel.locator('.wf-mode button[data-mode="runs"]').click()
+    const runRow = panel.locator(`.workflow-runs .workflow-run-open[data-run="${runId}"]`)
+    await runRow.waitFor()
+    await runRow.click()
+    const head = panel.locator('.workflow-run-head')
+    const headWord = () => head.locator('strong').first().textContent().catch(() => null)
+    const pausedLine = () => panel.locator('.workflow-run-paused').textContent().catch(() => '')
+    const live = (id) => panel.locator(`.workflow-run-step[data-node="${id}"]:not(.set-aside)`)
+    const openMenu = async (id) => {
+      await live(id).locator('.wf-step-more').click()
+      return live(id).locator('.wf-menu button')
+    }
+    check('the run waits on its Wait step, shown running', await until(headWord, 'Running'), 'Running')
+    // Pause while the Wait step is still the current one: the run is pausing, not held
+    await head.locator('.workflow-pause').click()
+    check('Pause: the head says Paused', await until(headWord, 'Paused'), 'Paused')
+    check('…the line says it pauses after this step', await until(async () => (await pausedLine()).startsWith('Pausing after this step (paused by you at '), true), true)
+    check('…the button now reads Resume', await until(() => head.locator('.workflow-pause').textContent(), 'Resume'), 'Resume')
+    check('…the runs list row says Paused', await until(() => runRow.locator('strong').textContent(), 'Paused'), 'Paused')
+    // The current step's ⋯ menu; Retry step… asks first
+    const wItems = await openMenu('w')
+    check("the Wait step's menu offers Mark complete, Retry and Fail", await wItems.allTextContents(), ['Mark complete', 'Retry step…', 'Fail step…'])
+    await wItems.filter({ hasText: 'Retry step' }).click()
+    const wAsk = live('w').locator('.wf-step-ask')
+    const retryLine = 'Retry Wait? What it is doing stops, and it runs again from the beginning.'
+    check('Retry asks first', await until(() => wAsk.locator('.wf-confirm').textContent().catch(() => null), retryLine), retryLine)
+    await wAsk.locator('button[data-confirm="retry"]').click()
+    check('Retry: the old record is set aside, and the paused run holds before the new one', await until(shape, ['t:succeeded', 'w:cancelled:aside:retry']), ['t:succeeded', 'w:cancelled:aside:retry'])
+    check('…the line says who paused it and when', await until(async () => /^Paused by you at \d\d:\d\d$/.test(await pausedLine()), true), true)
+    const asideW = panel.locator('.workflow-run-step.set-aside[data-node="w"]')
+    check('…the set-aside record is greyed, tagged, and says who retried it', await until(async () => [await asideW.count(), await asideW.locator('.wf-step-aside').textContent().catch(() => null), await asideW.locator('.wf-step-manual').textContent().catch(() => null)], [1, 'Set aside', '· Retried by you']), [1, 'Set aside', '· Retried by you'])
+    check('…held, no record offers the step menu', await panel.locator('.wf-step-more').count(), 0)
+    // Resume: the retried Wait runs again; Mark complete (one way out) is sent at once
+    await head.locator('.workflow-pause').click()
+    check('Resume: the retried Wait runs again', await until(shape, ['t:succeeded', 'w:cancelled:aside:retry', 'w:waiting']), ['t:succeeded', 'w:cancelled:aside:retry', 'w:waiting'])
+    check('…the head reads Running, the pause line gone', await until(async () => [await headWord(), await panel.locator('.workflow-run-paused').count()], ['Running', 0]), ['Running', 0])
+    await (await openMenu('w')).filter({ hasText: 'Mark complete' }).click()
+    check('Mark complete on the Wait: it succeeded by hand, and the run waits on the decision', await until(shape, ['t:succeeded', 'w:cancelled:aside:retry', 'w:succeeded:complete', 'ask:waiting']), ['t:succeeded', 'w:cancelled:aside:retry', 'w:succeeded:complete', 'ask:waiting'])
+    check('…its head says who did it', await until(() => live('w').locator('.wf-step-manual').textContent().catch(() => null), '· Marked complete by you'), '· Marked complete by you')
+    // Mark complete… on a Request decision: which way out, by its answers' labels
+    await (await openMenu('ask')).filter({ hasText: 'Mark complete…' }).click()
+    const askPanel = live('ask').locator('.wf-step-ask')
+    check("Mark complete… asks which way out, by the answers' labels", await until(() => askPanel.locator('button[data-port]').allTextContents(), ['Go on', 'Stop here']), ['Go on', 'Stop here'])
+    await askPanel.locator('button[data-port="go"]').click()
+    check('…it goes on by go and Run command fails the run', await until(async () => (await runOf()).status, 'failed', 30_000), 'failed')
+    const failedRun = await runOf()
+    check('…the decision is left unanswered, marked complete by go', [failedRun.steps[3].port, failedRun.steps[3].outputs?.answer ?? null, failedRun.steps[3].manual?.action ?? null], ['go', null, 'complete'])
+    check('…the head says Failed', await until(headWord, 'Failed'), 'Failed')
+    // Run from here on the failed command, after a fix is saved
+    const w1 = (await project()).workflows.find((w) => w.id === saved.id)
+    await sdk.request('workflow.save', { projectId, workflow: { ...draft('exit 0'), id: w1.id }, expectedVersion: w1.version })
+    const runFromLine = `Runs again from Run command on the saved workflow (version ${w1.version + 1}). Steps from here on are set aside.`
+    const shItems = await openMenu('sh')
+    check('the failed record offers only Run from here', await shItems.allTextContents(), ['Run from here…'])
+    await shItems.first().click()
+    const shAsk = live('sh').locator('.wf-step-ask')
+    check('Run from here asks first, naming the saved version', await until(() => shAsk.locator('.wf-confirm').textContent().catch(() => null), runFromLine), runFromLine)
+    await shAsk.locator('button[data-confirm="runFrom"]').click()
+    check('Run from here: the run succeeds on the saved version', await until(async () => {
+      const r = await runOf()
+      return [r.status, r.workflowVersion]
+    }, ['succeeded', w1.version + 1], 30_000), ['succeeded', w1.version + 1])
+    const finalShape = ['t:succeeded', 'w:cancelled:aside:retry', 'w:succeeded:complete', 'ask:succeeded:complete', 'sh:failed:aside:runFrom', 'sh:succeeded', 'end:succeeded']
+    check('…the failed record is set aside and a new one ran', await until(shape, finalShape), finalShape)
+    check('…the view: Succeeded, two set-aside records', await until(async () => [await headWord(), await panel.locator('.workflow-run-step.set-aside').count()], ['Succeeded', 2]), ['Succeeded', 2])
+    check('…the run graph marks Run command succeeded (its set-aside failure left out)', await until(() => graph.locator('.wf-node[data-step="sh"].status-succeeded').count(), 1), 1)
+    const notes = async () => panel.locator('.workflow-run-notes li').allTextContents()
+    check('…the notes name each hand action', await until(async () => {
+      const all = await notes()
+      return ['Paused by you', 'Retried w by you', 'Resumed by you', 'Marked w complete by you', 'Marked ask complete (by go) by you'].every((n) => all.includes(n)) && all.some((n) => n.startsWith('Ran again from sh'))
+    }, true), true)
+  }
+
 
   check('no page errors', pageErrors, [])
   check('no error dialogs', (await app.evaluate(() => globalThis.__dialogs)).filter((d) => d.type === 'error'), [])
