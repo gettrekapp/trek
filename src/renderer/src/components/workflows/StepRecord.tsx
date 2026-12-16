@@ -168,7 +168,7 @@ export function StepRecord({ run, row: s, index, last, picked, reveal, first, on
   const terminals = useAppStore((st) => st.terminals)
   const showWorkflow = useAppStore((st) => st.showWorkflow)
   const [open, setOpen] = useState(() => stepRecordOpen(s.status, picked, last, s.setAside === true))
-  const hand = useStepHandling(run.id, index, onChanged)
+  const hand = useStepHandling(run, index, onChanged)
   const root = useRef<HTMLLIElement>(null)
   useEffect(() => {
     if (reveal === 0) return
@@ -204,7 +204,7 @@ export function StepRecord({ run, row: s, index, last, picked, reveal, first, on
           </span>
           {s.server && <span className={`muted wf-step-server${s.server.endsWith(' offline') ? ' offline' : ''}`}>· {s.server}</span>}
           {s.manual && <span className="muted wf-step-manual">· {s.manual}</span>}
-          {handling && <StepMenu run={run} index={index} offline={offline} handling={hand} />}
+          {handling && <StepMenu run={run} index={index} label={s.label} offline={offline} handling={hand} />}
         </summary>
         <div className="workflow-step-body">
           {(session !== null || agents.length > 0 || child !== null) && (

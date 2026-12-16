@@ -40,6 +40,8 @@ export function RunDetail({ run, currentVersion, timeZone, offline, visible, lab
   const [cancelling, setCancelling] = useState(false)
   /** Pause or Resume is being sent */
   const [pausing, setPausing] = useState(false)
+  /** The server's run after a Pause or Resume (its updatedAt): the button holds until the window's copy is as new */
+  const [pauseUntil, setPauseUntil] = useState<number | null>(null)
   /** Cancel's, Pause's or Resume's refusal: its own, so a refetch does not wipe it */
   const [headError, setHeadError] = useState<string | null>(null)
   /** Run handling: the server can pause runs and act on their steps */
@@ -75,6 +77,18 @@ export function RunDetail({ run, currentVersion, timeZone, offline, visible, lab
     if (revealSeq !== null) onRevealed(revealSeq)
   }, [revealSeq, onRevealed])
 
+  // A Pause or Resume holds the button until the run shown is as new as the server's answer (at most 10 s: a failed refetch)
+  const runUpdatedAt = run.updatedAt
+  useEffect(() => {
+    if (pauseUntil === null) return
+    if (runUpdatedAt >= pauseUntil) {
+      setPauseUntil(null)
+      return
+    }
+    const timer = setTimeout(() => setPauseUntil(null), 10_000)
+    return () => clearTimeout(timer)
+  }, [pauseUntil, runUpdatedAt])
+
   const going = isActiveStatus(run.status)
   const wait = requestWait(run)
   const now = useNow(visible && going)
@@ -94,8 +108,8 @@ export function RunDetail({ run, currentVersion, timeZone, offline, visible, lab
     setPausing(true)
     setHeadError(null)
     try {
-      if (run.paused) await getBackend().workflows.runs.resume(runId)
-      else await getBackend().workflows.runs.pause(runId)
+      const now = run.paused ? await getBackend().workflows.runs.resume(runId) : await getBackend().workflows.runs.pause(runId)
+      setPauseUntil(now.updatedAt)
       onAnswered()
     } catch (err) {
       setHeadError(getBackend().errors.inline(err))
@@ -116,6 +130,8 @@ export function RunDetail({ run, currentVersion, timeZone, offline, visible, lab
   const pausedLine = pausedText(run, at)
   /** A queued run can't be paused (cancel it instead); an ended one has nothing to pause */
   const canPause = handling && (run.status === 'running' || run.status === 'waiting')
+  /** Sent, or sent and the window's run not caught up yet: the button still reads what it did before, held */
+  const pauseHeld = pausing || (pauseUntil !== null && run.updatedAt < pauseUntil)
   const rows = stepRows(run)
   const seen = new Set<string>()
 
@@ -126,8 +142,8 @@ export function RunDetail({ run, currentVersion, timeZone, offline, visible, lab
         <WorkflowMark status={state} label={RUN_STATE_WORDS[state]} decorative />
         <strong>{RUN_STATE_WORDS[state]}</strong>
         {canPause && (
-          <button type="button" className="workflow-pause" data-action={run.paused ? 'resume' : 'pause'} disabled={offline || pausing} onClick={() => void togglePause()}>
-            {run.paused ? (pausing ? 'Resuming…' : 'Resume') : pausing ? 'Pausing…' : 'Pause'}
+          <button type="button" className="workflow-pause" data-action={run.paused ? 'resume' : 'pause'} disabled={offline || pauseHeld} onClick={() => void togglePause()}>
+            {run.paused ? (pauseHeld ? 'Resuming…' : 'Resume') : pauseHeld ? 'Pausing…' : 'Pause'}
           </button>
         )}
         {going && (

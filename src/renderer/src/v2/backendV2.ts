@@ -1095,24 +1095,12 @@ export function createV2Backend(deps: V2BackendDeps): WindowBackend {
         answer: async (runId, nodeId, step, key) => {
           await request('workflowRun.answer', { projectId, runId, nodeId, step, key })
         },
-        pause: async (runId) => {
-          await request('workflowRun.pause', { projectId, runId })
-        },
-        resume: async (runId) => {
-          await request('workflowRun.resume', { projectId, runId })
-        },
-        completeStep: async (runId, step, port) => {
-          await request('workflowRun.completeStep', { projectId, runId, step, ...(port !== undefined ? { port } : {}) })
-        },
-        failStep: async (runId, step) => {
-          await request('workflowRun.failStep', { projectId, runId, step })
-        },
-        retryStep: async (runId, step) => {
-          await request('workflowRun.retryStep', { projectId, runId, step })
-        },
-        runFrom: async (runId, step) => {
-          await request('workflowRun.runFrom', { projectId, runId, step })
-        }
+        pause: async (runId) => (await request('workflowRun.pause', { projectId, runId })).run,
+        resume: async (runId) => (await request('workflowRun.resume', { projectId, runId })).run,
+        completeStep: async (runId, step, port) => (await request('workflowRun.completeStep', { projectId, runId, step, ...(port !== undefined ? { port } : {}) })).run,
+        failStep: async (runId, step) => (await request('workflowRun.failStep', { projectId, runId, step })).run,
+        retryStep: async (runId, step) => (await request('workflowRun.retryStep', { projectId, runId, step })).run,
+        runFrom: async (runId, step) => (await request('workflowRun.runFrom', { projectId, runId, step })).run
       }
     },
     history: {

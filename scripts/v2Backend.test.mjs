@@ -1485,17 +1485,18 @@ test('workflows: save, delete and run wait for the rev they report; a run names 
   assert.deepEqual(waits, [rev, rev, rev, rev, rev, rev])
 })
 
-test('run handling: the six workflowRun.* calls name the run and its step; a port only when one is given', async () => {
+test('run handling: the six workflowRun.* calls name the run and its step; a port only when one is given; each resolves the run', async () => {
   const run = { id: 'run1', steps: [] }
   const replies = Object.fromEntries(['pause', 'resume', 'completeStep', 'failStep', 'retryStep', 'runFrom'].map((m) => [`workflowRun.${m}`, { run }]))
   const { backend, calls } = setup({ replies })
-  assert.equal(await backend.workflows.runs.pause('run1'), undefined)
-  await backend.workflows.runs.resume('run1')
-  await backend.workflows.runs.completeStep('run1', 3)
+  // Each resolves the run as it is now (the reply's run): the window holds its controls until its copy catches up
+  assert.equal(await backend.workflows.runs.pause('run1'), run)
+  assert.equal(await backend.workflows.runs.resume('run1'), run)
+  assert.equal(await backend.workflows.runs.completeStep('run1', 3), run)
   await backend.workflows.runs.completeStep('run1', 3, 'yes')
-  await backend.workflows.runs.failStep('run1', 3)
-  await backend.workflows.runs.retryStep('run1', 3)
-  await backend.workflows.runs.runFrom('run1', 2)
+  assert.equal(await backend.workflows.runs.failStep('run1', 3), run)
+  assert.equal(await backend.workflows.runs.retryStep('run1', 3), run)
+  assert.equal(await backend.workflows.runs.runFrom('run1', 2), run)
   assert.deepEqual(calls, [
     ['workflowRun.pause', { projectId: 'p1', runId: 'run1' }],
     ['workflowRun.resume', { projectId: 'p1', runId: 'run1' }],

@@ -395,3 +395,11 @@ export function stepAskText(what: StepAsk, label: string, version: number): stri
   if (what === 'fail') return `Fail ${label}? What it is doing stops, and its On error applies.`
   return `Runs again from ${label} on the saved workflow (version ${version}). Steps from here on are set aside.`
 }
+
+/** Run handling: each action on a step by name: its confirm button, its question's group label */
+export const STEP_ASK_WORDS: Record<StepAsk, string> = { complete: 'Mark complete', retry: 'Retry step', fail: 'Fail step', runFrom: 'Run from here' }
+
+/** Run handling: whether the record still offers the action a question asks: once the run moves on, the question goes */
+export function stepAskOffered(actions: StepActions, what: StepAsk): boolean {
+  return what === 'runFrom' ? actions.runFrom : actions.current
+}

@@ -154,3 +154,19 @@ test('runsListKey: pausing or resuming an active run refetches the runs list (it
   assert.notEqual(runsListKey('a', undefined, going), runsListKey('a', undefined, paused))
   assert.equal(runsListKey('a', undefined, going), runsListKey('a', undefined, [summary('r1', 'waiting', { updatedAt: 9 })]), 'other changes still do not')
 })
+
+import { STEP_ASK_WORDS, stepAskOffered } from '../src/renderer/src/workflowRuns.ts'
+
+test('stepAskOffered: an open question goes once its action is no longer offered (the run moved on)', () => {
+  assert.equal(stepAskOffered({ current: true, runFrom: false }, 'complete'), true)
+  assert.equal(stepAskOffered({ current: true, runFrom: false }, 'retry'), true)
+  assert.equal(stepAskOffered({ current: true, runFrom: false }, 'fail'), true)
+  assert.equal(stepAskOffered({ current: true, runFrom: false }, 'runFrom'), false)
+  assert.equal(stepAskOffered({ current: false, runFrom: true }, 'runFrom'), true)
+  assert.equal(stepAskOffered({ current: false, runFrom: true }, 'retry'), false)
+  assert.equal(stepAskOffered({ current: false, runFrom: false }, 'complete'), false)
+})
+
+test('STEP_ASK_WORDS: each action by name (its confirm button, the question group)', () => {
+  assert.deepEqual(STEP_ASK_WORDS, { complete: 'Mark complete', retry: 'Retry step', fail: 'Fail step', runFrom: 'Run from here' })
+})
