@@ -164,3 +164,18 @@ test('compose services: names and the container ports they publish; [] when it c
   assert.deepEqual(composeServices('not: compose\n'), [])
   assert.deepEqual(composeServices('services:\n\tweb: {}\n'), [], 'tabs: not YAML, nothing guessed')
 })
+
+test('compose services: list items at the ports key indent; ports only as a direct child; quoted keys', () => {
+  assert.deepEqual(composeServices('services:\n  web:\n    ports:\n    - "8080:80"\n    - 81\n    command:\n    - "9999"\n'), [{ name: 'web', ports: [80, 81] }])
+  assert.deepEqual(composeServices('services:\n  web:\n    ports:\n    - target: 5000\n      published: 5001\n'), [{ name: 'web', ports: [5000] }])
+  assert.deepEqual(
+    composeServices('services:\n  web:\n    environment:\n      ports: 5\n    deploy:\n      x:\n        ports:\n          - 1234\n    ports:\n      - 80\n'),
+    [{ name: 'web', ports: [80] }],
+    'a ports key below another key is not the service\'s'
+  )
+  assert.deepEqual(composeServices('services:\n  "web":\n    ports: ["1"]\n  \'api\':\n    ports:\n      - 2\n'), [
+    { name: 'web', ports: [1] },
+    { name: 'api', ports: [2] }
+  ])
+  assert.deepEqual(composeServices('\ufeffservices:\n  web:\n    ports: ["3"]\n'), [{ name: 'web', ports: [3] }], 'a leading BOM')
+})
