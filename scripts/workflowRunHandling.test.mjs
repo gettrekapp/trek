@@ -92,3 +92,13 @@ test('manualText: what was done to a step by hand, and by whom', () => {
   assert.equal(manualText({ action: 'runFrom', by: 'mcp', at: 1, agent: { sessionTitle: 'Fixer' } }), 'Ran again from here by Fixer (agent)')
   assert.equal(manualText({ action: 'skip', by: 'desktop', at: 1 }), 'skip by you', "a newer server's action as it is")
 })
+
+import { summaryRunState } from '../src/shared/workflows/runs.ts'
+
+test("summaryRunState: a summary's status as it is (already shown), or paused while an active run is paused", () => {
+  assert.equal(summaryRunState({ status: 'waiting' }), 'waiting', 'a summary has no wait: its status is already the shown one')
+  assert.equal(summaryRunState({ status: 'running' }), 'running')
+  assert.equal(summaryRunState({ status: 'running', paused: true }), 'paused')
+  assert.equal(summaryRunState({ status: 'waiting', paused: true }), 'paused')
+  assert.equal(summaryRunState({ status: 'failed', paused: true }), 'failed', 'an ended run is never shown paused')
+})

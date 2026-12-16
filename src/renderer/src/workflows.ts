@@ -29,7 +29,7 @@ import type { Task } from '../../shared/model/types.ts'
 import type { GitWorktreeInfo } from '../../shared/types'
 import { NODE_DEFS, anyTicketLabel, createWorktreeSource, idList, isNodeKind, startAgentsEntries, startAgentsKeys, ticketScopeOf, ticketSearchFilter, ticketTriggerStatuses, triggerNeedsWorktree, workFindingsSeverities } from '../../shared/workflows/registry.ts'
 import { hasErrors, validateWorkflow } from '../../shared/workflows/validate.ts'
-import { ticketSearchProblem } from '../../shared/workflows/runs.ts'
+import { summaryRunState, ticketSearchProblem, type RunState } from '../../shared/workflows/runs.ts'
 import { quickButtonListOf, type QuickButtonList } from '../../shared/workflows/quickButton.ts'
 import { errorCode } from './v2/errors.ts'
 import { localTimeZone } from './workflowGraph.ts'
@@ -99,13 +99,14 @@ export function activeRunsOf(workflowId: string, active: readonly WorkflowRunSum
 }
 
 /** A row's mark: how its runs stand */
-export type RunMark = RunStatus | 'never'
+export type RunMark = RunState | 'never'
 
 export const RUN_MARK_WORDS: Record<RunMark, string> = {
   never: 'Not run yet',
   queued: 'Queued',
   running: 'Running now',
   waiting: 'Waiting',
+  paused: 'Paused',
   succeeded: 'Last run succeeded',
   failed: 'Last run failed',
   cancelled: 'Last run cancelled'
@@ -123,12 +124,12 @@ export interface WorkflowRowState {
 }
 
 /**
- * A list row: an active run's state first (running, then waiting, then queued), else the last run's; `refs` as isInvalid's.
+ * A list row: an active run's state first (running, then waiting, then paused, then queued), else the last run's; `refs` as isInvalid's.
  * W7c: a ticket search failure takes the state's place while the workflow is on
  */
 export function listRowState(w: Workflow, active: readonly WorkflowRunSummary[] | undefined, refs?: WorkflowRefs): WorkflowRowState {
   const mine = activeRunsOf(w.id, active)
-  const going = (['running', 'waiting', 'queued'] as const).find((s) => mine.some((r) => r.status === s))
+  const going = (['running', 'waiting', 'paused', 'queued'] as const).find((s) => mine.some((r) => summaryRunState(r) === s))
   const mark: RunMark = going ?? w.lastRun?.status ?? 'never'
   // W7c: a failing ticket search shows while the workflow is on, runs going or not (it is why no new ones come)
   const state = ticketSearchProblem(w) ?? (!w.enabled && mine.length === 0 ? 'Off' : RUN_MARK_WORDS[mark])

@@ -147,6 +147,14 @@ export function shownRunState(run: Pick<WorkflowRun, 'status'> & Partial<Pick<Wo
   return shownRunStatus(run)
 }
 
+/**
+ * Run handling: a run summary's state as lists show it: `paused` while an active run is paused, else the summary's status
+ * as it is (a summary has no wait: the server already sends its shown status, 'waiting' only while it waits on others)
+ */
+export function summaryRunState(r: Pick<WorkflowRunSummary, 'status' | 'paused'>): RunState {
+  return r.paused && (r.status === 'running' || r.status === 'waiting') ? 'paused' : r.status
+}
+
 /** Run handling: the run is held before its next step (its wait is the pause): there is no current step to act on */
 export function pausedHeld(run: Pick<WorkflowRun, 'status'> & Partial<Pick<WorkflowRun, 'wait'>>): boolean {
   return run.status === 'waiting' && run.wait?.kind === 'paused'

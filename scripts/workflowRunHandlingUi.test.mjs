@@ -91,3 +91,36 @@ test('stepAskText: what each action asks first', () => {
     'Runs again from Run command · pass 2 on the saved workflow (version 3). Steps from here on are set aside.'
   )
 })
+
+import { runsLabel } from '../src/renderer/src/workflowLayout.ts'
+import { RUN_MARK_WORDS, listRowState } from '../src/renderer/src/workflows.ts'
+import { rowWorkflowRuns } from '../src/renderer/src/sidebarRow.ts'
+
+const summary = (id, status, over = {}) => ({ id, workflowId: 'a', status, subject: null, by: 'user', startedAt: 1, updatedAt: 1, ...over })
+
+test('runsLabel: paused runs after waiting ones, before running ones', () => {
+  assert.equal(runsLabel([{ status: 'running', paused: true }, { status: 'running' }]), 'Runs · 1 paused')
+  assert.equal(runsLabel([{ status: 'waiting', paused: true }, { status: 'waiting' }]), 'Runs · 1 waiting')
+  assert.equal(runsLabel([{ status: 'waiting', paused: true }]), 'Runs · 1 paused', 'held: not counted as waiting')
+  assert.equal(runsLabel([{ status: 'queued' }, { status: 'running', paused: true }]), 'Runs · 1 paused')
+  assert.equal(runsLabel([{ status: 'running' }, { status: 'queued' }]), 'Runs · 2 running', 'as before')
+})
+
+test('listRowState: a paused run marks the row Paused, after a running or waiting one', () => {
+  const wf = {
+    id: 'a', name: 'A', enabled: true, version: 1, inputs: [],
+    nodes: [{ id: 'trigger', kind: 'trigger.manual', position: { x: 0, y: 0 }, config: {} }, { id: 'end', kind: 'logic.end', position: { x: 280, y: 0 }, config: {} }],
+    edges: [{ id: 'e1', from: { node: 'trigger', port: 'next' }, to: { node: 'end' } }],
+    settings: { concurrency: 'skip' }, createdAt: 1, updatedAt: 1
+  }
+  assert.equal(RUN_MARK_WORDS.paused, 'Paused')
+  assert.deepEqual(listRowState(wf, [summary('r1', 'waiting', { paused: true })]), { mark: 'paused', line: 'Manual · Paused', invalid: false })
+  assert.equal(listRowState(wf, [summary('r1', 'running', { paused: true }), summary('r2', 'queued')]).mark, 'paused')
+  assert.equal(listRowState(wf, [summary('r1', 'waiting', { paused: true }), summary('r2', 'waiting')]).mark, 'waiting')
+  assert.equal(listRowState(wf, [summary('r1', 'running', { paused: true }), summary('r2', 'running')]).mark, 'running')
+})
+
+test('rowWorkflowRuns: a paused run on the worktree reads Paused (hover card, worktree strip)', () => {
+  const runs = [summary('r1', 'waiting', { paused: true, subject: { repositoryId: 'r', worktreeId: 'wt1' }, test: true })]
+  assert.deepEqual(rowWorkflowRuns(runs, [{ id: 'a', name: 'Ship' }], 'wt1'), [{ runId: 'r1', workflowId: 'a', name: 'Ship', status: 'paused', word: 'Paused · test' }])
+})

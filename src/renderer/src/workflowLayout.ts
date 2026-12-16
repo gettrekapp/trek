@@ -45,11 +45,17 @@ export function statusPill(errors: number, warnings: number, enabled: boolean): 
   return { kind: 'ready', text: 'Ready', line: 'It can run.' }
 }
 
-/** The mode switch's Runs side: how many of this workflow's runs wait for an answer, else how many are going */
-export function runsLabel(active: readonly { status: string }[]): string {
-  const waiting = active.filter((r) => r.status === 'waiting').length
+/**
+ * The mode switch's Runs side: how many of this workflow's runs wait for an answer, else how many are paused (run handling:
+ * a summary's `paused`, held or not), else how many are going
+ */
+export function runsLabel(active: readonly { status: string; paused?: boolean }[]): string {
+  const paused = (r: { status: string; paused?: boolean }): boolean => r.paused === true && (r.status === 'running' || r.status === 'waiting')
+  const waiting = active.filter((r) => r.status === 'waiting' && !paused(r)).length
   if (waiting > 0) return `Runs · ${waiting} waiting`
-  const going = active.filter((r) => r.status === 'running' || r.status === 'queued').length
+  const held = active.filter(paused).length
+  if (held > 0) return `Runs · ${held} paused`
+  const going = active.filter((r) => (r.status === 'running' || r.status === 'queued') && !paused(r)).length
   return going > 0 ? `Runs · ${going} running` : 'Runs'
 }
 
