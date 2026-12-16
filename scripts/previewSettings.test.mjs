@@ -82,3 +82,39 @@ test('the deploy settings: service and port required, size defaults, env merged'
   assert.equal(codeOf(() => resolveDeploySettings({ service: 'bad name', port: 80 }, {}, dir)).code, 'BAD_REQUEST')
   assert.equal(codeOf(() => resolveDeploySettings({ service: 'web', port: 80, size: 'huge' }, {}, dir)).code, 'BAD_REQUEST')
 })
+
+import { composeServices } from '../plugins/preview/server/compose.ts'
+
+test('compose services: names and the container ports they publish; [] when it cannot tell', () => {
+  const yaml = [
+    'version: "3.8"',
+    'services:',
+    '  web:',
+    '    build: ./web',
+    '    ports:',
+    '      - "8080:80"',
+    '      - 127.0.0.1:9229:9229/tcp',
+    '  api:',
+    '    image: api',
+    '    ports: ["3000"]',
+    '  long:',
+    '    ports:',
+    '      - target: 5000',
+    '        published: 5001',
+    '  db:',
+    '    image: postgres:16',
+    '    # ports:',
+    '    #   - "5432:5432"',
+    'volumes:',
+    '  data: {}',
+    ''
+  ].join('\n')
+  assert.deepEqual(composeServices(yaml), [
+    { name: 'web', ports: [80, 9229] },
+    { name: 'api', ports: [3000] },
+    { name: 'long', ports: [5000] },
+    { name: 'db', ports: [] }
+  ])
+  assert.deepEqual(composeServices('not: compose\n'), [])
+  assert.deepEqual(composeServices('services:\n\tweb: {}\n'), [], 'tabs: not YAML, nothing guessed')
+})
