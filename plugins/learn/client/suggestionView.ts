@@ -1,6 +1,5 @@
 // The Suggestions view's pure parts (learn plugin): what a draft shows, its edit form's fields and back, and where an
 // accepted suggestion went.
-import { describeCron } from '../../../src/shared/cron.ts'
 import type { PluginPage } from '../../../src/shared/plugins/client.ts'
 import type { AutomationDraft, DraftByTarget, EditableTarget, QuickButtonDraft, SessionTypeDraft, Suggestion, TaskDraft, WorkflowDraft } from '../shared/suggestions.ts'
 
@@ -16,10 +15,9 @@ export function draftFields(s: Suggestion): DraftField[] {
     }
     case 'automation': {
       const d = s.draft as AutomationDraft
-      // describeCron says "Invalid schedule" for a bad cron rather than throwing
       return [
         { label: 'Name', value: d.name },
-        { label: 'Schedule', value: `${d.cron} — ${describeCron(d.cron)}${d.timezone ? ` (${d.timezone})` : ''}` },
+        { label: 'Schedule', value: `${d.cron}${d.timezone ? ` (${d.timezone})` : ''}` },
         { label: 'Prompt', value: d.prompt, mono: true }
       ]
     }
