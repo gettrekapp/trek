@@ -22,7 +22,7 @@ test('an empty window has no feature (4e: no file windows)', () => {
 
 test('a server window can have settings editing, the Global panel, the server\'s features and this machine\'s', () => {
   const on = FEATURE_NAMES.filter((name) => V2_FEATURES[name])
-  assert.deepEqual(on, ['docker', 'stacks', 'skills', 'prWatch', 'review', 'moveWorktree', 'reveal', 'openInEditor', 'promote', 'ui', 'automations', 'tasks', 'workflows', 'workflowDecide', 'workflowRequest', 'workflowTriggers', 'workflowWrites', 'workflowTicketTrigger', 'workflowData', 'workflowTrekSteps', 'workflowPrimary', 'workflowAgents', 'workflowFindings', 'workflowExtras', 'workflowReviewLoops', 'workflowReadTicket', 'workflowStepApproval', 'workflowSessionReuse', 'automationWorkflows', 'workflowBoard', 'workflowTicketAssignee', 'workflowSubruns', 'stackLimit', 'history', 'projectHistory', 'mcpTools', 'settingsEdit', 'globalPanel', 'prResolve', 'agentUsage', 'worker', 'serverLabels', 'workerWorkflows'])
+  assert.deepEqual(on, ['docker', 'stacks', 'skills', 'prWatch', 'review', 'moveWorktree', 'reveal', 'openInEditor', 'promote', 'ui', 'automations', 'tasks', 'workflows', 'workflowDecide', 'workflowRequest', 'workflowTriggers', 'workflowWrites', 'workflowTicketTrigger', 'workflowData', 'workflowTrekSteps', 'workflowPrimary', 'workflowAgents', 'workflowFindings', 'workflowExtras', 'workflowReviewLoops', 'workflowReadTicket', 'workflowStepApproval', 'workflowSessionReuse', 'automationWorkflows', 'workflowBoard', 'workflowTicketAssignee', 'workflowSubruns', 'workflowRunHandling', 'stackLimit', 'history', 'projectHistory', 'mcpTools', 'settingsEdit', 'globalPanel', 'prResolve', 'agentUsage', 'worker', 'serverLabels', 'workerWorkflows'])
 })
 
 test('worker servers follow worker (1b)', () => {
@@ -252,4 +252,10 @@ test('the Usage tab needs the agentUsage capability', () => {
 test('worker workflows follow workerWorkflows (2c-1)', () => {
   assert.equal(v2Features(['workerWorkflows']).workerWorkflows, true)
   assert.equal(v2Features(['serverLabels']).workerWorkflows, false, 'a phase-L home still refuses workflow.run on worker rows')
+})
+
+test('run handling (Pause, step actions, Run from here) follows workflowRunHandling: an older server has no workflowRun.pause', () => {
+  assert.equal(v2Features(['workflows', 'workflowRunHandling']).workflowRunHandling, true)
+  assert.equal(v2Features(['workflows', 'workflowSubruns']).workflowRunHandling, false)
+  assert.equal(v2Features(undefined).workflowRunHandling, false)
 })
