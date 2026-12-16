@@ -7,6 +7,17 @@
 import { createServer } from 'node:http'
 import { gunzipSync } from 'node:zlib'
 
+const SIZES = ['shared-1x', 'shared-2x', 'performance-2x']
+
+/** trek-cloud's sanitizeLabel (src/ids.ts): one DNS label of lowercase letters, digits and single dashes, ≤ 30 chars */
+const sanitizeLabel = (label) =>
+  label
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 30)
+    .replace(/-+$/, '') || 'env'
+
 const routeOf = (method, path) => {
   if (path === '/v1/environments') return method === 'POST' ? 'create' : 'list'
   if (/^\/v1\/environments\/[^/]+$/.test(path)) return method === 'DELETE' ? 'delete' : 'status'
@@ -69,9 +80,13 @@ export async function startFakeCloud({ key = 'test-key-123', maxSnapshotBytes = 
     try {
       if (path === '/v1/environments' && req.method === 'POST') {
         const b = JSON.parse((await readBody(req, 1e6)).toString() || '{}')
+        const label = typeof b.label === 'string' ? b.label.trim().slice(0, 100) : ''
+        if (!label) return fail(res, 400, 'BAD_REQUEST', 'label is required')
+        const size = b.size === undefined ? 'shared-1x' : b.size
+        if (typeof size !== 'string' || !SIZES.includes(size)) return fail(res, 400, 'BAD_REQUEST', `size must be one of ${SIZES.join(', ')}`)
         const eid = id('e')
-        const sub = `${String(b.label || 'env').toLowerCase().replace(/[^a-z0-9-]/g, '-')}-abcdef`
-        const e = { id: eid, label: b.label, size: b.size ?? 'shared-1x', url: `https://${sub}.preview.test`, state: 'creating', deploys: [], snapshots: new Map(), sleeping: false }
+        const sub = `${sanitizeLabel(label)}-abcdef` // the real cloud's suffix is 6 random letters
+        const e = { id: eid, label, size, url: `https://${sub}.preview.test`, state: 'creating', deploys: [], snapshots: new Map(), sleeping: false }
         envs.set(eid, e)
         return send(res, 201, { id: eid, url: e.url })
       }

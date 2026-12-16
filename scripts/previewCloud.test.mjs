@@ -143,3 +143,15 @@ test('log pages hold 1000 lines; done only on a short page of a finished deploy'
   const p2 = await c.log(env.id, deployId, 1000)
   assert.deepEqual([p2.lines.length, p2.done], [500, true])
 })
+
+test('create: size must be one of the three; label is required and named like the real cloud', async (t) => {
+  const cloud = await fake(t)
+  const c = new CloudClient({ url: cloud.url, key: cloud.key })
+  const code = (p) => p.then(() => null, (e) => [e.code, e.status])
+  assert.deepEqual(await code(c.create({ label: 'x', size: 'huge' })), ['BAD_REQUEST', 400])
+  assert.deepEqual(await code(c.create({ label: '   ', size: 'shared-1x' })), ['BAD_REQUEST', 400])
+  for (const size of ['shared-1x', 'shared-2x', 'performance-2x']) assert.ok(await c.create({ label: 'x', size }))
+  assert.equal((await c.create({ label: '--Feature/Über_Fix--', size: 'shared-1x' })).url, 'https://feature-ber-fix-abcdef.preview.test')
+  assert.equal((await c.create({ label: '!!!', size: 'shared-1x' })).url, 'https://env-abcdef.preview.test')
+  assert.equal((await c.create({ label: 'a'.repeat(29) + '-b', size: 'shared-1x' })).url, `https://${'a'.repeat(29)}-abcdef.preview.test`)
+})
