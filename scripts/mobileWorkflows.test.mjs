@@ -5,6 +5,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as sharedRuns from '../src/shared/workflows/runs.ts'
+import * as sharedHandling from '../src/shared/workflows/handling.ts'
 import * as desktopWorkflows from '../src/renderer/src/workflows.ts'
 import * as desktopRuns from '../src/renderer/src/workflowRuns.ts'
 
@@ -13,6 +14,8 @@ test('shared run words and Run form rules: one copy, the desktop re-exports it',
   assert.equal(desktopWorkflows.initialRunForm, sharedRuns.initialRunForm)
   assert.equal(desktopWorkflows.startedByText, sharedRuns.startedByText)
   assert.equal(desktopRuns.answeredByText, sharedRuns.answeredByText)
+  assert.equal(desktopRuns.stepActions, sharedHandling.stepActions)
+  assert.equal(desktopRuns.RUN_STATE_WORDS, sharedHandling.RUN_STATE_WORDS)
   assert.equal(sharedRuns.startedByText({ by: 'schedule' }), 'Started by its schedule')
   assert.equal(sharedRuns.answeredByText('phone'), 'Answered on phone')
   const defs = [{ key: 'n', label: 'N', type: 'number', required: true }]

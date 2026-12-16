@@ -101,3 +101,29 @@ test("summaryRunState: a summary's status as it is (already shown), or paused wh
   assert.equal(summaryRunState({ status: 'waiting', paused: true }), 'paused')
   assert.equal(summaryRunState({ status: 'failed', paused: true }), 'failed', 'an ended run is never shown paused')
 })
+
+// ── H3: the run-handling helpers live in src/shared/workflows/handling.ts (the phone imports them) ──
+import * as handling from '../src/shared/workflows/handling.ts'
+import * as rendererRuns from '../src/renderer/src/workflowRuns.ts'
+
+test('handling.ts: one copy; the desktop re-exports it', () => {
+  for (const name of ['RUN_STATUS_WORDS', 'RUN_STATE_WORDS', 'runFollowKey', 'runsListKey', 'runStepLabel', 'stepRecordOpen', 'stepActions', 'completePorts', 'stepAskText', 'STEP_ASK_WORDS', 'stepAskOffered']) {
+    assert.equal(rendererRuns[name], handling[name], name)
+  }
+})
+
+test('stepPasses / stepLabels: a loop pass counts live records only; a set-aside record has none', () => {
+  const r = (nodeId, kind, extra = {}) => ({ nodeId, kind, status: 'succeeded', startedAt: 1, ...extra })
+  const steps = [
+    r('t', 'trigger.manual'),
+    r('w', 'logic.wait'),
+    r('w', 'logic.wait', { status: 'cancelled', setAside: true }),
+    r('w', 'logic.wait'),
+    r('x', 'no.such.kind')
+  ]
+  assert.deepEqual(handling.stepPasses(steps), [null, 1, null, 2, null])
+  assert.deepEqual(handling.stepLabels(steps), ['Run by hand', 'Wait · pass 1', 'Wait', 'Wait · pass 2', 'no.such.kind'])
+  // One live record and one set aside: no pass at all
+  assert.deepEqual(handling.stepLabels([r('w', 'logic.wait', { setAside: true }), r('w', 'logic.wait')]), ['Wait', 'Wait'])
+  assert.equal(handling.nodeKindLabel('action.shell'), 'Run command')
+})

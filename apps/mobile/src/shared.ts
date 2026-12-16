@@ -27,6 +27,25 @@ export { agentSessionsOf, agentsLabel, answeredByText, initialRunForm, ordinal, 
 export { stepServerText } from '../../../src/shared/workflows/workerSteps.ts'
 export { isMainOn, mainCheckoutOf, mainTagText, serverIdOf, workerCan } from '../../../src/shared/workerRows.ts'
 export type { RunForm } from '../../../src/shared/workflows/runs.ts'
+// Run handling (H3): pause, a step's hand actions and Run from here, in the desktop's words and rules.
+export {
+  RUN_STATE_WORDS,
+  RUN_STATUS_WORDS,
+  STEP_ASK_WORDS,
+  completePorts,
+  nodeKindLabel,
+  runFollowKey,
+  runStepLabel,
+  runsListKey,
+  stepActions,
+  stepAskOffered,
+  stepAskText,
+  stepLabels,
+  stepPasses
+} from '../../../src/shared/workflows/handling.ts'
+export type { StepActions, StepAsk } from '../../../src/shared/workflows/handling.ts'
+export { manualText, pausedHeld, pausedText, shownRunState, summaryRunState } from '../../../src/shared/workflows/runs.ts'
+export type { RunState } from '../../../src/shared/workflows/runs.ts'
 // W7b: a run's findings, as the desktop and the server read them
 export { findingGroups, findingLocation, findingsAt, findingsCountText, fixedLabel, FINDING_STEPS } from '../../../src/shared/workflows/findings.ts'
 export type { FindingGroup, FindingItem } from '../../../src/shared/workflows/findings.ts'
