@@ -6,6 +6,7 @@ import { promisify } from 'node:util'
 import type { ComposeAction, ContainerAction, ContainerInfo, DockerLogEvent } from '../shared/types'
 import { hidden } from './childOptions.ts'
 import { commandPath } from './commandPath.ts'
+import { labelValue, parsePublishedPorts } from '../shared/tunnel.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -73,4 +74,37 @@ export function compose(action: ComposeAction, cwd: string, onLog: (event: Docke
     child.on('error', (err) => finish(`error: ${err.message}\n`, -1))
     child.on('close', (code) => finish(`[docker compose exited with code ${code ?? -1}]\n\n`, code ?? -1))
   })
+}
+
+/** A running container with published TCP ports (port forwarding's allow-list) */
+export interface PublishedContainer {
+  /** com.docker.compose.project.working_dir, when compose started it */
+  workingDir: string | undefined
+  service: string | undefined
+  ports: number[]
+}
+
+/** Lines of `docker ps --format '{{json .}}'`: running containers with at least one published TCP port. */
+export function parsePublishedContainers(stdout: string): PublishedContainer[] {
+  const out: PublishedContainer[] = []
+  for (const line of stdout.split('\n')) {
+    if (!line.trim()) continue
+    let raw: Record<string, string>
+    try {
+      raw = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (raw.State !== 'running') continue
+    const ports = parsePublishedPorts(raw.Ports ?? '')
+    if (ports.length === 0) continue
+    const labels = raw.Labels ?? ''
+    out.push({ workingDir: labelValue(labels, 'com.docker.compose.project.working_dir'), service: labelValue(labels, 'com.docker.compose.service'), ports })
+  }
+  return out
+}
+
+export async function listPublishedContainers(): Promise<PublishedContainer[]> {
+  const { stdout } = await execFileAsync(commandPath('docker'), ['ps', '--format', '{{json .}}'], hidden({ timeout: 10_000 }))
+  return parsePublishedContainers(stdout)
 }
