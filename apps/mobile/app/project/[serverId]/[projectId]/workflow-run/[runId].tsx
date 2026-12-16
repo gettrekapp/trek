@@ -3,12 +3,36 @@
 // decision it waits on as a card answered right here; tapping a step opens it in a sheet. The run is
 // asked for (workflowRun.get) when the screen opens or comes back into view, and again whenever the
 // snapshot's summary of it changes (runFollowKey), so it follows a run as it goes. The lines are
-// logic/workflows.ts'.
+// logic/workflows.ts'. Run handling (H3, a server with `workflowRunHandling`): Pause / Resume beside Cancel run and
+// the pause line; a ⋯ on the step the run is on (Mark complete, Retry, Fail) and on each live step of a failed or
+// cancelled run (Run from here), in an action sheet; set-aside steps greyed and tagged, and who acted by hand. After a
+// hand action, the run it answered with is shown at once and the controls hold until the run shown is at least that
+// new (10 s at most from the server's answer).
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Pressable, ScrollView, Text, View } from 'react-native'
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router'
-import { CAPABILITY, primaryLines, stackLines, type WorkflowRun } from '../../../../../src/shared.ts'
-import { CANCEL_QUESTION, RUN_GONE, STEP_HINT, isRunGone, requestWait, runFollowKey, runHeader, shownSteps, stepRows, stepSheet, stepWords } from '../../../../../src/logic/workflows.ts'
+import { CAPABILITY, completePorts, holdLeft, primaryLines, sendHold, stackLines, type SendHold, type StepAsk, type WorkflowRun } from '../../../../../src/shared.ts'
+import {
+  CANCEL_QUESTION,
+  RUN_GONE,
+  SET_ASIDE,
+  STEP_HINT,
+  isRunGone,
+  newerRun,
+  pauseControl,
+  pauseRequest,
+  requestWait,
+  runFollowKey,
+  runHeader,
+  savedVersion,
+  shownSteps,
+  stepMenu,
+  stepRequest,
+  stepRows,
+  stepSheet,
+  stepWords,
+  type HandRequest
+} from '../../../../../src/logic/workflows.ts'
 import { sessionRoute, workflowRunRoute } from '../../../../../src/logic/routes.ts'
 import { errorMessage, useConnectionNotice, useServer, useServerStatus, useTopic } from '../../../../../src/state/hooks.ts'
 import { useServers } from '../../../../../src/state/ServersProvider.tsx'
@@ -16,6 +40,7 @@ import { confirmAlert } from '../../../../../src/ui/alerts.ts'
 import { Button } from '../../../../../src/ui/Button.tsx'
 import { ErrorLine } from '../../../../../src/ui/ErrorLine.tsx'
 import { WorkflowDecisionCard } from '../../../../../src/ui/WorkflowDecisionCard.tsx'
+import { WorkflowStepActionSheet } from '../../../../../src/ui/WorkflowStepActionSheet.tsx'
 import { WorkflowStepSheet } from '../../../../../src/ui/WorkflowStepSheet.tsx'
 import { colors, ui } from '../../../../../src/ui/theme.ts'
 import { TONE_COLOR } from '../../../../../src/ui/workflowTone.ts'
@@ -45,6 +70,16 @@ export default function WorkflowRunScreen(): React.JSX.Element {
   const [cancelling, setCancelling] = useState(false)
   const [allSteps, setAllSteps] = useState(false)
   const [open, setOpen] = useState<number | null>(null)
+  /** Run handling: the step whose action sheet is open (its index) */
+  const [menuStep, setMenuStep] = useState<number | null>(null)
+  /** A hand action on its way (Pause, Resume, a step's) */
+  const [handSending, setHandSending] = useState<HandRequest['what'] | null>(null)
+  /** After a hand action: held until the run shown is as new as the server's answer (never past 10 s from the server's answer) */
+  const [hold, setHold] = useState<(SendHold & { what: HandRequest['what'] }) | null>(null)
+  /** Pause's or Resume's refusal */
+  const [pauseError, setPauseError] = useState<string | null>(null)
+  // One hand action at a time, also for two taps before the buttons are drawn disabled
+  const handBusy = useRef(false)
   // Coming back into view asks again (a run moves on while another screen is on top); the first focus
   // is the screen opening, which the load below already covers.
   const [focus, setFocus] = useState(0)
@@ -85,11 +120,13 @@ export default function WorkflowRunScreen(): React.JSX.Element {
       if (!s) throw new Error('Not connected')
       const r = await s.connection.request('workflowRun.get', { projectId, runId })
       if (!mounted.current || n !== asked.current) return
-      setFetched(r.run)
+      // A reply that left before a hand action's answer and lands after it is older: it doesn't replace the answer
+      setFetched((shown) => newerRun(shown, r.run))
       setGone(false)
       setLoadError(null)
-      // A fresh state of the run: an earlier Cancel run refusal no longer applies
+      // A fresh state of the run: an earlier Cancel run, Pause or Resume refusal no longer applies
       setCancelError(null)
+      setPauseError(null)
     } catch (err) {
       if (!mounted.current || n !== asked.current) return
       if (isRunGone(err)) {
@@ -132,6 +169,62 @@ export default function WorkflowRunScreen(): React.JSX.Element {
   if (welcome) canAnswerRef.current = welcome.capabilities.includes(CAPABILITY.workflowRequest)
   const canAnswer = canAnswerRef.current
 
+  // Run handling: the server pauses runs and takes a step's hand actions. Held while it reconnects, as canAnswer
+  const canHandleRef = useRef(false)
+  if (welcome) canHandleRef.current = welcome.capabilities.includes(CAPABILITY.workflowRunHandling)
+  const canHandle = canHandleRef.current
+
+  const shownUpdatedAt = run?.updatedAt ?? null
+  useEffect(() => {
+    if (!hold) return
+    if (shownUpdatedAt !== null && shownUpdatedAt >= hold.until) {
+      setHold(null)
+      return
+    }
+    // A fixed deadline: a refetch that moves updatedAt but not far enough doesn't extend it
+    const timer = setTimeout(() => setHold(null), holdLeft(hold, Date.now()))
+    return () => clearTimeout(timer)
+  }, [hold, shownUpdatedAt])
+  const catchingUp = hold !== null && (run === null || run.updatedAt < hold.until)
+  /** The hand controls are held: one is on its way, or sent and the run shown not caught up yet */
+  const handHeld = handSending !== null || catchingUp
+  const pauseSending = handSending === 'pause' || handSending === 'resume' || (catchingUp && (hold?.what === 'pause' || hold?.what === 'resume'))
+
+  /** Sends a hand action and shows the run it answers with; resolves to null once taken, else the refusal's words */
+  const sendHand = async (req: HandRequest): Promise<string | null> => {
+    if (handBusy.current) return 'Another action is on its way'
+    handBusy.current = true
+    setHandSending(req.what)
+    try {
+      const s = getServer.current(serverId)
+      if (!s) throw new Error('Not connected')
+      const { run: answer } = await s.connection.request(req.method, req.params)
+      if (!mounted.current) return null
+      setFetched((shown) => newerRun(shown, answer))
+      // Measured from the answer's arrival: the controls hold until the run shown is this new, 10 s at most
+      setHold({ ...sendHold(answer, Date.now()), what: req.what })
+      return null
+    } catch (err) {
+      return errorMessage(err)
+    } finally {
+      handBusy.current = false
+      if (mounted.current) setHandSending(null)
+    }
+  }
+
+  const togglePause = async (action: 'pause' | 'resume'): Promise<void> => {
+    setPauseError(null)
+    const refusal = await sendHand(pauseRequest(action, projectId, runId))
+    if (refusal !== null && mounted.current) setPauseError(refusal)
+  }
+
+  const menuItems = run && canHandle && menuStep !== null ? stepMenu(run, menuStep) : []
+  // The run moved on and the step offers nothing (another client acted, or the step ended): the sheet goes
+  useEffect(() => {
+    if (menuStep !== null && run && menuItems.length === 0) setMenuStep(null)
+  }, [menuStep, run, menuItems.length])
+  const pause = run ? pauseControl(run, canHandle, pauseSending) : null
+
   const header = run ? runHeader(run, project, now) : null
   const wait = run ? requestWait(run) : null
   const shown = run ? shownSteps(stepRows(run), allSteps) : { rows: [], earlier: 0 }
@@ -164,6 +257,7 @@ export default function WorkflowRunScreen(): React.JSX.Element {
             {header.mark} {header.status}
           </Text>
           <Text style={ui.muted}>{header.line}</Text>
+          {header.paused ? <Text style={ui.warn}>{header.paused}</Text> : null}
           {header.parent ? <Button ghost label={header.parent.label} onPress={() => router.push(workflowRunRoute(serverId, projectId, header.parent!.runId))} /> : null}
           {run?.error ? (
             <Text style={ui.error} selectable>
@@ -189,12 +283,16 @@ export default function WorkflowRunScreen(): React.JSX.Element {
               {text}
             </Text>
           ))}
-          {header.cancellable ? (
+          {header.cancellable || pause ? (
             <View style={ui.row}>
-              <Button ghost danger label={cancelling ? 'Cancelling…' : 'Cancel run'} disabled={cancelling || !connected} onPress={() => void cancel()} />
+              {pause ? <Button ghost label={pause.label} disabled={handHeld || !connected} onPress={() => void togglePause(pause.action)} /> : null}
+              {header.cancellable ? (
+                <Button ghost danger label={cancelling ? 'Cancelling…' : 'Cancel run'} disabled={cancelling || !connected} onPress={() => void cancel()} />
+              ) : null}
             </View>
           ) : null}
           <ErrorLine text={header.cancellable ? cancelError : null} />
+          <ErrorLine text={pause ? pauseError : null} />
         </View>
       ) : null}
 
@@ -209,21 +307,37 @@ export default function WorkflowRunScreen(): React.JSX.Element {
         const status = run ? stepWords(run.steps[row.index].status) : ''
         return (
           <View key={row.index} style={{ gap: 8 }}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`${row.label}, ${status}${row.result ? `, ${row.result}` : ''}`}
-              accessibilityHint="Opens the step"
-              style={({ pressed }) => [ui.listRow, { alignItems: 'baseline', gap: 8, paddingHorizontal: 4 }, pressed ? { backgroundColor: colors.panel } : null]}
-              onPress={() => setOpen(row.index)}
-            >
-              <Text style={{ color: TONE_COLOR[row.tone], fontSize: 15, width: 16 }}>{row.mark}</Text>
-              <Text style={{ flex: 1, color: colors.text, fontSize: 15 }}>{row.label}</Text>
-              {row.result ? (
-                <Text style={{ color: colors.muted, fontSize: 13 }} numberOfLines={1}>
-                  {row.result}
-                </Text>
+            <View style={[{ flexDirection: 'row', alignItems: 'center' }, row.setAside ? { opacity: 0.55 } : null]}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`${row.label}, ${status}${row.result ? `, ${row.result}` : ''}${row.setAside ? `, ${SET_ASIDE.toLowerCase()}` : ''}${row.manual ? `, ${row.manual}` : ''}`}
+                accessibilityHint="Opens the step"
+                style={({ pressed }) => [ui.listRow, { flex: 1, alignItems: 'baseline', gap: 8, paddingHorizontal: 4 }, pressed ? { backgroundColor: colors.panel } : null]}
+                onPress={() => setOpen(row.index)}
+              >
+                <Text style={{ color: TONE_COLOR[row.tone], fontSize: 15, width: 16 }}>{row.mark}</Text>
+                <Text style={{ flex: 1, color: colors.text, fontSize: 15 }}>{row.label}</Text>
+                {row.setAside ? <Text style={{ color: colors.muted, fontSize: 12 }}>{SET_ASIDE}</Text> : null}
+                {row.result ? (
+                  <Text style={{ color: colors.muted, fontSize: 13 }} numberOfLines={1}>
+                    {row.result}
+                  </Text>
+                ) : null}
+              </Pressable>
+              {canHandle && row.menu ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Actions for ${row.label}`}
+                  accessibilityState={{ disabled: handHeld || !connected }}
+                  disabled={handHeld || !connected}
+                  onPress={() => setMenuStep(row.index)}
+                  style={{ paddingHorizontal: 14, paddingVertical: 10, opacity: handHeld || !connected ? 0.4 : 1 }}
+                >
+                  <Text style={{ color: colors.muted, fontSize: 18, lineHeight: 20 }}>⋯</Text>
+                </Pressable>
               ) : null}
-            </Pressable>
+            </View>
+            {row.manual ? <Text style={[ui.muted, { paddingLeft: 28 }]}>{row.manual}</Text> : null}
             {wait && wait.step === row.index ? (
               <WorkflowDecisionCard
                 key={`${runId}:${wait.step}`}
@@ -255,6 +369,18 @@ export default function WorkflowRunScreen(): React.JSX.Element {
             setOpen(null)
             router.push(workflowRunRoute(serverId, projectId, runId))
           }}
+        />
+      ) : null}
+      {run && menuStep !== null && menuItems.length > 0 ? (
+        <WorkflowStepActionSheet
+          key={`${runId}:${menuStep}`}
+          label={stepRows(run)[menuStep]?.label ?? ''}
+          items={menuItems}
+          ports={completePorts(run, menuStep)}
+          version={savedVersion(project?.workflows, run)}
+          disabled={handHeld || !connected}
+          onSend={(what: StepAsk, port?: string) => sendHand(stepRequest(what, projectId, runId, menuStep, port))}
+          onClose={() => setMenuStep(null)}
         />
       ) : null}
     </ScrollView>
