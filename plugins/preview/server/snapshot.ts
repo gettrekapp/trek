@@ -7,6 +7,7 @@
 import { createReadStream, createWriteStream, lstatSync, readlinkSync, rmSync, type Stats } from 'node:fs'
 import { once } from 'node:events'
 import { Transform } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { createGzip } from 'node:zlib'
 import { join } from 'node:path'
 import { pluginError } from '../../../src/shared/plugins/server.ts'
@@ -84,19 +85,26 @@ export async function writeSnapshot(root: string, files: readonly string[], outF
   })
   const gzip = createGzip({ level: 6 })
   const out = createWriteStream(outFile, { mode: 0o600 })
-  gzip.pipe(counter).pipe(out)
+  // pipeline destroys every stream on any error (the counter's cap included, even in the final
+  // flush after gzip.end()) and settles only then; `failure` is how a write learns of it.
+  const done = pipeline(gzip, counter, out)
   let failure: Error | null = null
-  const fail = (e: Error) => {
+  done.catch((e: Error) => {
     failure ??= e
+  })
+  const settled = async (): Promise<Error> => {
+    try {
+      await done
+    } catch (e) {
+      return e as Error
+    }
+    return new Error('the snapshot stream closed early')
   }
-  counter.on('error', fail)
-  out.on('error', fail)
-  gzip.on('error', fail)
 
   const write = async (buf: Buffer): Promise<void> => {
-    if (failure) throw failure
-    if (!gzip.write(buf)) await Promise.race([once(gzip, 'drain'), once(counter, 'error'), once(out, 'error')])
-    if (failure) throw failure
+    if (failure || gzip.destroyed) throw await settled()
+    if (!gzip.write(buf)) await Promise.race([once(gzip, 'drain'), done])
+    if (failure || gzip.destroyed) throw await settled()
   }
 
   let count = 0
@@ -133,13 +141,15 @@ export async function writeSnapshot(root: string, files: readonly string[], outF
     }
     await write(Buffer.alloc(1024, 0))
     gzip.end()
-    await once(out, 'close')
-    if (failure) throw failure
+    await done
     return { bytes, files: count }
   } catch (err) {
     gzip.destroy()
     counter.destroy()
     out.destroy()
+    await done.catch(() => undefined)
+    // a stream destroyed before its open finished still opens, then closes: remove the file after that
+    if (!out.closed) await new Promise((resolve) => out.once('close', resolve))
     rmSync(outFile, { force: true })
     if (tooLarge) throw pluginError('BAD_REQUEST', `the snapshot is over ${mbOrKb(opts.maxBytes)} (gzip); add big folders to .gitignore`, { reason: 'too-large' })
     throw err

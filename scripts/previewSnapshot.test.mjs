@@ -96,3 +96,33 @@ test('over the cap: TOO_LARGE naming the size, the partial file removed', { skip
   })
   assert.equal(existsSync(out), false)
 })
+
+const withTimeout = (p, ms, label) => {
+  let timer
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label}: no answer in ${ms} ms`)), ms)
+  })
+  return Promise.race([p, late]).finally(() => clearTimeout(timer))
+}
+
+test('a cap crossed in the final flush: rejects too-large at once, the partial file removed', { skip }, async (t) => {
+  const { randomBytes } = await import('node:crypto')
+  const dir = mkdtempSync(join(tmpdir(), 'trek-preview-flush-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const files = []
+  for (let i = 0; i < 40; i++) {
+    writeFileSync(join(dir, `f${i}.bin`), randomBytes(50 * 1024))
+    files.push(`f${i}.bin`)
+  }
+  const full = await writeSnapshot(dir, files, join(dir, 'full.tgz'), { maxBytes: 1e9 })
+  for (const delta of [1, 100, 1000]) {
+    const out = join(dir, `o${delta}.tgz`)
+    await assert.rejects(withTimeout(writeSnapshot(dir, files, out, { maxBytes: full.bytes - delta }), 5000, `cap - ${delta}`), (e) => {
+      assert.equal(e.reason ?? e.details?.reason, 'too-large', e.message)
+      return true
+    })
+    assert.equal(existsSync(out), false, `cap - ${delta}: partial file removed`)
+  }
+  const exact = await writeSnapshot(dir, files, join(dir, 'exact.tgz'), { maxBytes: full.bytes })
+  assert.equal(exact.bytes, full.bytes)
+})
