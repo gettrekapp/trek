@@ -89,7 +89,7 @@ test('anything that runs or deletes outside the sandbox always needs approval, w
   const names = ['start_session', 'restart_session', 'send_prompt', 'send_keys', 'start_stack', 'create_worktree', 'load_worktree', 'remove_worktree', 'save_session_type', 'delete_session_type', 'save_automation', 'delete_automation', 'run_automation',
     'run_workflow', 'cancel_workflow_run', 'answer_workflow_decision', 'save_workflow', 'delete_workflow',
     'pause_workflow_run', 'resume_workflow_run', 'complete_workflow_step', 'fail_workflow_step', 'retry_workflow_step', 'rerun_workflow_from_step',
-    'sim_boot', 'sim_shutdown', 'sim_use_own_device', 'sim_tap', 'sim_swipe', 'sim_type', 'sim_press', 'sim_open_url', 'sim_install_app', 'sim_launch_app']
+    'sim_boot', 'sim_shutdown', 'sim_use_own_device', 'sim_tap', 'sim_swipe', 'sim_type', 'sim_press', 'sim_open_url', 'sim_install_app', 'sim_launch_app', 'deploy_preview', 'get_preview']
   assert.deepEqual([...ALWAYS_ASK_TOOLS].sort(), [...names].sort())
   const overrides = { free: names }
   for (const name of names) {

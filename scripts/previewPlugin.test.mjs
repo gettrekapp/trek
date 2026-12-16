@@ -76,3 +76,47 @@ test('teardown: one ticked item on remove when the branch has an environment; no
   assert.equal(s.cloud.envs.size, 0)
   assert.deepEqual(await lc.plan(ctx, w, 'remove'), [])
 })
+
+import { ALWAYS_ASK_TOOLS, NEVER_TOOLS } from '../src/host/bot/policy.ts'
+
+const toolOf = (plugin, name) => plugin.mcpTools.find((x) => x.definition.name === name)
+
+test('the tools: deploy_preview, get_preview, delete_preview; the caller worktree by terminalId, or a named one', async (t) => {
+  const s = await setup(t)
+  await s.call('setAccount', { url: s.cloud.url, key: s.cloud.key })
+  assert.deepEqual(s.plugin.mcpTools.map((x) => x.definition.name), ['deploy_preview', 'get_preview', 'delete_preview'])
+  assert.match(s.plugin.mcpInstructions, /deploy_preview/)
+  s.state.sessions.set('term-fx', 'fx')
+  s.state.sessions.set('term-global', null)
+  const ctx = { projectId: 'p' }
+  const deployed = await toolOf(s.plugin, 'deploy_preview').call({ terminalId: 'term-fx' }, ctx)
+  assert.equal(deployed.url, 'https://x-abcdef.preview.test')
+  assert.match(deployed.deployId, /^d/)
+  const got = await toolOf(s.plugin, 'get_preview').call({ worktree: 'feature/x' }, ctx)
+  assert.deepEqual([got.state, got.url], ['building', 'https://x-abcdef.preview.test'])
+  assert.deepEqual(got.logTail, [])
+  await assert.rejects(toolOf(s.plugin, 'get_preview').call({ terminalId: 'term-global' }, ctx), /Global session/)
+  await assert.rejects(toolOf(s.plugin, 'get_preview').call({ worktree: 'nope' }, ctx), /no worktree/)
+  assert.equal((await toolOf(s.plugin, 'get_preview').call({ worktree: 'fx' }, ctx)).state, 'building', 'by id')
+  await toolOf(s.plugin, 'delete_preview').call({ worktree: 'fx' }, ctx)
+  assert.equal(s.cloud.envs.size, 0)
+})
+
+test('deploy_preview wait: polls until it is no longer building; the final state and the log tail', async (t) => {
+  const s = await setup(t)
+  await s.call('setAccount', { url: s.cloud.url, key: s.cloud.key })
+  const sleeps = []
+  const plugin = setupPreview(s.host, { sleep: async (ms) => {
+    sleeps.push(ms)
+    const envId = [...s.cloud.envs.keys()][0]
+    if (sleeps.length === 2) s.cloud.finish(envId, 'live', { lines: ['step 1', 'live'] })
+  } })
+  const res = await toolOf(plugin, 'deploy_preview').call({ worktree: 'fx', wait: true }, { projectId: 'p' })
+  assert.deepEqual([res.state, res.url, res.logTail], ['live', 'https://x-abcdef.preview.test', ['step 1', 'live']])
+  assert.deepEqual(sleeps, [5000, 5000])
+})
+
+test('bot tiers: deploy and get ask, delete never', () => {
+  assert.ok(ALWAYS_ASK_TOOLS.has('deploy_preview') && ALWAYS_ASK_TOOLS.has('get_preview'))
+  assert.ok(NEVER_TOOLS.has('delete_preview'))
+})

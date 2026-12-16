@@ -6,12 +6,12 @@ import { previewLifecycle } from './lifecycle.ts'
 import { PreviewService } from './service.ts'
 import { PREVIEW_INSTRUCTIONS, previewTools } from './tools.ts'
 
-export function setupPreview(host: ServerPluginHost): PluginInstance {
+export function setupPreview(host: ServerPluginHost, options: { sleep?: (ms: number) => Promise<void> } = {}): PluginInstance {
   const svc = new PreviewService(host)
   return {
     handlers: previewHandlers(host, svc),
     worktreeLifecycle: previewLifecycle(svc),
-    mcpTools: previewTools({ host, svc }),
+    mcpTools: previewTools({ host, svc, ...(options.sleep ? { sleep: options.sleep } : {}) }),
     mcpInstructions: PREVIEW_INSTRUCTIONS
   }
 }
