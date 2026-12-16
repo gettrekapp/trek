@@ -38,7 +38,13 @@ export function previewHandlers(host: Pick<ServerPluginHost, 'changed' | 'checke
     account: () => svc.account(),
 
     setAccount: (p) => {
-      const key = requireApiKey(p.key)
+      let key: string
+      try {
+        key = requireApiKey(p.key)
+      } catch (err) {
+        // requireApiKey names its value apiKey; this method's param is key
+        throw pluginError('BAD_REQUEST', (err instanceof Error ? err.message : String(err)).replace(/^apiKey\b/, 'key'))
+      }
       const url = p.url === undefined || p.url === null || p.url === '' ? DEFAULT_CLOUD_URL : p.url
       if (typeof url !== 'string') throw pluginError('BAD_REQUEST', 'url must be a string')
       try {

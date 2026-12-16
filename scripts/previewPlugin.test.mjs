@@ -48,6 +48,13 @@ test('account: set, read back without the key, test, clear', async (t) => {
   assert.equal((await s.call('account')).configured, false)
 })
 
+test("setAccount: an invalid key's error names the key param, not apiKey", async (t) => {
+  const s = await setup(t)
+  for (const key of [undefined, '', 'has space', 'x'.repeat(5000)]) {
+    await assert.rejects(Promise.resolve().then(() => s.call('setAccount', { url: s.cloud.url, key })), (e) => e.code === 'BAD_REQUEST' && /^key /.test(e.message) && !/apiKey/.test(e.message), String(key).slice(0, 20))
+  }
+})
+
 test('deploy, status, log, delete and services through the handlers', async (t) => {
   const s = await setup(t)
   await s.call('setAccount', { url: s.cloud.url, key: s.cloud.key })
