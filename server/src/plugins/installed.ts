@@ -33,6 +33,14 @@ export interface InstalledPluginsOptions {
   settleMs?: number
   /** How often the folder is read anyway once watch() was called: a missed event is then not for ever (default: 60 s) */
   rescanMs?: number
+  /**
+   * Also a plain watch on the folder itself, beside the recursive one (default: on Linux). Node's
+   * recursive watch on Linux is its own JavaScript one: a change in the folder only looks for new
+   * entries, and a removal is told by the removed entry's own watch, which is left on the old
+   * folder once an install replaced it by a rename. A plugin removed after an update was then
+   * heard only by the slow rescan. A plain watch is the kernel's, and tells of a removal.
+   */
+  watchRemovals?: boolean
 }
 
 export interface InstalledPlugins {
@@ -110,6 +118,9 @@ export function createInstalledPlugins(options: InstalledPluginsOptions): Instal
   /** The folders the last scan did not list, and why: a rescan warns of what is new. */
   let skipped = new Map<string, string>()
   let watcher: FSWatcher | undefined
+  /** The plain watch beside a recursive one (watchRemovals) */
+  let removalWatcher: FSWatcher | undefined
+  const watchRemovals = options.watchRemovals ?? process.platform === 'linux'
   let timer: NodeJS.Timeout | undefined
   /** Runs while the folder has no watcher: after one failed, or when none could be started. */
   let rewatch: NodeJS.Timeout | undefined
@@ -338,13 +349,34 @@ export function createInstalledPlugins(options: InstalledPluginsOptions): Instal
     unwatched = reason
   }
 
+  // One rescan for a burst of events (an add is several renames and writes).
+  const changed = (): void => {
+    clearTimeout(timer)
+    timer = setTimeout(() => adopt(scan()), 200)
+  }
+
+  const closeRemovalWatch = (): void => {
+    removalWatcher?.close()
+    removalWatcher = undefined
+  }
+
+  /** The plain watch beside a recursive one (watchRemovals). Best effort: the slow rescan still sees a removal. */
+  const openRemovalWatch = (): void => {
+    if (removalWatcher || disposed) return
+    try {
+      const w = watchDir(dir, {}, changed)
+      w.on('error', () => {
+        w.close()
+        if (removalWatcher === w) removalWatcher = undefined
+      })
+      removalWatcher = w
+    } catch {
+      // The recursive watch is live; only a removal after a replace waits for the slow rescan.
+    }
+  }
+
   /** Starts a watcher; false (and a warning) when the folder cannot be watched now. */
   const open = (): boolean => {
-    // One rescan for a burst of events (an add is several renames and writes).
-    const changed = (): void => {
-      clearTimeout(timer)
-      timer = setTimeout(() => adopt(scan()), 200)
-    }
     // Recursive, to hear a client.js edited inside its folder; plain where that cannot be had
     // (bundle() and the slow rescan still notice such an edit).
     const watchIt = (recursive: boolean): FSWatcher => watchDir(dir, { recursive }, changed)
@@ -355,6 +387,7 @@ export function createInstalledPlugins(options: InstalledPluginsOptions): Instal
       mkdirSync(dir, { recursive: true })
       try {
         opened = watchIt(RECURSIVE_WATCH)
+        if (RECURSIVE_WATCH && watchRemovals) openRemovalWatch()
       } catch (err) {
         if (!RECURSIVE_WATCH) throw err
         opened = watchIt(false)
@@ -370,6 +403,7 @@ export function createInstalledPlugins(options: InstalledPluginsOptions): Instal
       opened.close()
       if (watcher !== opened || disposed) return
       watcher = undefined
+      closeRemovalWatch()
       // At once: a folder removed and made again can be watched straight away. Not for a watcher
       // that failed as soon as it started: one after another would fail with no pause between them.
       if (Date.now() - openedAt >= rewatchMs) startWatch()
@@ -494,6 +528,7 @@ export function createInstalledPlugins(options: InstalledPluginsOptions): Instal
       poll = undefined
       watcher?.close()
       watcher = undefined
+      closeRemovalWatch()
       clearTimeout(linkTimer)
       for (const w of linkWatchers.values()) w.watcher.close()
       linkWatchers.clear()

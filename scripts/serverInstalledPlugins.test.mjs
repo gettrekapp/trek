@@ -22,12 +22,13 @@ const raw = (id = 'solarized', client = 'export default {}', more = {}) => ({
 })
 const pkg = (...a) => checkPluginPackage(raw(...a)).package
 
-function setup(t, { reserved = () => false } = {}) {
+/** `watchRemovals: false` for a test that counts fake watchers: Linux adds a plain watch beside the recursive one. */
+function setup(t, { reserved = () => false, watchRemovals } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'trek-installed-'))
   t.after(() => removeDir(root))
   const dir = join(root, 'plugins-installed')
   const warnings = []
-  const make = () => createInstalledPlugins({ dir, reserved, warn: (m) => warnings.push(m) })
+  const make = () => createInstalledPlugins({ dir, reserved, warn: (m) => warnings.push(m), ...(watchRemovals !== undefined ? { watchRemovals } : {}) })
   return { dir, warnings, make }
 }
 /** A plugin folder written by hand, as another process (or a person) would. */
@@ -187,7 +188,7 @@ function fakeWatch(t, fake) {
 }
 
 test('watch: a watcher that fails is closed with a warning, and watch can be called again', (t) => {
-  const s = setup(t)
+  const s = setup(t, { watchRemovals: false })
   const watchers = []
   fakeWatch(t, () => {
     const watcher = Object.assign(new EventEmitter(), { closed: false, close() { this.closed = true } })
@@ -243,7 +244,7 @@ test('watch: after a watcher fails the store tries again by itself until one is 
     return watcher
   })
   const REWATCH_MS = 20
-  const store = createInstalledPlugins({ dir: s.dir, reserved: () => false, warn: (m) => s.warnings.push(m), rewatchMs: REWATCH_MS })
+  const store = createInstalledPlugins({ dir: s.dir, reserved: () => false, warn: (m) => s.warnings.push(m), watchRemovals: false, rewatchMs: REWATCH_MS })
   t.after(() => store.dispose())
   const heard = []
   store.onChange((ids) => heard.push(ids))
@@ -287,7 +288,7 @@ async function until(done) {
 test('watch: a change the watcher never told of is still announced, by the slow rescan', async (t) => {
   const s = setup(t)
   fakeWatch(t, silentWatcher)
-  const store = createInstalledPlugins({ dir: s.dir, reserved: () => false, warn: (m) => s.warnings.push(m), settleMs: 600_000, rescanMs: 20 })
+  const store = createInstalledPlugins({ dir: s.dir, reserved: () => false, warn: (m) => s.warnings.push(m), watchRemovals: false, settleMs: 600_000, rescanMs: 20 })
   t.after(() => store.dispose())
   const heard = []
   store.onChange((ids) => heard.push(ids))
@@ -313,7 +314,7 @@ test('watch: a change the watcher never told of is still announced, by the slow 
 test('watch: the folder is read once more a moment after a watch starts, for what changed before it was live', async (t) => {
   const s = setup(t)
   fakeWatch(t, silentWatcher)
-  const store = createInstalledPlugins({ dir: s.dir, reserved: () => false, warn: (m) => s.warnings.push(m), settleMs: 30, rescanMs: 600_000 })
+  const store = createInstalledPlugins({ dir: s.dir, reserved: () => false, warn: (m) => s.warnings.push(m), watchRemovals: false, settleMs: 30, rescanMs: 600_000 })
   t.after(() => store.dispose())
   const heard = []
   store.onChange((ids) => heard.push(ids))
@@ -342,7 +343,7 @@ test('watch: a folder that could not be watched at first is tried again by itsel
     watchers.push(watcher)
     return watcher
   })
-  const store = createInstalledPlugins({ dir: s.dir, reserved: () => false, warn: (m) => s.warnings.push(m), rewatchMs: 20, settleMs: 600_000, rescanMs: 600_000 })
+  const store = createInstalledPlugins({ dir: s.dir, reserved: () => false, warn: (m) => s.warnings.push(m), watchRemovals: false, rewatchMs: 20, settleMs: 600_000, rescanMs: 600_000 })
   t.after(() => store.dispose())
   const heard = []
   store.onChange((ids) => heard.push(ids))
@@ -367,7 +368,7 @@ test('watch: a watcher that fails after working for a while is replaced at once'
     return watcher
   })
   const REWATCH_MS = 20
-  const store = createInstalledPlugins({ dir: s.dir, reserved: () => false, warn: (m) => s.warnings.push(m), rewatchMs: REWATCH_MS, settleMs: 600_000, rescanMs: 600_000 })
+  const store = createInstalledPlugins({ dir: s.dir, reserved: () => false, warn: (m) => s.warnings.push(m), watchRemovals: false, rewatchMs: REWATCH_MS, settleMs: 600_000, rescanMs: 600_000 })
   t.after(() => store.dispose())
   const heard = []
   store.onChange((ids) => heard.push(ids))
@@ -442,7 +443,7 @@ test('add checks what it is given: what cannot be installed is BAD_REQUEST with 
 })
 
 test('watch: recursive where the platform has it, and plain where asking for it throws', (t) => {
-  const s = setup(t)
+  const s = setup(t, { watchRemovals: false })
   const asked = []
   fakeWatch(t, (_dir, options) => {
     asked.push(options?.recursive === true)
@@ -454,6 +455,48 @@ test('watch: recursive where the platform has it, and plain where asking for it 
   store.watch()
   // This test's Node is 20 or later, so every platform asks for a recursive watch first.
   assert.deepEqual(asked, [true, false])
+})
+
+test('watch: with watchRemovals, a plain watch beside the recursive one, closed with it', (t) => {
+  const s = setup(t, { watchRemovals: true })
+  const watchers = []
+  fakeWatch(t, (_dir, options) => {
+    const watcher = Object.assign(new EventEmitter(), { recursive: options?.recursive === true, closed: false, close() { this.closed = true } })
+    watchers.push(watcher)
+    return watcher
+  })
+  const store = s.make()
+  store.watch()
+  assert.deepEqual(watchers.map((w) => w.recursive), [true, false])
+  // The recursive one fails: both are closed, and a new pair is opened.
+  watchers[0].emit('error', new Error('EPERM: the folder went away'))
+  assert.deepEqual(watchers.map((w) => w.closed), [true, true])
+  store.watch()
+  assert.deepEqual(watchers.map((w) => w.recursive), [true, false, true, false])
+  store.dispose()
+  assert.deepEqual(watchers.map((w) => w.closed), [true, true, true, true])
+})
+
+test('watch: a plugin another process replaced (a rename) and then removed is heard gone', async (t) => {
+  // Node's own recursive watch on Linux missed this one: the removal waited for the slow rescan.
+  const s = setup(t)
+  const other = s.make()
+  other.add(pkg('solarized', 'export default 1'))
+  const store = s.make()
+  t.after(() => store.dispose())
+  store.watch()
+  const heard = []
+  store.onChange((ids) => heard.push(ids))
+  // Replaced until heard (a watch is not always live when it returns), then removed.
+  await changeUntilHeard(heard, (n) => other.add(pkg('solarized', `export default "v${n + 2}"`)))
+  assert.deepEqual(heard[0], ['solarized'], 'the replace was not heard within 10 s')
+  // Past the one rescan after watch() starts (2 s): only a watch can hear the removal in time.
+  await sleep(2500)
+  heard.length = 0
+  assert.equal(other.remove('solarized'), true)
+  for (let n = 0; heard.length === 0 && n < 40; n++) await sleep(250)
+  assert.deepEqual(heard[0], ['solarized'], 'the removal was not heard within 10 s')
+  assert.deepEqual(store.list(), [])
 })
 
 test('bundle: a client.js edited in place is noticed: the new hash, the listeners told, the presence updated', (t) => {
