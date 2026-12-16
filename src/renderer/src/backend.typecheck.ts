@@ -77,6 +77,14 @@ export function checks(backend: WindowBackend): void {
   assertType<Returns<typeof workflows.runs.cancel, Promise<void>>>()
   assertType<Returns<typeof workflows.runs.answer, Promise<void>>>()
   assertType<Equal<Parameters<typeof workflows.runs.answer>, [runId: string, nodeId: string, step: number, key: string]>>()
+  // Run handling: each resolves once the server took it (the run view refetches); a port only for Mark complete
+  assertType<Returns<typeof workflows.runs.pause, Promise<void>>>()
+  assertType<Returns<typeof workflows.runs.resume, Promise<void>>>()
+  assertType<Returns<typeof workflows.runs.completeStep, Promise<void>>>()
+  assertType<Equal<Parameters<typeof workflows.runs.completeStep>, [runId: string, step: number, port?: string]>>()
+  assertType<Returns<typeof workflows.runs.failStep, Promise<void>>>()
+  assertType<Returns<typeof workflows.runs.retryStep, Promise<void>>>()
+  assertType<Returns<typeof workflows.runs.runFrom, Promise<void>>>()
   assertType<Returns<typeof workflows.decideStatus, Promise<DecideAvailability>>>()
   // W3a: a run may carry a test event; a scheduled workflow's missed runs are answered; a task may start with a workflow (no session).
   assertType<Equal<NonNullable<Parameters<typeof workflows.run>[1]['trigger']>, Record<string, unknown>>>()
