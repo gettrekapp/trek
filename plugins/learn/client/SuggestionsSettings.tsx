@@ -142,11 +142,6 @@ export function SuggestionsSettings(): React.JSX.Element {
             </dl>
           )}
           <div className="learn-entry-actions">
-            {open.status === 'open' && !form && open.target === 'workflow' && (
-              <button className="btn btn-accent" onClick={() => host.openPage('workflows')}>
-                Open on Workflows page
-              </button>
-            )}
             {open.status === 'open' && !form && open.target !== 'workflow' && (
               <>
                 <button className="btn btn-accent" disabled={busy !== null} onClick={() => void act('accept it', 'accept', open)}>

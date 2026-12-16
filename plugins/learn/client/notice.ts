@@ -1,8 +1,10 @@
 // The learn plugin's own short notice (Trek has no toasts): one message at a time (with at most one button),
 // cleared after a while, and the text for learn.start's and learn.suggest's answers and a suggestion pass's end.
-// Pure: Notice.tsx renders it in the overlay slot.
+// Pure: Notice.tsx renders it in the overlay slot and watches for a pass's end there.
+import type { ClientPluginHost } from '../../../src/shared/plugins/client.ts'
 import type { LearnStartResult, PassFinished } from '../shared/types.ts'
 import { SUGGESTION_TARGETS, TARGET_NAMES } from '../shared/suggestions.ts'
+import { learnTab } from './settingsTab.ts'
 
 /** How long a notice shows */
 export const NOTICE_MS = 6000
@@ -91,6 +93,21 @@ export function finishedMessage(f: PassFinished): string | null {
     return `${n} ${n === 1 ? one : many}${t === 'workflow' ? ' (saved off)' : ''}`
   })
   return parts.length ? `Suggestions from ${f.branch}: ${parts.join(', ')}` : `No suggestions from ${f.branch}`
+}
+
+/** Shows a suggestion pass's end, with Review (Learn's Suggestions tab in plugin settings); returns the unsubscribe */
+export function watchFinished(host: Pick<ClientPluginHost, 'onEvent' | 'openPage'>, show: NoticeStore['show']): () => void {
+  return host.onEvent<PassFinished>('finished', (f) => {
+    const text = finishedMessage(f)
+    if (text)
+      show(text, {
+        label: 'Review',
+        run: () => {
+          learnTab.set('suggestions')
+          host.openPage('pluginSettings')
+        }
+      })
+  })
 }
 
 /** The window's notices (one store per window: the plugin's module is loaded once) */

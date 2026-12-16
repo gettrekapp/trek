@@ -4,7 +4,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { createNoticeStore, NOTICE_MS, startMessage, suggestStartMessage, finishedMessage } from '../plugins/learn/client/notice.ts'
+import { createNoticeStore, NOTICE_MS, startMessage, suggestStartMessage, finishedMessage, watchFinished } from '../plugins/learn/client/notice.ts'
 import { createLearnMenu } from '../plugins/learn/client/menu.ts'
 import { learnTab } from '../plugins/learn/client/settingsTab.ts'
 import { draftFields, draftForm, formDraft, appliedLink } from '../plugins/learn/client/suggestionView.ts'
@@ -79,7 +79,8 @@ test('menu: watches its host once (changed events and reconnects refresh, and te
   const off = menu.subscribe(() => told++)
   menu.items(host, wt)
   menu.items(host, { ...wt, id: 'w2' })
-  assert.deepEqual(state.events.map(([n]) => n), ['changed', 'finished'])
+  // A pass's end emits changed too (its pass dropped): the menu needs no finished listener
+  assert.deepEqual(state.events.map(([n]) => n), ['changed'])
   assert.equal(state.changed.length, 1)
   await tick()
   assert.equal(state.requests.filter(([m]) => m === 'status').length, 1)
@@ -104,7 +105,7 @@ test('menu: a new host forgets the old one: its events unsubscribed, running res
   let resolveStatus
   const b = fakeHost({ request: (method) => (method === 'status' ? new Promise((r) => { resolveStatus = r }) : Promise.resolve({})) })
   assert.equal(menu.items(b.host, wt)[0].disabled, false, "the old host's running set is not the new one's")
-  assert.deepEqual(offs, ['a-event', 'a-event', 'a-changed'])
+  assert.deepEqual(offs, ['a-event', 'a-changed'])
   resolveStatus({ running: [] })
   await tick()
   off()
@@ -121,7 +122,7 @@ test('menu: items() with no subscriber (a right-click) watches nothing; the firs
   assert.deepEqual([state.events.length, state.changed.length, state.requests.length], [0, 0, 0])
   state.running = [{ worktreeId: 'w1', terminalId: 'x', mode: 'learn' }]
   const off = menu.subscribe(() => told.push('refreshed'))
-  assert.deepEqual([state.events.map(([n]) => n), state.changed.length], [['changed', 'finished'], 1])
+  assert.deepEqual([state.events.map(([n]) => n), state.changed.length], [['changed'], 1])
   await tick()
   assert.deepEqual(state.requests.map(([m]) => m), ['status'])
   assert.deepEqual(told, ['refreshed'])
@@ -140,12 +141,12 @@ test('menu: the last unsubscribe stops watching; the next subscribe watches agai
   off1()
   assert.deepEqual(offs, [], 'one listener left: still watching')
   off2()
-  assert.deepEqual(offs, ['event', 'event', 'changed'])
+  assert.deepEqual(offs, ['event', 'changed'])
   const statuses = state.requests.filter(([m]) => m === 'status').length
   menu.items(host, wt)
-  assert.equal(state.events.length, 2, 'a right-click alone does not watch')
+  assert.equal(state.events.length, 1, 'a right-click alone does not watch')
   const off3 = menu.subscribe(() => {})
-  assert.equal(state.events.length, 4, 'watching again')
+  assert.equal(state.events.length, 2, 'watching again')
   assert.equal(state.requests.filter(([m]) => m === 'status').length, statuses + 1)
   off3()
 })
@@ -261,15 +262,14 @@ test('menu: a failed suggest shows why', async () => {
   assert.deepEqual(shown, ['Suggest improvements failed: boom'])
 })
 
-test('menu: a suggestion pass finishing shows its notice with Review (Suggestions tab, plugin settings); a Learn pass finishing shows none', async () => {
+test('watchFinished (the overlay): a suggestion pass finishing shows its notice with Review (Suggestions tab, plugin settings); a Learn pass finishing shows none; the unsubscribe stops it', () => {
   const opened = []
-  const { host, state } = fakeHost({ openPage: (page) => opened.push(page) })
+  const offs = []
+  const { host, state } = fakeHost({ openPage: (page) => opened.push(page), onEvent: (n, l) => { state.events.push([n, l]); return () => offs.push(n) } })
   const shown = []
-  const menu = createLearnMenu({ show: (text, action) => shown.push([text, action]) })
-  const off = menu.subscribe(() => {})
-  menu.items(host, wt)
-  await tick()
-  const finished = state.events.find(([n]) => n === 'finished')[1]
+  const off = watchFinished(host, (text, action) => shown.push([text, action]))
+  assert.deepEqual(state.events.map(([n]) => n), ['finished'])
+  const finished = state.events[0][1]
   finished({ projectId: 'p1', worktreeId: 'w1', branch: 'b', mode: 'learn', counts: { decision: 1 }, sessions: 1 })
   assert.deepEqual(shown, [])
   finished({ projectId: 'p1', worktreeId: 'w1', branch: 'b', mode: 'suggest', counts: { task: 2 }, sessions: 1 })
@@ -280,6 +280,18 @@ test('menu: a suggestion pass finishing shows its notice with Review (Suggestion
   action.run()
   assert.deepEqual([opened, learnTab.current()], [['pluginSettings'], 'suggestions'])
   learnTab.set('knowledge')
+  off()
+  assert.deepEqual(offs, ['finished'])
+})
+
+test('menu: no finished listener of its own (the overlay shows the notice, once)', async () => {
+  const { host, state } = fakeHost()
+  const shown = []
+  const menu = createLearnMenu({ show: (t) => shown.push(t) })
+  const off = menu.subscribe(() => {})
+  menu.items(host, wt)
+  await tick()
+  assert.equal(state.events.some(([n]) => n === 'finished'), false)
   off()
 })
 

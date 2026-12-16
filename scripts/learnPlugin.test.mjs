@@ -369,3 +369,21 @@ test('accept: the host added it but the record write fails: TOOL_ERROR saying so
   assert.equal(warned.length, 1)
   assert.match(warned[0], /tk1.*could not be saved/)
 })
+
+test('suggest_improvement: the workflow is saved but its suggestion record fails: returns the workflow id with a note, logged', async (t) => {
+  const dir = tempDir(t)
+  const warned = []
+  const emitted = []
+  const host = fakeHost(dir, { emitted })
+  host.log = { info() {}, warn: (m) => warned.push(m) }
+  const addWorkflow = host.addWorkflow
+  // the suggestions file becomes a folder, so the store's write after the add fails
+  host.addWorkflow = async (...a) => { rmSync(join(dir, 'suggestions.json'), { force: true }); mkdirSync(join(dir, 'suggestions.json')); return addWorkflow(...a) }
+  const instance = setup(t, host)
+  const s = await instance.handlers.suggest({ projectId: 'p1', worktreeId: 'w1' }, { projectId: 'p1', caller: '' })
+  const res = await call(instance, 'suggest_improvement', { terminalId: s.terminalId, target: 'workflow', title: 'W', why: 'w', draft: { name: 'W', nodes: [], edges: [] } })
+  assert.deepEqual(res, { workflowId: 'wf1', note: 'saved (off), but its suggestion could not be recorded' })
+  assert.equal(warned.length, 1)
+  assert.match(warned[0], /wf1.*could not be recorded/)
+  assert.deepEqual(emitted.at(-1), ['p1', 'changed', { projectId: 'p1' }])
+})

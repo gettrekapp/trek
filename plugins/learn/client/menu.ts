@@ -1,10 +1,9 @@
 // The learn plugin's worktree menu entries: Learn From and Suggest improvements, each disabled ("Learning…",
-// "Suggesting…") while its pass runs; a suggestion pass's end shows a notice with Review. Pure (no JSX): the
-// window's menus render what `items` returns.
+// "Suggesting…") while its pass runs (a pass's end emits changed, which refreshes them). Pure (no JSX): the
+// window's menus render what `items` returns. The overlay (Notice.tsx) shows a suggestion pass's end.
 import type { ClientPluginHost, PluginMenuItem, PluginWorktree, WorktreeMenuSlot } from '../../../src/shared/plugins/client.ts'
-import type { LearnStartResult, PassFinished, PassMode } from '../shared/types.ts'
-import { finishedMessage, startMessage, suggestStartMessage, type NoticeAction } from './notice.ts'
-import { learnTab } from './settingsTab.ts'
+import type { LearnStartResult, PassMode } from '../shared/types.ts'
+import { startMessage, suggestStartMessage, type NoticeAction } from './notice.ts'
 
 export type LearnMenu = WorktreeMenuSlot & {
   /** Re-reads which worktrees have a pass running (learn.status), then tells the subscribers */
@@ -62,17 +61,6 @@ export function createLearnMenu(deps: { show(text: string, action?: NoticeAction
     watching = host
     unwatch = [
       host.onEvent('changed', () => void refresh(host)),
-      host.onEvent<PassFinished>('finished', (f) => {
-        const text = finishedMessage(f)
-        if (text)
-          deps.show(text, {
-            label: 'Review',
-            run: () => {
-              learnTab.set('suggestions')
-              host.openPage('pluginSettings')
-            }
-          })
-      }),
       host.onChanged(() => void refresh(host))
     ]
     void refresh(host)

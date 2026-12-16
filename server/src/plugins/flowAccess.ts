@@ -93,6 +93,7 @@ export function createFlowAccess(deps: FlowAccessDeps): FlowAccess {
 
     async addWorkflow(projectId, raw) {
       // A new workflow, whatever it carries: no id, and stored off (prepareDraft, as an agent's save_workflow)
+      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw bad('workflow must be an object')
       const { id: _id, ...rest } = raw
       const { draft } = prepareDraft(rest, undefined)
       const saved = (await run('workflow.save', { projectId, workflow: draft })) as { id: string; problems: { severity: string; message: string }[] }

@@ -12,7 +12,7 @@ const NOT_SUGGEST = 'Only a suggestion session (started by Suggest improvements)
 /** The most list_suggestions returns (newest first) */
 const LIST_LIMIT = 100
 
-export function suggestTools(deps: { host: Pick<ServerPluginHost, 'session' | 'emit' | 'addWorkflow'>; suggestions: SuggestionStore; passes: Passes }): PluginMcpTool[] {
+export function suggestTools(deps: { host: Pick<ServerPluginHost, 'session' | 'emit' | 'addWorkflow' | 'log'>; suggestions: SuggestionStore; passes: Passes }): PluginMcpTool[] {
   const { host, suggestions, passes } = deps
   /** suggest_improvement calls in flight per pass (projectId/terminalId): they hold a slot of the per-pass limit */
   const pending = new Map<string, number>()
@@ -29,16 +29,23 @@ export function suggestTools(deps: { host: Pick<ServerPluginHost, 'session' | 'e
     let extra: Record<string, unknown> = {}
     if (input.target === 'workflow') {
       const wf = await host.addWorkflow(projectId, input.draft as Record<string, unknown>)
-      saved = suggestions.add(projectId, {
-        target: 'workflow',
-        title: input.title,
-        why: input.why,
-        evidence: input.evidence,
-        draft: { workflowId: wf.id, name: wf.name, steps: wf.steps },
-        status: 'accepted',
-        applied: { id: wf.id, at },
-        source
-      })
+      try {
+        saved = suggestions.add(projectId, {
+          target: 'workflow',
+          title: input.title,
+          why: input.why,
+          evidence: input.evidence,
+          draft: { workflowId: wf.id, name: wf.name, steps: wf.steps },
+          status: 'accepted',
+          applied: { id: wf.id, at },
+          source
+        })
+      } catch (err) {
+        // The workflow is in the project already: tell the session so it doesn't suggest it again
+        host.log.warn(`[learn] workflow ${wf.id} was saved but its suggestion could not be recorded: ${(err as Error).message}`)
+        host.emit(projectId, 'changed', { projectId })
+        return { workflowId: wf.id, note: 'saved (off), but its suggestion could not be recorded' }
+      }
       extra = { workflowId: wf.id, problems: wf.problems, note: 'Saved switched off on the Workflows page; the user turns it on (and fixes any problems listed).' }
     } else {
       saved = suggestions.add(projectId, { target: input.target, title: input.title, why: input.why, evidence: input.evidence, draft: input.draft as SuggestionDraft, status: 'open', source })

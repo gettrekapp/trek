@@ -104,3 +104,11 @@ test('wrong types are BAD_REQUEST, not TypeErrors', async () => {
   assert.throws(() => newSessionType([], { name: undefined }, 'i'), (e) => e.code === 'BAD_REQUEST')
   assert.equal(calls.length, 0)
 })
+
+test('addWorkflow: not an object is BAD_REQUEST, before any command', async () => {
+  const { access, calls } = setup()
+  for (const raw of [null, 'wf', 3, [], undefined]) {
+    await assert.rejects(access.addWorkflow('p1', raw), (e) => e.code === 'BAD_REQUEST' && /workflow must be an object/.test(e.message))
+  }
+  assert.equal(calls.length, 0)
+})
