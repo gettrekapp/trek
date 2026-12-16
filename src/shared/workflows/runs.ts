@@ -1,7 +1,7 @@
 // What a client says about a workflow run and what its Run form sends (W4b: the desktop's Workflows page
 // and the phone's Workflows screens use the same words and the same input rules). Pure and
 // dependency-free beyond the model, so the phone imports it (scripts/sharedForMobile.test.mjs).
-import type { RunBy, RunStatus, StepRecord, StepStatus, WaitCondition, Workflow, WorkflowInput, WorkflowRun, WorkflowRunSummary } from '../model/workflows.ts'
+import type { RunBy, RunCaller, RunStatus, StepManual, StepRecord, StepStatus, WaitCondition, Workflow, WorkflowInput, WorkflowRun, WorkflowRunSummary } from '../model/workflows.ts'
 import { MAX_RUN_INPUT_TEXT, TICKET_SEARCH_FAILED } from '../model/workflows.ts'
 import { stackUsageText } from '../stacks.ts'
 
@@ -133,6 +133,57 @@ export function shownRunStatus(run: Pick<WorkflowRun, 'status'> & Partial<Pick<W
 /** A step's status as it is shown, by the run's wait (pass it for the run's last step only), as shownRunStatus */
 export function shownStepStatus(step: Pick<StepRecord, 'status'>, wait: WaitCondition | undefined): StepStatus {
   return step.status === 'waiting' && !waitsOnOthers(wait) ? 'running' : step.status
+}
+
+/** Run handling: a run's state as clients show it: a run status, or `paused` */
+export type RunState = RunStatus | 'paused'
+
+/**
+ * Run handling: a run's state as lists and its view show it: `paused` while an active run is paused (held before its next
+ * step, or its current step still finishing; a summary's `paused: true` says the same), else shownRunStatus's
+ */
+export function shownRunState(run: Pick<WorkflowRun, 'status'> & Partial<Pick<WorkflowRun, 'wait'>> & { paused?: WorkflowRun['paused'] | true }): RunState {
+  if (run.paused && (run.status === 'running' || run.status === 'waiting')) return 'paused'
+  return shownRunStatus(run)
+}
+
+/** Run handling: the run is held before its next step (its wait is the pause): there is no current step to act on */
+export function pausedHeld(run: Pick<WorkflowRun, 'status'> & Partial<Pick<WorkflowRun, 'wait'>>): boolean {
+  return run.status === 'waiting' && run.wait?.kind === 'paused'
+}
+
+/**
+ * Run handling: who acted by hand, as the run's notes name them: "you" from a client (desktop, web, phone), the agent's
+ * session over MCP ("Reviewer (agent)", or "an agent" when its session has no title)
+ */
+export function actorText(by: string, agent?: Pick<RunCaller, 'sessionTitle'>): string {
+  if (agent || by === 'mcp') return agent?.sessionTitle ? `${agent.sessionTitle} (agent)` : 'an agent'
+  return 'you'
+}
+
+/**
+ * Run handling: the run's pause line, for the desktop's run view and the phone's run screen: "Paused by you at 10:12"
+ * once held, "Pausing after this step (paused by you at 10:12)" while its current step finishes; null when it isn't
+ * paused (or has ended). `time` writes a time of day
+ */
+export function pausedText(run: Pick<WorkflowRun, 'status'> & Partial<Pick<WorkflowRun, 'wait' | 'paused'>>, time: (ms: number) => string): string | null {
+  const p = run.paused
+  if (!p || (run.status !== 'running' && run.status !== 'waiting')) return null
+  const who = `by ${actorText(p.by, p.agent)} at ${time(p.at)}`
+  return pausedHeld(run) ? `Paused ${who}` : `Pausing after this step (paused ${who})`
+}
+
+const MANUAL_WORDS: Record<StepManual['action'], string> = {
+  complete: 'Marked complete',
+  fail: 'Marked failed',
+  retry: 'Retried',
+  runFrom: 'Ran again from here'
+}
+
+/** Run handling: a record someone acted on by hand: "Marked complete by you", "Retried by an agent", "Ran again from here by Fixer (agent)" */
+export function manualText(manual: Pick<StepManual, 'action' | 'by' | 'agent'>): string {
+  const words = MANUAL_WORDS[manual.action] ?? String(manual.action)
+  return `${words} by ${actorText(manual.by, manual.agent)}`
 }
 
 /** "1st", "2nd", "3rd", "4th", "11th", "21st"… */

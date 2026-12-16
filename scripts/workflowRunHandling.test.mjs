@@ -42,3 +42,53 @@ test('history: each end of a run that ran again is its own entry', () => {
   recordWorkflowRun(history, run)
   assert.deepEqual(recorded.map((e) => [e.id, e.to.text]), [['workflow-run:run1', 'failed'], ['workflow-run:run1:1', 'succeeded']])
 })
+
+import { actorText, manualText, pausedHeld, pausedText, shownRunState } from '../src/shared/workflows/runs.ts'
+
+test('shownRunState: an active run that is paused shows paused, held or not; otherwise as shownRunStatus', () => {
+  const p = { by: 'desktop', at: 1 }
+  assert.equal(shownRunState({ status: 'running', paused: p }), 'paused', 'pausing: its step still finishing')
+  assert.equal(shownRunState({ status: 'waiting', wait: { kind: 'paused' }, paused: p }), 'paused', 'held')
+  assert.equal(shownRunState({ status: 'waiting', paused: true }), 'paused', "a summary's flag")
+  assert.equal(shownRunState({ status: 'waiting', wait: { kind: 'time', at: 1 } }), 'running')
+  assert.equal(shownRunState({ status: 'waiting', wait: { kind: 'decision', question: 'q', options: [] } }), 'waiting')
+  assert.equal(shownRunState({ status: 'failed', paused: p }), 'failed', 'an ended run is never shown paused')
+  assert.equal(shownRunState({ status: 'queued' }), 'queued')
+})
+
+test('pausedHeld: only while the run waits on its pause', () => {
+  assert.equal(pausedHeld({ status: 'waiting', wait: { kind: 'paused' } }), true)
+  assert.equal(pausedHeld({ status: 'running', paused: { by: 'desktop', at: 1 } }), false)
+  assert.equal(pausedHeld({ status: 'waiting', wait: { kind: 'decision', question: 'q', options: [] } }), false)
+  assert.equal(pausedHeld({ status: 'cancelled', wait: { kind: 'paused' } }), false)
+})
+
+test('actorText: you from a client, the agent by its session over MCP', () => {
+  assert.equal(actorText('desktop'), 'you')
+  assert.equal(actorText('phone'), 'you')
+  assert.equal(actorText('mcp', { sessionTitle: 'Reviewer' }), 'Reviewer (agent)')
+  assert.equal(actorText('mcp', {}), 'an agent')
+  assert.equal(actorText('mcp'), 'an agent')
+})
+
+test('pausedText: pausing while the step finishes, paused once held; who and when; null otherwise', () => {
+  const t = (ms) => `t${ms}`
+  assert.equal(pausedText({ status: 'running' }, t), null)
+  assert.equal(pausedText({ status: 'running', paused: { by: 'desktop', at: 5 } }, t), 'Pausing after this step (paused by you at t5)')
+  assert.equal(
+    pausedText({ status: 'waiting', wait: { kind: 'decision', question: 'q', options: [] }, paused: { by: 'web', at: 5 } }, t),
+    'Pausing after this step (paused by you at t5)'
+  )
+  assert.equal(pausedText({ status: 'waiting', wait: { kind: 'paused' }, paused: { by: 'phone', at: 7 } }, t), 'Paused by you at t7')
+  assert.equal(pausedText({ status: 'waiting', wait: { kind: 'paused' }, paused: { by: 'mcp', at: 7, agent: { sessionTitle: 'Reviewer' } } }, t), 'Paused by Reviewer (agent) at t7')
+  assert.equal(pausedText({ status: 'waiting', wait: { kind: 'paused' }, paused: { by: 'mcp', at: 7, agent: {} } }, t), 'Paused by an agent at t7')
+  assert.equal(pausedText({ status: 'cancelled', paused: { by: 'desktop', at: 5 } }, t), null, 'an ended run')
+})
+
+test('manualText: what was done to a step by hand, and by whom', () => {
+  assert.equal(manualText({ action: 'complete', by: 'desktop', at: 1 }), 'Marked complete by you')
+  assert.equal(manualText({ action: 'fail', by: 'web', at: 1 }), 'Marked failed by you')
+  assert.equal(manualText({ action: 'retry', by: 'mcp', at: 1, agent: {} }), 'Retried by an agent')
+  assert.equal(manualText({ action: 'runFrom', by: 'mcp', at: 1, agent: { sessionTitle: 'Fixer' } }), 'Ran again from here by Fixer (agent)')
+  assert.equal(manualText({ action: 'skip', by: 'desktop', at: 1 }), 'skip by you', "a newer server's action as it is")
+})
