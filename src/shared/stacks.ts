@@ -19,13 +19,14 @@ export const STACK_STATE_LABELS: Record<StackState, string> = {
 // Compose colors service prefixes even without a TTY in some versions.
 export const stripAnsi = (text: string): string => text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
 
-export function stackUrls(status: StackStatus): { label: string; url: string }[] {
+/** The stack's links, each with the port it needs (port forwarding forwards that one) */
+export function stackUrls(status: StackStatus): { label: string; url: string; port: number }[] {
   const { slug, port } = status
   if (!slug || !port) return []
   return [
-    { label: 'App', url: `http://${slug}.localhost:${port}` },
-    { label: 'API', url: `http://localhost:${port + 1}` },
-    ...(status.hasAdmin ? [{ label: 'Admin', url: `http://${slug}.localhost:${port + 5}` }] : [])
+    { label: 'App', url: `http://${slug}.localhost:${port}`, port },
+    { label: 'API', url: `http://localhost:${port + 1}`, port: port + 1 },
+    ...(status.hasAdmin ? [{ label: 'Admin', url: `http://${slug}.localhost:${port + 5}`, port: port + 5 }] : [])
   ]
 }
 

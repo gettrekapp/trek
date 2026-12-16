@@ -26,6 +26,7 @@ import { SkillMenu } from './SkillMenu'
 import { NewSessionMenu } from './NewSessionMenu'
 import { DockerMenu } from './DockerMenu'
 import { DockerPanel } from './DockerPanel'
+import { usePortForwardAvailable } from '../usePortForward'
 import { StackPanel } from './StackPanel'
 import { STACK_STATE_LABELS, stackState, stackUrls } from '../../../shared/stacks'
 import { NotesPanel } from './NotesPanel'
@@ -180,6 +181,8 @@ export function WorktreeDetail({
   const prProviders = usePrProviders()
   // A worker server's row (worker servers 1a): home refuses these on it, or they act on this machine's disk.
   const onWorker = !!info?.worker
+  // On a remote server the stack's app is on the server's ports: the chip opens the Stack panel, which forwards them
+  const stackForwards = usePortForwardAvailable(onWorker)
   // Its worker server is offline: what would reach the worktree answers NOT_CONNECTED, so it is
   // disabled as for a window offline, with the worker named.
   const workerDown = info?.workerOffline === true
@@ -653,12 +656,12 @@ export function WorktreeDetail({
               <span
                 className={`chip chip-env ${stackStateNow === 'running' ? 'running' : 'busy'}`}
                 title={
-                  stackStateNow === 'running' && stackAppUrl
+                  stackStateNow === 'running' && stackAppUrl && !stackForwards
                     ? `Open ${stackAppUrl}`
                     : 'Open stack panel'
                 }
                 onClick={() => {
-                  if (stackStateNow === 'running' && stackAppUrl) window.open(stackAppUrl)
+                  if (stackStateNow === 'running' && stackAppUrl && !stackForwards) window.open(stackAppUrl)
                   else setPanel('stack')
                 }}
               >
@@ -1257,7 +1260,7 @@ export function WorktreeDetail({
               preload={prTabPreload}
             />
           )}
-          {showDocker && <DockerPanel key={repo.id} visible={panel === 'docker'} />}
+          {showDocker && <DockerPanel key={repo.id} visible={panel === 'docker'} worktreeId={info.worktreeId} />}
           {pluginWorktree && <PluginPanels worktree={pluginWorktree} panels={pluginPanels} open={panel} />}
           {showStack && stack && (
             <StackPanel

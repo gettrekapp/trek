@@ -6,6 +6,7 @@ import { promisify } from 'node:util'
 import type { ComposeAction, ContainerAction, ContainerInfo, DockerLogEvent } from '../shared/types'
 import { hidden } from './childOptions.ts'
 import { commandPath } from './commandPath.ts'
+import { parsePublishedPorts } from '../shared/tunnel.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -73,4 +74,34 @@ export function compose(action: ComposeAction, cwd: string, onLog: (event: Docke
     child.on('error', (err) => finish(`error: ${err.message}\n`, -1))
     child.on('close', (code) => finish(`[docker compose exited with code ${code ?? -1}]\n\n`, code ?? -1))
   })
+}
+
+/** A running container with published TCP ports (port forwarding's allow-list) */
+export interface PublishedContainer {
+  /** com.docker.compose.project.working_dir, when compose started it */
+  workingDir: string | undefined
+  service: string | undefined
+  ports: number[]
+}
+
+/** Rows of the listPublishedContainers format: State, Ports, working_dir and service labels, tab-separated
+ *  (labels come from their own columns because a path may hold commas or "="). */
+export function parsePublishedContainers(stdout: string): PublishedContainer[] {
+  const out: PublishedContainer[] = []
+  for (const line of stdout.split('\n')) {
+    const cols = line.split('\t')
+    if (cols.length < 4) continue
+    const [state, portsText, workingDir, service] = cols
+    // Plain `docker ps` lists running containers only; an empty State is a CLI that does not print it
+    if (state !== '' && state !== 'running') continue
+    const ports = parsePublishedPorts(portsText)
+    if (ports.length === 0) continue
+    out.push({ workingDir: workingDir.trim() || undefined, service: service.trim() || undefined, ports })
+  }
+  return out
+}
+
+export async function listPublishedContainers(): Promise<PublishedContainer[]> {
+  const { stdout } = await execFileAsync(commandPath('docker'), ['ps', '--format', '{{.State}}\t{{.Ports}}\t{{.Label "com.docker.compose.project.working_dir"}}\t{{.Label "com.docker.compose.service"}}'], hidden({ timeout: 10_000 }))
+  return parsePublishedContainers(stdout)
 }

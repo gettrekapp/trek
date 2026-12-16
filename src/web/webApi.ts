@@ -203,6 +203,14 @@ export function createWebApi(Socket: BrowserSocketClass = WebSocket as unknown a
     },
     v2Socket: browserRelay(() => socketUrl(window.location), Socket),
     v2Stream: browserStream(() => window.location.href, Socket),
+    // A page can't listen on the user's ports: forwarding is the desktop app's
+    portForward: {
+      forward: async () => {
+        throw new Error('Port forwarding needs the Trek desktop app')
+      },
+      stop: () => {},
+      onEvent: () => () => {}
+    },
     confirm: (opts) => webDialogs.confirm(opts),
     confirmWithCheckbox: (opts) => webDialogs.confirmWithCheckbox(opts),
     showError: (title, message) => webDialogs.showError(title, message),

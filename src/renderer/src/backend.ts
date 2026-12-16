@@ -35,6 +35,7 @@ import type {
   WorktreeChanges,
   WorktreeInstance
 } from '../../shared/types'
+import type { TunnelPort } from '../../shared/tunnel.ts'
 import type { StackUsage } from '../../shared/stacks'
 import type { PluginWelcome } from './plugins/presence'
 import type { AutomationInput, ReviewComment, TaskInput } from '../../shared/model/types'
@@ -226,6 +227,10 @@ export interface WindowBackend {
      * 2c-2b: `server`, a worker id: that worker's stacks against the project's limit
      */
     usage(server?: string): Promise<StackUsage>
+  }
+  /** Remote stack port forwarding (feature `portForward`): the ports a worktree may forward now */
+  readonly tunnel: {
+    ports(loc: RowRef): Promise<TunnelPort[]>
   }
   /** A worktree's Claude Code skills and commands, and the server user's (feature `skills`) */
   readonly skills: {
@@ -495,6 +500,7 @@ export const idleBackend: WindowBackend = {
   git: { listWorktrees: noProject, listBranches: noProject, changes: noProject, diff: noProject, commits: noProject, pull: noProject, push: noProject, dirty: noProject, discard: noProject },
   docker: { list: noProject, container: noProject, compose: noProject, onLog: () => () => {} },
   stacks: { status: noProject, up: noProject, down: noProject, destroy: noProject, log: noProject, usage: noProject },
+  tunnel: { ports: noProject },
   skills: { list: noProject },
   agents: { models: noProject, usage: noProject },
   workers: { setAccepting: noProject, detach: noProject },

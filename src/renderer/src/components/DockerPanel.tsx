@@ -2,15 +2,21 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useAppStore } from '../store'
 import { getBackend } from '../backend'
 import type { ContainerAction, ContainerInfo } from '../../../shared/types'
+import { afterPortsRead, EMPTY_PORTS_WATCH, type PortsWatch } from '../portForwardStates.ts'
+import { usePortForward } from '../usePortForward'
+import { ForwardedLinks } from './ForwardedLinks'
 
 interface Props {
   visible: boolean
+  /** The main checkout's worktree id: its compose ports are what a remote server lets this computer forward */
+  worktreeId: string
 }
 
 const POLL_MS = 4000
+const PORTS_POLL_MS = 10_000
 const MAX_LOG = 30_000
 
-export function DockerPanel({ visible }: Props): React.JSX.Element {
+export function DockerPanel({ visible, worktreeId }: Props): React.JSX.Element {
   const favorites = useAppStore((s) => s.project?.dockerFavorites)
   const toggleDockerFavorite = useAppStore((s) => s.toggleDockerFavorite)
   const [containers, setContainers] = useState<ContainerInfo[] | null>(null)
@@ -21,6 +27,38 @@ export function DockerPanel({ visible }: Props): React.JSX.Element {
   const logRef = useRef<HTMLPreElement>(null)
 
   const favoriteSet = new Set(favorites ?? [])
+
+  // On a remote server: the main checkout's published compose ports, forwarded to this computer on demand.
+  // Forwarding stops once the ports are gone (the stack panel's 'stopped'), so the list is read while forwarding
+  // even with the panel hidden.
+  // One empty read keeps the last list (afterPortsRead): a docker hiccup doesn't stop a forward
+  const [watch, setWatch] = useState<PortsWatch>(EMPTY_PORTS_WATCH)
+  const ports = watch.ports
+  const pf = usePortForward(worktreeId, { onWorker: false, active: ports.length > 0, scope: 'docker' })
+  useEffect(() => setWatch(EMPTY_PORTS_WATCH), [worktreeId])
+  const watching = (visible || pf.forwarding) && pf.available
+  useEffect(() => {
+    if (!watching) return undefined
+    let disposed = false
+    const read = (): void => {
+      getBackend()
+        .tunnel.ports({ worktreeId })
+        .then(
+          (next) => {
+            if (!disposed) setWatch((prev) => afterPortsRead(prev, next))
+          },
+          () => {
+            // A failed read (TOOL_ERROR: docker ps failed) keeps the last list and the forward; the next read retries
+          }
+        )
+    }
+    read()
+    const interval = setInterval(read, PORTS_POLL_MS)
+    return () => {
+      disposed = true
+      clearInterval(interval)
+    }
+  }, [watching, worktreeId])
 
   const refresh = useCallback(async (): Promise<void> => {
     try {
@@ -149,6 +187,12 @@ export function DockerPanel({ visible }: Props): React.JSX.Element {
           <div className="error">
             Docker unavailable — is Docker running? <br />
             <span className="docker-error-detail">{error.slice(0, 300)}</span>
+          </div>
+        )}
+        {pf.available && ports.length > 0 && (
+          <div className="docker-ports-row">
+            <span className="muted">Ports</span>
+            <ForwardedLinks links={ports.map((p) => ({ label: p.label, url: `http://localhost:${p.port}`, port: p.port }))} ports={ports} pf={pf} />
           </div>
         )}
         {!error && containers === null && <p className="muted">Connecting to Docker…</p>}

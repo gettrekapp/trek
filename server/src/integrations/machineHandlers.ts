@@ -10,8 +10,10 @@
 // and every other argument is checked (args.ts) before it reaches a command line, which is always
 // an argument list (execFile, spawn), never a shell. A tool the machine lacks is a TOOL_ERROR with
 // `details.reason: missing`, never a crash.
+import { realpath } from 'node:fs/promises'
 import * as docker from '../../../src/host/dockerService.ts'
 import type { StackService } from '../../../src/host/stackService.ts'
+import type { PublishedContainer } from '../../../src/host/dockerService.ts'
 import { stackState } from '../../../src/shared/stacks.ts'
 import type { EventPayloadsV2 } from '../../../src/shared/protocolV2'
 import { codedError } from '../errors.ts'
@@ -22,11 +24,14 @@ import { optionalHomeServer } from '../workers/forward.ts'
 import { requireHomeLink, workerProject } from '../workers/homeLink.ts'
 import type { V2Context } from '../v2.ts'
 import { checkedRepository, present } from '../worktreeHandlers.ts'
+import { allowedTunnelPorts, TunnelPortsUnavailable } from '../tunnel/ports.ts'
 import { requireComposeAction, requireContainerAction, requireContainerId, requireInt } from './args.ts'
 
 /** The machine's services, made once per server (server.ts) with their files in its data dir. */
 export interface Machine {
   stacks: StackService
+  /** Running containers' published TCP ports (port forwarding's allow-list) */
+  publishedContainers: () => Promise<PublishedContainer[]>
 }
 
 /** This connection, as a receiver of the events it asked for (`docker.log`, `env.log`). */
@@ -126,6 +131,21 @@ export async function countRunning(ctx: V2Context, projectId: string): Promise<n
   return states.filter((x) => x === 'starting' || x === 'running').length
 }
 
+/** The ports a worktree may tunnel to (server.ts's /_tunnel route checks the same list). */
+export function worktreeTunnelPorts(ctx: Pick<V2Context, 'projects' | 'store' | 'machine'>, p: unknown) {
+  const { worktree } = present(ctx as V2Context, p)
+  const m = machine(ctx as V2Context)
+  return allowedTunnelPorts(
+    {
+      // stack.sh is POSIX only (W1): a Windows server has no stack block
+      stackStatus: (path) => (process.platform === 'win32' ? Promise.resolve(null) : m.stacks.status(path)),
+      publishedContainers: m.publishedContainers,
+      realpath: (path) => realpath(path)
+    },
+    worktree.path
+  )
+}
+
 const allMachineHandlers: Record<string, Handler> = {
   'docker.list': () => viaTool(() => docker.listContainers()),
 
@@ -142,6 +162,14 @@ const allMachineHandlers: Record<string, Handler> = {
     const action = requireComposeAction(p.action)
     const repo = checkedRepository(ctx, p)
     return docker.compose(action, repo.path, (event) => ctx.events?.send('docker.log', event))
+  },
+
+  // Not `stack.`: a Windows server keeps it (its compose ports); only the stack block is skipped there
+  // An unknown worktree throws here (NOT_FOUND); a stack status or `docker ps` that fails is TOOL_ERROR, never an
+  // empty list (the app would stop forwarding on it)
+  'tunnel.ports': async (p, ctx) => {
+    const lookup = worktreeTunnelPorts(ctx, p)
+    return { ports: await viaTool(() => lookup.catch((err) => Promise.reject(err instanceof TunnelPortsUnavailable ? err.cause : err))) }
   },
 
   'stack.status': (p, ctx) => {

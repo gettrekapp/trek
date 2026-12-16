@@ -288,6 +288,41 @@ export interface V2StreamApi {
   onEvent(callback: (event: StreamRelayEvent) => void): () => void
 }
 
+/** Remote stack port forwarding: which worktree, on which server entry, and its ports */
+export interface PortForwardRequest {
+  serverEntryId: string
+  projectId: string
+  worktreeId: string
+  ports: number[]
+  /**
+   * Which panel forwards ('stack', 'docker'): each scope is its own forward with its own key, so one panel's Stop
+   * leaves the other's ports alone. Lowercase letters, at most 16 (PORT_FORWARD_SCOPE_RE).
+   */
+  scope?: string
+}
+export type PortForwardPortState =
+  | { port: number; state: 'forwarding' }
+  | { port: number; state: 'busy'; message: string }
+  | { port: number; state: 'refused'; message: string }
+  | { port: number; state: 'error'; message: string }
+export interface PortForwardEvent {
+  /** `${serverEntryId}:${projectId}:${worktreeId}`, then `:${scope}` when the request has one */
+  key: string
+  ports: PortForwardPortState[]
+}
+
+/**
+ * The renderer's port forwarding surface (window.api.portForward): main listens on this computer and tunnels to the
+ * window's server (src/main/portForward.ts). The web client has none to give (src/web/webApi.ts refuses).
+ */
+export interface PortForwardApi {
+  forward(req: PortForwardRequest): Promise<PortForwardEvent>
+  /** `key` is the forward's event key (forwardKey) */
+  stop(key: string): void
+  /** Later changes (a port the server refused); returns the unsubscribe */
+  onEvent(callback: (event: PortForwardEvent) => void): () => void
+}
+
 /** The result of a one-shot v2 connection test. */
 export interface AppServerTest {
   status: string
