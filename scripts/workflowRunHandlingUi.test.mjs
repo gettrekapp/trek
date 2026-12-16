@@ -145,3 +145,12 @@ test('runStepLabel: after a Run from here (the last record set aside), the step 
   assert.equal(runStepLabel({ snapshot, steps: [rec('c', 'action.shell', 'failed', { setAside: true })], startAt: { nodeId: 'gone' } }), 'gone', 'a node the snapshot lacks')
   assert.equal(runStepLabel({ snapshot, steps }), 'Run command', 'no startAt: the last record as before')
 })
+
+import { runsListKey } from '../src/renderer/src/workflowRuns.ts'
+
+test('runsListKey: pausing or resuming an active run refetches the runs list (its row reads Paused)', () => {
+  const going = [summary('r1', 'waiting')]
+  const paused = [summary('r1', 'waiting', { paused: true })]
+  assert.notEqual(runsListKey('a', undefined, going), runsListKey('a', undefined, paused))
+  assert.equal(runsListKey('a', undefined, going), runsListKey('a', undefined, [summary('r1', 'waiting', { updatedAt: 9 })]), 'other changes still do not')
+})

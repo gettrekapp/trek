@@ -56,11 +56,12 @@ export function runFollowKey(runId: string, active: readonly WorkflowRunSummary[
   return s ? `${s.status}:${s.updatedAt}` : 'ended'
 }
 
-/** Changes when a run of the workflow starts, changes state or ends (not on every step): the Runs list refetches on it */
+/** Changes when a run of the workflow starts, changes state (or is paused or resumed) or ends (not on every step): the Runs list refetches on it */
 export function runsListKey(workflowId: string, lastRun: WorkflowRunSummary | undefined, active: readonly WorkflowRunSummary[] | undefined): string {
   const mine = (active ?? [])
     .filter((r) => r.workflowId === workflowId)
-    .map((r) => `${r.id}:${r.status}`)
+    // Run handling: a pause or resume changes the row's word (Paused) too
+    .map((r) => `${r.id}:${r.status}${r.paused ? ':paused' : ''}`)
     .sort()
   return JSON.stringify([lastRun ? `${lastRun.id}:${lastRun.status}` : null, mine])
 }
