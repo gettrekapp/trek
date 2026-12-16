@@ -298,3 +298,58 @@ test('handlers refuse when the plugin is off', async (t) => {
   await assert.rejects(async () => instance.handlers.suggestions({ projectId: 'p1' }, { projectId: 'p1', caller: '' }), (e) => /off/.test(e.message))
   await assert.rejects(async () => instance.handlers.suggest({ projectId: 'p1', worktreeId: 'w1' }, { projectId: 'p1', caller: '' }), (e) => /off/.test(e.message))
 })
+
+test('suggest_improvement: parallel workflow suggestions still stop at 8 (an in-flight call holds its slot)', async (t) => {
+  const added = []
+  const host = fakeHost(tempDir(t), { added })
+  const addWorkflow = host.addWorkflow
+  host.addWorkflow = async (...a) => { await new Promise((r) => setTimeout(r, 5)); return addWorkflow(...a) }
+  const instance = setup(t, host)
+  const s = await instance.handlers.suggest({ projectId: 'p1', worktreeId: 'w1' }, { projectId: 'p1', caller: '' })
+  const wf = (i) => call(instance, 'suggest_improvement', { terminalId: s.terminalId, target: 'workflow', title: `W${i}`, why: 'w', draft: { name: `W${i}`, nodes: [], edges: [] } })
+  const results = await Promise.allSettled(Array.from({ length: 9 }, (_, i) => wf(i)))
+  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 8)
+  const [rejected] = results.filter((r) => r.status === 'rejected')
+  assert.ok(rejected.reason.code === 'BAD_REQUEST' && /At most 8/.test(rejected.reason.message))
+  assert.equal(added.length, 8)
+  // A failed addWorkflow gives its slot back
+  const s2host = fakeHost(tempDir(t))
+  let fail = true
+  const ok = s2host.addWorkflow
+  s2host.addWorkflow = async (...a) => { if (fail) throw Object.assign(new Error('bad graph'), { code: 'BAD_REQUEST' }); return ok(...a) }
+  const two = setup(t, s2host)
+  const s2 = await two.handlers.suggest({ projectId: 'p1', worktreeId: 'w1' }, { projectId: 'p1', caller: '' })
+  const wf2 = (i) => call(two, 'suggest_improvement', { terminalId: s2.terminalId, target: 'workflow', title: `W${i}`, why: 'w', draft: { name: `W${i}`, nodes: [], edges: [] } })
+  for (let i = 0; i < 9; i++) await assert.rejects(async () => wf2(i), /bad graph/)
+  fail = false
+  for (let i = 0; i < 8; i++) await wf2(i)
+})
+
+test("suggest_improvement: evidence must cite the pass's own sessions", async (t) => {
+  const instance = setup(t, fakeHost(tempDir(t)))
+  const s = await instance.handlers.suggest({ projectId: 'p1', worktreeId: 'w1' }, { projectId: 'p1', caller: '' })
+  const args = (sessionId) => ({ terminalId: s.terminalId, target: 'task', title: 'T', why: 'w', evidence: [{ sessionId, title: 'One', excerpt: 'x' }], draft: { title: 'T' } })
+  await assert.rejects(async () => call(instance, 'suggest_improvement', args('made-up')), (e) => e.code === 'BAD_REQUEST' && /"made-up"/.test(e.message) && /t1/.test(e.message))
+  assert.equal((await call(instance, 'suggest_improvement', args('t1'))).status, 'open')
+})
+
+test('list_suggestions: newest first, at most 100, why only on open ones', async (t) => {
+  const dir = tempDir(t)
+  const at = (i) => new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString()
+  const status = (i) => ['open', 'accepted', 'dismissed'][i % 3]
+  const suggestions = Array.from({ length: 105 }, (_, i) => ({
+    id: `s${i}`, target: 'task', title: `T${i}`, why: `why ${i}`, evidence: [], draft: { title: `T${i}`, details: '' }, status: status(i),
+    source: { worktreeId: 'w1', branch: 'feat/x', at: at(i) }, createdAt: at(i), updatedAt: at(i)
+  }))
+  writeFileSync(join(dir, 'suggestions.json'), JSON.stringify({ version: 1, projects: { p1: { suggestions, suggestedFrom: [] } } }))
+  const instance = setup(t, fakeHost(dir))
+  const s = await instance.handlers.suggest({ projectId: 'p1', worktreeId: 'w1' }, { projectId: 'p1', caller: '' })
+  const listed = await call(instance, 'list_suggestions', { terminalId: s.terminalId })
+  assert.equal(listed.length, 100)
+  assert.deepEqual(listed.slice(0, 3), [
+    { id: 's104', target: 'task', title: 'T104', status: 'dismissed' },
+    { id: 's103', target: 'task', title: 'T103', status: 'accepted' },
+    { id: 's102', target: 'task', title: 'T102', status: 'open', why: 'why 102' }
+  ])
+  assert.equal(listed.at(-1).id, 's5')
+})

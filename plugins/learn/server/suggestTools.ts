@@ -3,31 +3,63 @@
 // other drafts wait for the user's Accept.
 import { pluginError, type PluginMcpTool, type ServerPluginHost } from '../../../src/shared/plugins/server.ts'
 import { SUGGESTION_LIMITS, SUGGESTION_TARGETS, type Suggestion, type SuggestionDraft } from '../shared/suggestions.ts'
-import { checkSuggestionInput } from './drafts.ts'
+import { checkSuggestionInput, type SuggestionInput } from './drafts.ts'
 import type { SuggestionStore } from './suggestionStore.ts'
-import type { Passes } from './passes.ts'
+import type { Pass, Passes } from './passes.ts'
 
 const TERMINAL = { type: 'string', description: 'Your session id: $TREK_TERMINAL_ID' }
 const NOT_SUGGEST = 'Only a suggestion session (started by Suggest improvements) can do this'
+/** The most list_suggestions returns (newest first) */
+const LIST_LIMIT = 100
 
 export function suggestTools(deps: { host: Pick<ServerPluginHost, 'session' | 'emit' | 'addWorkflow'>; suggestions: SuggestionStore; passes: Passes }): PluginMcpTool[] {
   const { host, suggestions, passes } = deps
+  /** suggest_improvement calls in flight per pass (projectId/terminalId): they hold a slot of the per-pass limit */
+  const pending = new Map<string, number>()
   const suggestPass = (projectId: string, terminalId: unknown) => {
     const { sessionId } = host.session(projectId, terminalId)
     const pass = passes.byTerminal(projectId, sessionId)
     if (!pass || pass.mode !== 'suggest') throw pluginError('BAD_REQUEST', NOT_SUGGEST)
     return pass
   }
+  const suggest = async (projectId: string, pass: Pass, input: SuggestionInput): Promise<Record<string, unknown>> => {
+    const at = new Date().toISOString()
+    const source = { worktreeId: pass.worktreeId, branch: pass.branch, at }
+    let saved: Suggestion
+    let extra: Record<string, unknown> = {}
+    if (input.target === 'workflow') {
+      const wf = await host.addWorkflow(projectId, input.draft as Record<string, unknown>)
+      saved = suggestions.add(projectId, {
+        target: 'workflow',
+        title: input.title,
+        why: input.why,
+        evidence: input.evidence,
+        draft: { workflowId: wf.id, name: wf.name, steps: wf.steps },
+        status: 'accepted',
+        applied: { id: wf.id, at },
+        source
+      })
+      extra = { workflowId: wf.id, problems: wf.problems, note: 'Saved switched off on the Workflows page; the user turns it on (and fixes any problems listed).' }
+    } else {
+      saved = suggestions.add(projectId, { target: input.target, title: input.title, why: input.why, evidence: input.evidence, draft: input.draft as SuggestionDraft, status: 'open', source })
+    }
+    passes.counted(projectId, pass.terminalId, saved.id, saved.target)
+    host.emit(projectId, 'changed', { projectId })
+    return { id: saved.id, status: saved.status, ...extra }
+  }
   return [
     {
       definition: {
         name: 'list_suggestions',
-        description: "Suggestion sessions only: this project's suggestions so far (open, accepted, dismissed), to avoid repeating one.",
+        description: `Suggestion sessions only: this project's suggestions so far (open, accepted, dismissed), newest first, at most ${LIST_LIMIT}, to avoid repeating one. Only open ones carry their why.`,
         inputSchema: { type: 'object', properties: { terminalId: TERMINAL }, required: ['terminalId'] }
       },
       call: (args, { projectId }) => {
         suggestPass(projectId, args.terminalId)
-        return suggestions.list(projectId).map(({ id, target, title, status, why }) => ({ id, target, title, status, why }))
+        return suggestions
+          .list(projectId)
+          .slice(0, LIST_LIMIT)
+          .map(({ id, target, title, status, why }) => (status === 'open' ? { id, target, title, status, why } : { id, target, title, status }))
       }
     },
     {
@@ -44,10 +76,10 @@ export function suggestTools(deps: { host: Pick<ServerPluginHost, 'session' | 'e
             why: { type: 'string', description: `Markdown, at most ${SUGGESTION_LIMITS.why} characters: the pattern, how often, and the existing item it would replace` },
             evidence: {
               type: 'array',
-              description: `At most ${SUGGESTION_LIMITS.evidence}`,
+              description: `At most ${SUGGESTION_LIMITS.evidence}, each from a session this pass read`,
               items: {
                 type: 'object',
-                properties: { sessionId: { type: 'string' }, title: { type: 'string' }, excerpt: { type: 'string', description: `At most ${SUGGESTION_LIMITS.excerpt} characters` } },
+                properties: { sessionId: { type: 'string', description: "One of this pass's sessions: a digest's file name without .md" }, title: { type: 'string' }, excerpt: { type: 'string', description: `At most ${SUGGESTION_LIMITS.excerpt} characters` } },
                 required: ['sessionId', 'title', 'excerpt']
               }
             },
@@ -62,31 +94,21 @@ export function suggestTools(deps: { host: Pick<ServerPluginHost, 'session' | 'e
       },
       call: async (args, { projectId }) => {
         const pass = suggestPass(projectId, args.terminalId)
-        if (pass.saved.size >= SUGGESTION_LIMITS.perPass) throw pluginError('BAD_REQUEST', `At most ${SUGGESTION_LIMITS.perPass} suggestions per pass: call finish_suggesting`)
+        const slot = `${projectId}/${pass.terminalId}`
+        // Calls still in flight (a workflow's addWorkflow awaits) hold their slot, so parallel calls can't pass the limit
+        if (pass.saved.size + (pending.get(slot) ?? 0) >= SUGGESTION_LIMITS.perPass) throw pluginError('BAD_REQUEST', `At most ${SUGGESTION_LIMITS.perPass} suggestions per pass: call finish_suggesting`)
         const input = checkSuggestionInput(args)
-        const at = new Date().toISOString()
-        const source = { worktreeId: pass.worktreeId, branch: pass.branch, at }
-        let saved: Suggestion
-        let extra: Record<string, unknown> = {}
-        if (input.target === 'workflow') {
-          const wf = await host.addWorkflow(projectId, input.draft as Record<string, unknown>)
-          saved = suggestions.add(projectId, {
-            target: 'workflow',
-            title: input.title,
-            why: input.why,
-            evidence: input.evidence,
-            draft: { workflowId: wf.id, name: wf.name, steps: wf.steps },
-            status: 'accepted',
-            applied: { id: wf.id, at },
-            source
-          })
-          extra = { workflowId: wf.id, problems: wf.problems, note: 'Saved switched off on the Workflows page; the user turns it on (and fixes any problems listed).' }
-        } else {
-          saved = suggestions.add(projectId, { target: input.target, title: input.title, why: input.why, evidence: input.evidence, draft: input.draft as SuggestionDraft, status: 'open', source })
+        const read = new Set(pass.sources.map((s) => s.sessionId))
+        const stray = input.evidence.find((e) => !read.has(e.sessionId))
+        if (stray) throw pluginError('BAD_REQUEST', `evidence sessionId "${stray.sessionId}" is not one of this pass's sessions (${[...read].join(', ')}): use a digest's file name without .md`)
+        pending.set(slot, (pending.get(slot) ?? 0) + 1)
+        try {
+          return await suggest(projectId, pass, input)
+        } finally {
+          const n = (pending.get(slot) ?? 1) - 1
+          if (n > 0) pending.set(slot, n)
+          else pending.delete(slot)
         }
-        passes.counted(projectId, pass.terminalId, saved.id, saved.target)
-        host.emit(projectId, 'changed', { projectId })
-        return { id: saved.id, status: saved.status, ...extra }
       }
     },
     {
