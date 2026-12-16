@@ -10,7 +10,7 @@ import {
   SKIPPED_ERROR,
   TRIGGER_LABELS,
   automationRowLine,
-  automationRunGoing,
+  automationRun,
   automationWorkflowLabel,
   automationState,
   lastRunLabel,
@@ -40,6 +40,7 @@ const HOW_RUNS_WORK =
 const STATE_WORDS: Record<AutomationState, string> = {
   missed: 'Missed runs',
   running: 'Running now',
+  runPaused: 'Its workflow run is paused',
   paused: 'Paused',
   failed: 'Last run failed',
   never: 'Not run yet',
@@ -324,8 +325,14 @@ export function AutomationsPanel({ visible }: Props): React.JSX.Element {
 
   const rows = sortAutomations(automations)
   const running = runningAutomations(terminals)
+  /** Workflow automations whose newest run is paused (run handling): "run paused", not "running now" */
+  const runPaused = new Set<string>()
   // A workflow automation runs while its newest workflow run goes
-  for (const a of automations) if (automationRunGoing(a, activeRuns)) running.add(a.id)
+  for (const a of automations) {
+    const r = automationRun(a, activeRuns)
+    if (r === 'running') running.add(a.id)
+    else if (r === 'paused') runPaused.add(a.id)
+  }
   const selected = rows.find((a) => a.id === chosen) ?? rows[0]
   const pane = useListDetail({ hasSelection: selected !== undefined || editing === 'new', scroller: '.automations-panel', selectedRow: '.ld-row.selected .ld-row-main' })
   // Shown from elsewhere (a notification, Run now, focus_session): a narrow page shows the detail, with its console.
@@ -465,7 +472,7 @@ export function AutomationsPanel({ visible }: Props): React.JSX.Element {
               </div>
             )}
             {rows.map((a) => {
-              const state = automationState(a, running.has(a.id))
+              const state = automationState(a, running.has(a.id), runPaused.has(a.id))
               const line = automationRowLine(a, state, now, offline)
               const isSelected = editing !== 'new' && a.id === selected?.id
               return (
@@ -503,7 +510,7 @@ export function AutomationsPanel({ visible }: Props): React.JSX.Element {
                   </button>
                   <AutomationDetail
                     a={selected}
-                    state={automationState(selected, running.has(selected.id))}
+                    state={automationState(selected, running.has(selected.id), runPaused.has(selected.id))}
                     now={now}
                     offline={offline}
                     terminals={terminals}

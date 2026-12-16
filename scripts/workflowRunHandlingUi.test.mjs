@@ -170,3 +170,26 @@ test('stepAskOffered: an open question goes once its action is no longer offered
 test('STEP_ASK_WORDS: each action by name (its confirm button, the question group)', () => {
   assert.deepEqual(STEP_ASK_WORDS, { complete: 'Mark complete', retry: 'Retry step', fail: 'Fail step', runFrom: 'Run from here' })
 })
+
+import { refocusTarget } from '../src/renderer/src/stepFocus.ts'
+
+test('refocusTarget: after a send, the ⋯ if it is still there, else Pause, else the run view; never when the user moved on', () => {
+  const el = (over = {}) => ({ isConnected: true, disabled: false, ...over })
+  const body = el()
+  const more = el()
+  const pause = el()
+  const view = el()
+  const sentFrom = el()
+  const gone = el({ isConnected: false })
+  // The focus was lost to <body> (the button that sent is gone): the first live candidate
+  assert.equal(refocusTarget({ active: body, body, sentFrom, candidates: [more, pause, view] }), more)
+  assert.equal(refocusTarget({ active: body, body, sentFrom, candidates: [gone, pause, view] }), pause, '⋯ gone')
+  assert.equal(refocusTarget({ active: body, body, sentFrom, candidates: [null, el({ disabled: true }), view] }), view, 'Pause held')
+  assert.equal(refocusTarget({ active: null, body, sentFrom, candidates: [null, null, view] }), view)
+  // Still on what sent it, or on an element since removed: as lost
+  assert.equal(refocusTarget({ active: sentFrom, body, sentFrom, candidates: [more] }), more)
+  assert.equal(refocusTarget({ active: gone, body, sentFrom, candidates: [more] }), more)
+  // The user moved the focus elsewhere since the send: left alone
+  assert.equal(refocusTarget({ active: el(), body, sentFrom, candidates: [more, pause, view] }), null)
+  assert.equal(refocusTarget({ active: body, body, sentFrom, candidates: [null, null, null] }), null)
+})

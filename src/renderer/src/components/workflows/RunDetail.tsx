@@ -9,7 +9,7 @@ import { getBackend } from '../../backend'
 import { useAppStore } from '../../store'
 import { useFeatures } from '../../useFeatures'
 import { isActiveStatus, startedByText, triggerDetailText } from '../../workflows'
-import { RUN_STATE_WORDS, cancelledByText, parentRunOf, requestWait, runDuration, runVersionLabel, stepRows } from '../../workflowRuns'
+import { RUN_STATE_WORDS, cancelledByText, holdLeft, parentRunOf, requestWait, runDuration, runVersionLabel, sendHold, stepRows, type SendHold } from '../../workflowRuns'
 import { RequestAnswer } from './RunAnswer'
 import { at, useNow, when } from './runHooks'
 import { StepRecord } from './StepRecord'
@@ -40,8 +40,8 @@ export function RunDetail({ run, currentVersion, timeZone, offline, visible, lab
   const [cancelling, setCancelling] = useState(false)
   /** Pause or Resume is being sent */
   const [pausing, setPausing] = useState(false)
-  /** The server's run after a Pause or Resume (its updatedAt): the button holds until the window's copy is as new */
-  const [pauseUntil, setPauseUntil] = useState<number | null>(null)
+  /** The server's run after a Pause or Resume (its updatedAt): the button holds until the window's copy is as new, never past its deadline */
+  const [pauseHold, setPauseHold] = useState<SendHold | null>(null)
   /** Cancel's, Pause's or Resume's refusal: its own, so a refetch does not wipe it */
   const [headError, setHeadError] = useState<string | null>(null)
   /** Run handling: the server can pause runs and act on their steps */
@@ -77,17 +77,17 @@ export function RunDetail({ run, currentVersion, timeZone, offline, visible, lab
     if (revealSeq !== null) onRevealed(revealSeq)
   }, [revealSeq, onRevealed])
 
-  // A Pause or Resume holds the button until the run shown is as new as the server's answer (at most 10 s: a failed refetch)
+  // A Pause or Resume holds the button until the run shown is as new as the server's answer (never past 10 s from the send)
   const runUpdatedAt = run.updatedAt
   useEffect(() => {
-    if (pauseUntil === null) return
-    if (runUpdatedAt >= pauseUntil) {
-      setPauseUntil(null)
+    if (pauseHold === null) return
+    if (runUpdatedAt >= pauseHold.until) {
+      setPauseHold(null)
       return
     }
-    const timer = setTimeout(() => setPauseUntil(null), 10_000)
+    const timer = setTimeout(() => setPauseHold(null), holdLeft(pauseHold, Date.now()))
     return () => clearTimeout(timer)
-  }, [pauseUntil, runUpdatedAt])
+  }, [pauseHold, runUpdatedAt])
 
   const going = isActiveStatus(run.status)
   const wait = requestWait(run)
@@ -108,8 +108,8 @@ export function RunDetail({ run, currentVersion, timeZone, offline, visible, lab
     setPausing(true)
     setHeadError(null)
     try {
-      const now = run.paused ? await getBackend().workflows.runs.resume(runId) : await getBackend().workflows.runs.pause(runId)
-      setPauseUntil(now.updatedAt)
+      const answer = run.paused ? await getBackend().workflows.runs.resume(runId) : await getBackend().workflows.runs.pause(runId)
+      setPauseHold(sendHold(answer, Date.now()))
       onAnswered()
     } catch (err) {
       setHeadError(getBackend().errors.inline(err))
@@ -131,12 +131,12 @@ export function RunDetail({ run, currentVersion, timeZone, offline, visible, lab
   /** A queued run can't be paused (cancel it instead); an ended one has nothing to pause */
   const canPause = handling && (run.status === 'running' || run.status === 'waiting')
   /** Sent, or sent and the window's run not caught up yet: the button still reads what it did before, held */
-  const pauseHeld = pausing || (pauseUntil !== null && run.updatedAt < pauseUntil)
+  const pauseHeld = pausing || (pauseHold !== null && run.updatedAt < pauseHold.until)
   const rows = stepRows(run)
   const seen = new Set<string>()
 
   return (
-    <div className="workflow-run-view" ref={rootRef}>
+    <div className="workflow-run-view" ref={rootRef} tabIndex={-1}>
       {headError && <div className="error">{headError}</div>}
       <div className="workflow-run-head">
         <WorkflowMark status={state} label={RUN_STATE_WORDS[state]} decorative />

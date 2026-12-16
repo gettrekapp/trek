@@ -5,11 +5,14 @@
 // sure. This is the page's own inline question (as the toolbar's Delete… asks), so it works the same on the web client.
 // Mark complete with one way out is sent at once. A refusal shows under the record until dismissed (or the record's actions
 // change). A question goes once the run moves on and no longer offers its action. After a send, the menu stays disabled
-// until the window's copy of the run catches up with the one the server returned, so the old menu is never live.
+// until the window's copy of the run catches up with the one the server returned, so the old menu is never live
+// (at most 10 s from the send). The focus then goes back to the ⋯, or, once the record offers nothing, to the run's
+// Pause button or the run view, unless it was moved elsewhere meanwhile.
 import { useEffect, useRef, useState } from 'react'
 import type { WorkflowRun } from '../../../../shared/model/workflows'
 import { getBackend } from '../../backend'
-import { STEP_ASK_WORDS, completePorts, stepActions, stepAskOffered, stepAskText, type StepActions, type StepAsk } from '../../workflowRuns'
+import { STEP_ASK_WORDS, completePorts, holdLeft, sendHold, stepActions, stepAskOffered, stepAskText, type SendHold, type StepActions, type StepAsk } from '../../workflowRuns'
+import { refocusTarget } from '../../stepFocus'
 import { useDismiss } from './useDismiss'
 
 export interface StepHandling {
@@ -29,33 +32,41 @@ export interface StepHandling {
   more: React.RefObject<HTMLButtonElement | null>
 }
 
-/** How long a sent action holds the menu at most when the window's run never catches up (its refetch failed) */
-const HOLD_MS = 10_000
-
 /** One record's hand actions: what it asks, what it sends (`step` is the record's index in the run's steps) */
 export function useStepHandling(run: WorkflowRun, step: number, onChanged: () => void): StepHandling {
   const [asked, setAsked] = useState<StepAsk | null>(null)
   const [inFlight, setInFlight] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  /** The server's run after a send: held until the window's copy is as new (updatedAt) */
-  const [until, setUntil] = useState<number | null>(null)
+  /** The server's run after a send: held until the window's copy is as new (updatedAt), and never past its deadline */
+  const [hold, setHold] = useState<SendHold | null>(null)
   /** Hand the focus back to ⋯ once it can take it */
   const [refocus, setRefocus] = useState(false)
   const more = useRef<HTMLButtonElement>(null)
   /** Set on the click itself, so a double click sends once (state lags a render) */
   const sent = useRef(false)
+  /** What had the focus when the action was sent (or Back / Dismiss pressed): the focus comes back only if it is still there or lost */
+  const sentFrom = useRef<HTMLElement | null>(null)
+  /** The run view this record is in, found while the record's buttons are still there */
+  const view = useRef<HTMLElement | null>(null)
+  const markRefocus = (): void => {
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    sentFrom.current = active
+    view.current = (more.current ?? active)?.closest<HTMLElement>('.workflow-run-view') ?? view.current
+    setRefocus(true)
+  }
   const actions = stepActions(run, step)
   const actionsKey = `${actions.current}:${actions.runFrom}`
-  const caughtUp = until === null || run.updatedAt >= until
+  const caughtUp = hold === null || run.updatedAt >= hold.until
   useEffect(() => {
-    if (until === null) return
-    if (run.updatedAt >= until) {
-      setUntil(null)
+    if (hold === null) return
+    if (run.updatedAt >= hold.until) {
+      setHold(null)
       return
     }
-    const timer = setTimeout(() => setUntil(null), HOLD_MS)
+    // A fixed deadline: a refetch that moves updatedAt but not far enough doesn't extend it
+    const timer = setTimeout(() => setHold(null), holdLeft(hold, Date.now()))
     return () => clearTimeout(timer)
-  }, [until, run.updatedAt])
+  }, [hold, run.updatedAt])
   // The record's actions changed (the run moved on): an old refusal no longer applies
   const firstKey = useRef(actionsKey)
   useEffect(() => {
@@ -72,16 +83,25 @@ export function useStepHandling(run: WorkflowRun, step: number, onChanged: () =>
   useEffect(() => {
     if (!refocus || sending) return
     setRefocus(false)
-    if (more.current?.isConnected && !more.current.disabled) more.current.focus()
+    const runView = view.current
+    const target = refocusTarget<HTMLElement & { disabled?: boolean }>({
+      active: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+      body: document.body,
+      sentFrom: sentFrom.current,
+      candidates: [more.current, runView?.querySelector<HTMLButtonElement>('.workflow-pause') ?? null, runView]
+    })
+    target?.focus()
   }, [refocus, sending])
   const send = async (what: StepAsk, port?: string): Promise<void> => {
     if (sent.current) return
     sent.current = true
+    // Before the request: what sent it still has the focus. A refusal hands the focus back too (to the ⋯ once sending ends)
+    markRefocus()
     setInFlight(true)
     setError(null)
     const runs = getBackend().workflows.runs
     try {
-      const now =
+      const answer =
         what === 'complete'
           ? await runs.completeStep(run.id, step, port)
           : what === 'fail'
@@ -89,9 +109,8 @@ export function useStepHandling(run: WorkflowRun, step: number, onChanged: () =>
             : what === 'retry'
               ? await runs.retryStep(run.id, step)
               : await runs.runFrom(run.id, step)
-      setUntil(now.updatedAt)
+      setHold(sendHold(answer, Date.now()))
       setAsked(null)
-      setRefocus(true)
       onChanged()
     } catch (err) {
       setError(getBackend().errors.inline(err))
@@ -110,13 +129,13 @@ export function useStepHandling(run: WorkflowRun, step: number, onChanged: () =>
     back: () => {
       setError(null)
       setAsked(null)
-      setRefocus(true)
+      markRefocus()
     },
     sending,
     error,
     dismiss: () => {
       setError(null)
-      setRefocus(true)
+      markRefocus()
     },
     send,
     more
@@ -214,9 +233,10 @@ export function StepAskPanel(p: { run: WorkflowRun; index: number; label: string
   }
   const disabled = p.offline || sending
   const onKeyDown = (e: React.KeyboardEvent): void => {
-    if (e.key !== 'Escape' || sending) return
+    if (e.key !== 'Escape') return
+    // Never on to the page (its own Escape), even while the action is on its way
     e.stopPropagation()
-    p.handling.back()
+    if (!sending) p.handling.back()
   }
   return (
     <div className="wf-step-ask" role="group" aria-label={`${p.label}: ${STEP_ASK_WORDS[asking]}`} onKeyDown={onKeyDown}>

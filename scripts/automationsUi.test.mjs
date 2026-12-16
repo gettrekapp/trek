@@ -246,3 +246,12 @@ test('missedEntries: automations, then workflows, with a pending miss, each in i
   assert.deepEqual(missedEntries(undefined, undefined), [])
   assert.equal(missedLabel(list[1].missed, list[1].tz), 'missed 2 runs since 2026-01-06 05:00')
 })
+
+test('automationState / automationFact: a workflow automation whose run is paused reads "run paused", after missed and running', () => {
+  const auto = (over = {}) => a('x', over)
+  assert.equal(automationState(auto(), false, true), 'runPaused')
+  assert.equal(automationState(auto({ enabled: false }), false, true), 'runPaused', 'over disabled')
+  assert.equal(automationState(auto(), true, false), 'running')
+  assert.equal(automationState(auto({ missed: { since: 1, count: 1 } }), false, true), 'missed')
+  assert.deepEqual(automationFact(auto(), 'runPaused', NOW), { text: 'run paused', tone: 'muted' })
+})
