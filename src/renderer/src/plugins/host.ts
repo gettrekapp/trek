@@ -2,7 +2,7 @@
 // on the window's backend, its per-app preferences in the app settings, the window's session
 // labels, its read-only session view (campsite), and its project's repositories and core's dialogs
 // (plugins E3). One per (backend, plugin): a window that moves to another server or project gets new ones.
-import type { ClientPluginHost, PluginConfirmPrompt, PluginRepo, PluginSession, PluginStreamClose } from '../../../shared/plugins/client.ts'
+import { PLUGIN_PAGES, type ClientPluginHost, type PluginConfirmPrompt, type PluginPage, type PluginRepo, type PluginSession, type PluginStreamClose } from '../../../shared/plugins/client.ts'
 import type { PluginManifest, PluginPrefValue, PluginSettingValues } from '../../../shared/plugins/manifest.ts'
 import type { AppSettings, AppSettingsPatch } from '../../../shared/appSettings.ts'
 import type { WindowBackend } from '../backend'
@@ -32,6 +32,8 @@ export interface HostDeps {
   onSessionsChanged?: (listener: () => void) => () => void
   selectedTerminalId?: () => string | null
   focusSession?: (terminalId: string) => void
+  /** Opens a window page for the plugin (default: nothing) */
+  openPage?: (pluginId: string, page: PluginPage) => void
   /** The window's repositories as a plugin sees them (plugins E3; default: none) */
   repos?: (pluginId: string) => readonly PluginRepo[]
   /** Called when they may have changed; returns the unsubscribe */
@@ -173,6 +175,9 @@ export function createClientHost(manifest: PluginManifest, backend: WindowBacken
     onSessionsChanged: (listener) => deps.onSessionsChanged?.(listener) ?? (() => {}),
     selectedTerminalId: () => deps.selectedTerminalId?.() ?? null,
     focusSession: (terminalId) => deps.focusSession?.(terminalId),
+    openPage: (page) => {
+      if (PLUGIN_PAGES.includes(page)) deps.openPage?.(id, page)
+    },
     repos: () => deps.repos?.(id) ?? NO_REPOS,
     onReposChanged: (listener) => deps.onReposChanged?.(listener) ?? (() => {}),
     // The plugin's name labels its settings in a conflict dialog.

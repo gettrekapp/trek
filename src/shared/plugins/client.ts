@@ -87,6 +87,10 @@ export interface PluginTerminalProps {
   visible: boolean
 }
 
+/** The window pages a plugin may open: its own settings (Settings → Plugins → it), or a project page */
+export type PluginPage = 'pluginSettings' | 'automations' | 'workflows' | 'tasks'
+export const PLUGIN_PAGES: readonly PluginPage[] = ['pluginSettings', 'automations', 'workflows', 'tasks']
+
 /** The host API (the members without React are PluginHostCore's, clientCore.ts) */
 export interface ClientPluginHost extends PluginHostCore {
   readonly id: string
@@ -130,6 +134,8 @@ export interface ClientPluginHost extends PluginHostCore {
   selectedTerminalId(): string | null
   /** Shows that session: selects its worktree (or opens the Global panel) and its tab. Unknown ids do nothing. */
   focusSession(terminalId: string): void
+  /** Opens a window page: this plugin's settings, or the project's Automations, Workflows or Tasks page. Unknown pages do nothing. */
+  openPage(page: PluginPage): void
   /**
    * This plugin's settings for a repository (plugins E3): `values` replaces them ({} clears). Saved on
    * the server as a compare-and-set; repos() shows it at once, while it is pending.

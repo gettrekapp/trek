@@ -140,6 +140,11 @@ export interface AppState {
   /** Opens the page, or closes it when it is the one open */
   toggleProjectPage: (page: ProjectPage) => void
   closeProjectPage: () => void
+  /** Opens a project page (not a toggle: an open page stays open) */
+  openProjectPage: (page: ProjectPage) => void
+  /** A plugin asked to show its settings (Settings → Plugins → it); `n` makes each ask new */
+  pluginSettingsRequest: { pluginId: string; n: number } | null
+  showPluginSettings: (pluginId: string) => void
   /** The automation the Automations page shows (null: the list's first); its run tab is the page's console */
   automationChosen: string | null
   setAutomationChosen: (id: string | null) => void
@@ -327,6 +332,10 @@ export const useAppStore = create<AppState>((set) => ({
   projectPage: null,
   toggleProjectPage: (page) => set((state) => ({ projectPage: nextProjectPage(state.projectPage, page) })),
   closeProjectPage: () => set({ projectPage: null }),
+  openProjectPage: (page) => set({ projectPage: page }),
+  pluginSettingsRequest: null,
+  showPluginSettings: (pluginId) =>
+    set((state) => ({ projectPage: 'settings', pluginSettingsRequest: { pluginId, n: (state.pluginSettingsRequest?.n ?? 0) + 1 } })),
   automationChosen: null,
   setAutomationChosen: (automationChosen) => set({ automationChosen }),
   showAutomation: (id) => set((state) => ({ projectPage: 'automations', automationChosen: id, automationShown: state.automationShown + 1 })),

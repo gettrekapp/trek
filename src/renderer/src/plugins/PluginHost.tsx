@@ -103,6 +103,11 @@ const hostDeps = (): HostDeps => ({
     // Real sessions only: revealTerminal special-cases the bot's decision id and clears quiet state before its own check.
     if (Object.hasOwn(useAppStore.getState().terminals, terminalId)) revealTerminal(terminalId)
   },
+  openPage: (pluginId, page) => {
+    const store = useAppStore.getState()
+    if (page === 'pluginSettings') store.showPluginSettings(pluginId)
+    else store.openProjectPage(page)
+  },
   repos: windowRepos,
   onReposChanged: (listener) => {
     const offStore = useAppStore.subscribe((state, previous) => {
