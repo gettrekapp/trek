@@ -128,7 +128,7 @@ test('stepPasses / stepLabels: a loop pass counts live records only; a set-aside
   assert.equal(handling.nodeKindLabel('action.shell'), 'Run command')
 })
 
-test('sendHold / holdLeft: held until the shown run is as new as the answer, at most SEND_HOLD_MS after the send', () => {
+test("sendHold / holdLeft: held until the shown run is as new as the answer, at most SEND_HOLD_MS after the server's answer", () => {
   const hold = handling.sendHold({ updatedAt: 500 }, 1_000)
   assert.deepEqual(hold, { until: 500, deadline: 1_000 + handling.SEND_HOLD_MS })
   assert.equal(handling.SEND_HOLD_MS, 10_000)

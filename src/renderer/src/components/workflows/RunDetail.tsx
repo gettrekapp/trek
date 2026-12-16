@@ -77,7 +77,7 @@ export function RunDetail({ run, currentVersion, timeZone, offline, visible, lab
     if (revealSeq !== null) onRevealed(revealSeq)
   }, [revealSeq, onRevealed])
 
-  // A Pause or Resume holds the button until the run shown is as new as the server's answer (never past 10 s from the send)
+  // A Pause or Resume holds the button until the run shown is as new as the server's answer (never past 10 s from the server's answer)
   const runUpdatedAt = run.updatedAt
   useEffect(() => {
     if (pauseHold === null) return

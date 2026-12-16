@@ -154,7 +154,7 @@ export function stepAskOffered(actions: StepActions, what: StepAsk): boolean {
   return what === 'runFrom' ? actions.runFrom : actions.current
 }
 
-/** How long a sent hand action holds its controls at most, when the client's copy of the run never catches up (its refetch failed) */
+/** How long a sent hand action holds its controls at most after the server's answer, when the client's copy of the run never catches up (its refetch failed) */
 export const SEND_HOLD_MS = 10_000
 
 /** A sent hand action's hold: until the shown run is as new as the server's answer (`until`, its updatedAt), and never past `deadline` */
@@ -163,7 +163,7 @@ export interface SendHold {
   deadline: number
 }
 
-/** The hold after a send the server answered with `answer` (the run as it is now), sent at `now` */
+/** The hold after a send the server answered with `answer` (the run as it is now), at `now`: when the answer arrived, so the deadline runs from the answer, not the click */
 export function sendHold(answer: Pick<WorkflowRun, 'updatedAt'>, now: number): SendHold {
   return { until: answer.updatedAt, deadline: now + SEND_HOLD_MS }
 }

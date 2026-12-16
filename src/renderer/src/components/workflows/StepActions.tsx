@@ -6,8 +6,9 @@
 // Mark complete with one way out is sent at once. A refusal shows under the record until dismissed (or the record's actions
 // change). A question goes once the run moves on and no longer offers its action. After a send, the menu stays disabled
 // until the window's copy of the run catches up with the one the server returned, so the old menu is never live
-// (at most 10 s from the send). The focus then goes back to the ⋯, or, once the record offers nothing, to the run's
-// Pause button or the run view, unless it was moved elsewhere meanwhile.
+// (at most 10 s from the server's answer). The focus then goes back to the ⋯, or, once the record offers nothing, to the run's
+// Pause button or the run view, unless it was moved elsewhere meanwhile. A refusal leaves the question open, so the focus
+// stays in it (on its Back), with its error, its buttons and Escape as Back.
 import { useEffect, useRef, useState } from 'react'
 import type { WorkflowRun } from '../../../../shared/model/workflows'
 import { getBackend } from '../../backend'
@@ -30,6 +31,8 @@ export interface StepHandling {
   send(what: StepAsk, port?: string): Promise<void>
   /** The ⋯ button: the focus goes back to it when a question closes or an action is sent */
   more: React.RefObject<HTMLButtonElement | null>
+  /** The open question's Back button: the focus comes back to it after a refusal, as the question stays open */
+  backButton: React.RefObject<HTMLButtonElement | null>
 }
 
 /** One record's hand actions: what it asks, what it sends (`step` is the record's index in the run's steps) */
@@ -42,6 +45,7 @@ export function useStepHandling(run: WorkflowRun, step: number, onChanged: () =>
   /** Hand the focus back to ⋯ once it can take it */
   const [refocus, setRefocus] = useState(false)
   const more = useRef<HTMLButtonElement>(null)
+  const backButton = useRef<HTMLButtonElement>(null)
   /** Set on the click itself, so a double click sends once (state lags a render) */
   const sent = useRef(false)
   /** What had the focus when the action was sent (or Back / Dismiss pressed): the focus comes back only if it is still there or lost */
@@ -88,14 +92,16 @@ export function useStepHandling(run: WorkflowRun, step: number, onChanged: () =>
       active: document.activeElement instanceof HTMLElement ? document.activeElement : null,
       body: document.body,
       sentFrom: sentFrom.current,
-      candidates: [more.current, runView?.querySelector<HTMLButtonElement>('.workflow-pause') ?? null, runView]
+      // A question still open (a refusal) keeps the focus inside it: its Back first
+      candidates: [asking !== null ? backButton.current : null, more.current, runView?.querySelector<HTMLButtonElement>('.workflow-pause') ?? null, runView]
     })
     target?.focus()
-  }, [refocus, sending])
+  }, [refocus, sending, asking])
   const send = async (what: StepAsk, port?: string): Promise<void> => {
     if (sent.current) return
     sent.current = true
-    // Before the request: what sent it still has the focus. A refusal hands the focus back too (to the ⋯ once sending ends)
+    // Before the request: what sent it still has the focus. A refusal hands the focus back too, once sending ends: to the
+    // question's Back while the question is still open, else the ⋯
     markRefocus()
     setInFlight(true)
     setError(null)
@@ -138,7 +144,8 @@ export function useStepHandling(run: WorkflowRun, step: number, onChanged: () =>
       markRefocus()
     },
     send,
-    more
+    more,
+    backButton
   }
 }
 
@@ -210,7 +217,7 @@ export function StepMenu({ run, index, label, offline, handling }: { run: Workfl
  */
 export function StepAskPanel(p: { run: WorkflowRun; index: number; label: string; currentVersion: number; offline: boolean; handling: StepHandling }): React.JSX.Element | null {
   const { asking, error, sending } = p.handling
-  const backRef = useRef<HTMLButtonElement>(null)
+  const backRef = p.handling.backButton
   // The question takes the focus, on its way back (Back): as the toolbar's Delete question does with Keep
   useEffect(() => {
     if (asking !== null) backRef.current?.focus()

@@ -192,4 +192,11 @@ test('refocusTarget: after a send, the ⋯ if it is still there, else Pause, els
   // The user moved the focus elsewhere since the send: left alone
   assert.equal(refocusTarget({ active: el(), body, sentFrom, candidates: [more, pause, view] }), null)
   assert.equal(refocusTarget({ active: body, body, sentFrom, candidates: [null, null, null] }), null)
+  // A refusal: the question is still open, the focus still on its confirm button (what sent it). The question's Back
+  // comes first among the candidates (StepActions), so the focus stays inside the question, not on the ⋯
+  const back = el()
+  assert.equal(refocusTarget({ active: sentFrom, body, sentFrom, candidates: [back, more, pause, view] }), back)
+  assert.equal(refocusTarget({ active: body, body, sentFrom, candidates: [back, more, pause, view] }), back, 'confirm disabled while sending: lost')
+  // The question closed (a success): no Back, so the ⋯
+  assert.equal(refocusTarget({ active: body, body, sentFrom, candidates: [null, more, pause, view] }), more)
 })
