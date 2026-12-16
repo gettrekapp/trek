@@ -1,20 +1,28 @@
-// The learn plugin's own short notice (Trek has no toasts): one message at a time, cleared after a
-// while, and the text for learn.start's answers. Pure: Notice.tsx renders it in the overlay slot.
-import type { LearnStartResult } from '../shared/types.ts'
+// The learn plugin's own short notice (Trek has no toasts): one message at a time (with at most one button),
+// cleared after a while, and the text for learn.start's and learn.suggest's answers and a suggestion pass's end.
+// Pure: Notice.tsx renders it in the overlay slot.
+import type { LearnStartResult, PassFinished } from '../shared/types.ts'
+import { SUGGESTION_TARGETS, TARGET_NAMES } from '../shared/suggestions.ts'
 
 /** How long a notice shows */
 export const NOTICE_MS = 6000
 
+export interface NoticeAction {
+  label: string
+  run(): void
+}
+
 export interface Notice {
   id: number
   text: string
+  action?: NoticeAction
 }
 
 export interface NoticeStore {
   /** The notice showing, or null; the same object until it changes */
   current(): Notice | null
-  /** Shows `text` in place of the notice showing, for NOTICE_MS */
-  show(text: string): void
+  /** Shows `text` (and its one button) in place of the notice showing, for NOTICE_MS */
+  show(text: string, action?: NoticeAction): void
   /** Returns the unsubscribe */
   subscribe(listener: () => void): () => void
 }
@@ -37,9 +45,9 @@ export function createNoticeStore(timers: Timers = realTimers): NoticeStore {
   const emit = (): void => listeners.forEach((l) => l())
   return {
     current: () => current,
-    show(text) {
+    show(text, action) {
       if (handle !== undefined) timers.clearTimeout(handle)
-      current = { id: ++n, text }
+      current = { id: ++n, text, ...(action ? { action } : {}) }
       emit()
       handle = timers.setTimeout(() => {
         current = null
@@ -64,6 +72,25 @@ export function startMessage(r: LearnStartResult): string {
   if (r.reason === 'nothing-new') return 'Nothing new to learn: every session here was learned from already.'
   if (r.reason === 'ended') return 'The Learn session ended before it could start; try again.'
   return `No transcripts to learn from (${plural(r.skipped.length, "session's transcript", "sessions' transcripts")} couldn't be read).`
+}
+
+/** The notice for learn.suggest's answer */
+export function suggestStartMessage(r: LearnStartResult): string {
+  if (r.started) return `Looking for improvements in ${plural(r.sessions, 'session')}…${r.skipped.length ? ` (${r.skipped.length} skipped: no transcript)` : ''}`
+  if (r.reason === 'nothing-new') return 'Nothing new: every session here was read for suggestions already.'
+  if (r.reason === 'ended') return 'The suggestion session ended before it could start; try again.'
+  return `No transcripts to read (${plural(r.skipped.length, "session's transcript", "sessions' transcripts")} couldn't be read).`
+}
+
+/** The notice when a suggestion pass ends (null for a Learn pass's: it has none) */
+export function finishedMessage(f: PassFinished): string | null {
+  if (f.mode !== 'suggest') return null
+  const parts = SUGGESTION_TARGETS.filter((t) => (f.counts[t] ?? 0) > 0).map((t) => {
+    const n = f.counts[t]
+    const [one, many] = TARGET_NAMES[t]
+    return `${n} ${n === 1 ? one : many}${t === 'workflow' ? ' (saved off)' : ''}`
+  })
+  return parts.length ? `Suggestions from ${f.branch}: ${parts.join(', ')}` : `No suggestions from ${f.branch}`
 }
 
 /** The window's notices (one store per window: the plugin's module is loaded once) */
