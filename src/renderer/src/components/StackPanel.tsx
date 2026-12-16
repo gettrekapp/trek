@@ -4,6 +4,9 @@ import { STACK_STATE_LABELS, stackSlotFree, stackState, stackUrls, stackUsageTex
 import type { StackUsage } from '../../../shared/stacks'
 import { getBackend } from '../backend'
 import { useFeatures } from '../useFeatures'
+import { stackBlockPorts } from '../../../shared/tunnel'
+import { usePortForward } from '../usePortForward'
+import { ForwardedLinks } from './ForwardedLinks'
 
 interface Props {
   visible: boolean
@@ -34,6 +37,8 @@ export function StackPanel({ visible, worktreeId, status, onChanged, server }: P
 
   const state = stackState(status)
   const active = state !== 'stopped'
+  // On a remote server: forward the stack's ports to this computer (2c-2b worker rows don't)
+  const pf = usePortForward(worktreeId, { onWorker: !!server, active })
 
   useEffect(() => {
     fileRef.current = { id: 0, offset: 0 }
@@ -175,15 +180,10 @@ export function StackPanel({ visible, worktreeId, status, onChanged, server }: P
           </p>
         )}
         {active && urls.length > 0 && (
-          <div className="env-links stack-links">
-            {urls.map((u) => (
-              <a key={u.label} href={u.url} target="_blank" rel="noreferrer">
-                {u.label} {u.url.replace('http://', '')}
-              </a>
-            ))}
+          <ForwardedLinks links={urls} ports={stackBlockPorts(status)} pf={pf}>
             {server && <span className="muted">opens on {server.name}</span>}
             <span className="muted">Logins admin / bill · password sample123</span>
-          </div>
+          </ForwardedLinks>
         )}
         {!active && !log && (
           <p className="muted">

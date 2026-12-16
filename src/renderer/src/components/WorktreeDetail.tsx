@@ -1257,7 +1257,7 @@ export function WorktreeDetail({
               preload={prTabPreload}
             />
           )}
-          {showDocker && <DockerPanel key={repo.id} visible={panel === 'docker'} />}
+          {showDocker && <DockerPanel key={repo.id} visible={panel === 'docker'} worktreeId={info.worktreeId} />}
           {pluginWorktree && <PluginPanels worktree={pluginWorktree} panels={pluginPanels} open={panel} />}
           {showStack && stack && (
             <StackPanel
