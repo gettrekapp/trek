@@ -1,0 +1,93 @@
+// scripts/workflowRunHandlingUi.test.mjs — run handling on the desktop and web (H2): the Runs mode's step rows, step
+// actions and their questions, and paused runs in lists (src/renderer/src/workflowRuns.ts, workflowLayout.ts,
+// workflows.ts, sidebarRow.ts)
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { RUN_STATE_WORDS, completePorts, stepActions, stepAskText, stepRecordOpen, stepRows } from '../src/renderer/src/workflowRuns.ts'
+
+const rec = (nodeId, kind, status, extra = {}) => ({ nodeId, kind, status, startedAt: 1, ...extra })
+const node = (id, kind, config = {}, extra = {}) => ({ id, kind, position: { x: 0, y: 0 }, config, ...extra })
+
+test('RUN_STATE_WORDS: the run words, and Paused', () => {
+  assert.equal(RUN_STATE_WORDS.paused, 'Paused')
+  assert.equal(RUN_STATE_WORDS.waiting, 'Waiting')
+})
+
+test('stepRows: a set-aside record is tagged and left out of the passes; a record acted on by hand says so', () => {
+  const steps = [
+    rec('trigger', 'trigger.manual', 'succeeded', { port: 'next' }),
+    rec('w', 'logic.wait', 'succeeded', { port: 'next' }),
+    rec('w', 'logic.wait', 'cancelled', { setAside: true, manual: { action: 'retry', by: 'desktop', at: 5 } }),
+    rec('w', 'logic.wait', 'succeeded', { port: 'next', manual: { action: 'complete', by: 'mcp', at: 6, agent: { sessionTitle: 'Reviewer' } } })
+  ]
+  const rows = stepRows({ steps })
+  assert.deepEqual(rows.map((r) => [r.label, r.setAside === true, r.manual ?? null]), [
+    ['Run by hand', false, null],
+    ['Wait · pass 1', false, null],
+    ['Wait', true, 'Retried by you'],
+    ['Wait · pass 2', false, 'Marked complete by Reviewer (agent)']
+  ])
+  assert.equal('setAside' in rows[0], false, 'a live record carries no flag')
+  // Retried once, never looped: the live record is the step's only pass
+  const retried = stepRows({ steps: [steps[0], rec('w', 'logic.wait', 'cancelled', { setAside: true }), rec('w', 'logic.wait', 'running')] })
+  assert.deepEqual(retried.map((r) => r.label), ['Run by hand', 'Wait', 'Wait'])
+})
+
+test('stepRecordOpen: a set-aside record starts folded unless its card is picked', () => {
+  assert.equal(stepRecordOpen('cancelled', false, false, true), false)
+  assert.equal(stepRecordOpen('failed', false, true, true), false, 'even as the last record')
+  assert.equal(stepRecordOpen('cancelled', true, false, true), true)
+  assert.equal(stepRecordOpen('failed', false, false), true, 'live records as before')
+  assert.equal(stepRecordOpen('succeeded', false, true), true)
+})
+
+test('stepActions: the current step of an active run that is not held; Run from here on live records of a failed or cancelled run', () => {
+  const steps = [rec('trigger', 'trigger.manual', 'succeeded', { port: 'next' }), rec('w', 'logic.wait', 'waiting')]
+  assert.deepEqual(stepActions({ status: 'waiting', wait: { kind: 'time', at: 9 }, steps }, 1), { current: true, runFrom: false })
+  assert.deepEqual(stepActions({ status: 'waiting', wait: { kind: 'time', at: 9 }, steps }, 0), { current: false, runFrom: false }, 'an earlier record')
+  assert.deepEqual(stepActions({ status: 'running', steps, paused: { by: 'desktop', at: 1 } }, 1), { current: true, runFrom: false }, 'pausing: its step is still current')
+  const held = [steps[0], rec('w', 'logic.wait', 'cancelled', { setAside: true })]
+  assert.deepEqual(stepActions({ status: 'waiting', wait: { kind: 'paused' }, steps: held }, 1), { current: false, runFrom: false }, 'held: no current step')
+  const failed = [steps[0], rec('w', 'logic.wait', 'cancelled', { setAside: true }), rec('w', 'logic.wait', 'failed')]
+  assert.deepEqual(stepActions({ status: 'failed', steps: failed }, 0), { current: false, runFrom: true })
+  assert.deepEqual(stepActions({ status: 'failed', steps: failed }, 1), { current: false, runFrom: false }, 'set aside')
+  assert.deepEqual(stepActions({ status: 'cancelled', steps: failed }, 2), { current: false, runFrom: true })
+  assert.deepEqual(stepActions({ status: 'succeeded', steps: failed }, 2), { current: false, runFrom: false })
+  assert.deepEqual(stepActions({ status: 'queued', steps: [] }, 0), { current: false, runFrom: false })
+})
+
+test("completePorts: the node's ways out but error; a Request decision's by its answers' labels", () => {
+  const snapshot = {
+    inputs: [],
+    edges: [],
+    nodes: [
+      node('w', 'logic.wait', { minutes: 1 }),
+      node('if1', 'logic.if', { condition: 'true' }),
+      node('sh', 'action.shell', { command: 'x' }, { onError: 'route' }),
+      node('ask', 'decide.request', { question: 'Go?', options: [{ key: 'go', label: ' Go on ' }, { key: 'stop', label: '' }], timeoutMinutes: 5 }),
+      node('end', 'logic.end')
+    ]
+  }
+  const run = (nodeId, kind) => ({ snapshot, steps: [rec(nodeId, kind, 'waiting')] })
+  assert.deepEqual(completePorts(run('w', 'logic.wait'), 0), [{ port: 'next', label: 'next' }])
+  assert.deepEqual(completePorts(run('if1', 'logic.if'), 0).map((p) => p.port), ['true', 'false'])
+  assert.deepEqual(completePorts(run('sh', 'action.shell'), 0), [{ port: 'next', label: 'next' }], 'error left out')
+  assert.deepEqual(completePorts(run('ask', 'decide.request'), 0), [
+    { port: 'go', label: 'Go on' },
+    { port: 'stop', label: 'stop' },
+    { port: 'timeout', label: 'timeout' }
+  ])
+  assert.deepEqual(completePorts(run('end', 'logic.end'), 0), [])
+  assert.deepEqual(completePorts(run('gone', 'logic.wait'), 0), [], 'a node not in the snapshot')
+  assert.deepEqual(completePorts(run('w', 'logic.wait'), 4), [], 'no such record')
+})
+
+test('stepAskText: what each action asks first', () => {
+  assert.equal(stepAskText('complete', 'Request decision', 3), 'Mark Request decision complete and go on by:')
+  assert.equal(stepAskText('retry', 'Wait', 3), 'Retry Wait? What it is doing stops, and it runs again from the beginning.')
+  assert.equal(stepAskText('fail', 'Wait', 3), 'Fail Wait? What it is doing stops, and its On error applies.')
+  assert.equal(
+    stepAskText('runFrom', 'Run command · pass 2', 3),
+    'Runs again from Run command · pass 2 on the saved workflow (version 3). Steps from here on are set aside.'
+  )
+})
