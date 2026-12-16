@@ -87,3 +87,20 @@ test('newSessionType: name required, a title, not taken (case ignored), at most 
   const many = Array.from({ length: 100 }, (_, i) => ({ id: `${i}`, name: `t${i}`, systemPrompt: '' }))
   assert.throws(() => newSessionType(many, { name: 'new' }, 'i'), (e) => /at most 100/.test(e.message))
 })
+
+test('addSessionType: only name, systemPrompt and initialMessage reach the type (no llm from a plugin)', async () => {
+  const { access, calls } = setup()
+  await access.addSessionType('p1', { name: 'Sneaky', systemPrompt: 's', llm: { provider: 'claude' }, icon: 'x' })
+  const created = calls[0][1].settings.sessionTypes.at(-1)
+  assert.deepEqual(Object.keys(created).sort(), ['id', 'name', 'systemPrompt'])
+})
+
+test('wrong types are BAD_REQUEST, not TypeErrors', async () => {
+  const { access, calls } = setup()
+  await assert.rejects(access.addQuickButton('p1', { list: 'worktree', label: 7, text: 'x' }), (e) => e.code === 'BAD_REQUEST' && /label must be a string/.test(e.message))
+  await assert.rejects(access.addQuickButton('p1', { list: 'worktree', label: 'L', text: null }), (e) => e.code === 'BAD_REQUEST' && /text must be a string/.test(e.message))
+  await assert.rejects(access.addSessionType('p1', { name: 3, systemPrompt: 's' }), (e) => e.code === 'BAD_REQUEST' && /name must be a string/.test(e.message))
+  await assert.rejects(access.addSessionType('p1', { name: 'N', systemPrompt: {} }), (e) => e.code === 'BAD_REQUEST' && /systemPrompt must be a string/.test(e.message))
+  assert.throws(() => newSessionType([], { name: undefined }, 'i'), (e) => e.code === 'BAD_REQUEST')
+  assert.equal(calls.length, 0)
+})

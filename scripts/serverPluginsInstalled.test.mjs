@@ -197,3 +197,32 @@ test("a removed plugin's old host cannot spawn a terminal or start a Global sess
   assert.equal(spawned.length, 1)
   assert.equal(started.length, 0)
 })
+
+test("host's project-setup methods: only in a project where the plugin is on; NOT_FOUND, NOT_CONFIGURED, removed", async (t) => {
+  const asked = []
+  const flowAccess = {
+    projectFlow: (p) => (asked.push(['projectFlow', p]), { tasks: [] }),
+    addQuickButton: async (p) => (asked.push(['addQuickButton', p]), { id: 'b' }),
+    addAutomation: async (p) => (asked.push(['addAutomation', p]), { id: 'a' }),
+    addSessionType: async (p) => (asked.push(['addSessionType', p]), { id: 's' }),
+    addTask: async (p) => (asked.push(['addTask', p]), { id: 't' }),
+    addWorkflow: async (p) => (asked.push(['addWorkflow', p]), { id: 'w', name: 'n', steps: 0, problems: [] })
+  }
+  const { registry } = setup(t, [], { flowAccess })
+  let host
+  assert.equal(registry.addInstalled({ manifest: manifest('prapps'), setup: (h) => ((host = h), { handlers: {} }) }), null)
+  assert.deepEqual(host.projectFlow('p1'), { tasks: [] })
+  assert.deepEqual(await host.addTask('p1', { title: 'x', details: '' }), { id: 't' })
+  const off = (e) => e.code === 'BAD_REQUEST' && /prapps is turned off in this project/.test(e.message)
+  assert.throws(() => host.projectFlow('p2'), off)
+  for (const m of ['addQuickButton', 'addAutomation', 'addSessionType', 'addTask', 'addWorkflow']) await assert.rejects(host[m]('p2', {}), off)
+  assert.throws(() => host.projectFlow('nope'), (e) => e.code === 'NOT_FOUND')
+  assert.equal(asked.length, 2)
+  registry.removeInstalled('prapps')
+  assert.throws(() => host.projectFlow('p1'), /plugin prapps was removed/)
+
+  const bare = setup(t).registry
+  let bareHost
+  bare.addInstalled({ manifest: manifest('prapps'), setup: (h) => ((bareHost = h), { handlers: {} }) })
+  assert.throws(() => bareHost.projectFlow('p1'), (e) => e.code === 'NOT_CONFIGURED')
+})

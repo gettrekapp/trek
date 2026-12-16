@@ -59,6 +59,8 @@ export function createFlowAccess(deps: FlowAccessDeps): FlowAccess {
     },
 
     async addQuickButton(projectId, b) {
+      if (typeof b?.label !== 'string') throw bad('label must be a string')
+      if (typeof b.text !== 'string') throw bad('text must be a string')
       const label = b.label.trim()
       if (!label || label.length > QUICK_BUTTON_LABEL_MAX || /[\u0000-\u001f\u007f]/.test(label)) throw bad(`label: 1–${QUICK_BUTTON_LABEL_MAX} characters on one line`)
       if (!b.text.trim() || b.text.length > MAX_QUEUE_ENTRY) throw bad(`text: 1–${MAX_QUEUE_ENTRY} characters`)
@@ -78,7 +80,8 @@ export function createFlowAccess(deps: FlowAccessDeps): FlowAccess {
 
     async addSessionType(projectId, t) {
       const current = deps.projects.require(projectId).settings.sessionTypes
-      const created = newSessionType(current ?? [], t, randomUUID())
+      // Only these three fields: a plugin's object never sets more of the type (its agent, say)
+      const created = newSessionType(current ?? [], { name: t?.name, systemPrompt: t?.systemPrompt, initialMessage: t?.initialMessage }, randomUUID())
       await run('project.updateSettings', { projectId, settings: { sessionTypes: [...(current ?? []), created] }, expected: { sessionTypes: current ?? null } })
       return { id: created.id }
     },

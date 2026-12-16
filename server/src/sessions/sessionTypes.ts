@@ -11,6 +11,11 @@ export function newSessionType(
   p: { name: string; systemPrompt?: string; initialMessage?: string; llm?: SessionType['llm'] },
   id: string
 ): SessionType {
+  // Plain-JS callers (plugins) may pass anything: a wrong type is a BAD_REQUEST, not a TypeError
+  if (typeof p.name !== 'string') throw bad('name must be a string')
+  for (const [field, value] of [['systemPrompt', p.systemPrompt], ['initialMessage', p.initialMessage]] as const) {
+    if (value !== undefined && typeof value !== 'string') throw bad(`${field} must be a string`)
+  }
   const name = p.name.trim()
   if (!name) throw bad('name is required to create a session type')
   checkTitle(name, 'name')

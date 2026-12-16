@@ -359,9 +359,12 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
       revoked = true
     })
     /** The project-setup access (learn plugin's Suggest improvements), refused once this host's instance is removed */
-    const flowOf = (): FlowAccess => {
+    const flowOf = (projectId: string): FlowAccess => {
       if (revoked) throw new Error(`plugin ${manifest.id} was removed`)
       if (!options.flowAccess) throw pluginError('NOT_CONFIGURED', 'This server keeps no project setup')
+      // A project that is not there stays NOT_FOUND; one with this plugin off is refused
+      options.projects.require(projectId)
+      if (!enabled(projectId, manifest.id)) throw codedError('BAD_REQUEST', `${manifest.name} is turned off in this project`)
       return options.flowAccess
     }
     /** When this plugin's onActivity listener failure was last logged */
@@ -501,12 +504,12 @@ export function createPluginRegistry(options: PluginRegistryOptions): PluginRegi
         if (!options.sessionAccess) throw pluginError('NOT_CONFIGURED', 'This server runs no sessions')
         return options.sessionAccess.startGlobalSession(projectId, p)
       },
-      projectFlow: (projectId) => flowOf().projectFlow(projectId),
-      addQuickButton: async (projectId, p) => flowOf().addQuickButton(projectId, p),
-      addAutomation: async (projectId, p) => flowOf().addAutomation(projectId, p),
-      addSessionType: async (projectId, p) => flowOf().addSessionType(projectId, p),
-      addTask: async (projectId, p) => flowOf().addTask(projectId, p),
-      addWorkflow: async (projectId, w) => flowOf().addWorkflow(projectId, w),
+      projectFlow: (projectId) => flowOf(projectId).projectFlow(projectId),
+      addQuickButton: async (projectId, p) => flowOf(projectId).addQuickButton(projectId, p),
+      addAutomation: async (projectId, p) => flowOf(projectId).addAutomation(projectId, p),
+      addSessionType: async (projectId, p) => flowOf(projectId).addSessionType(projectId, p),
+      addTask: async (projectId, p) => flowOf(projectId).addTask(projectId, p),
+      addWorkflow: async (projectId, w) => flowOf(projectId).addWorkflow(projectId, w),
       terminals: options.terminals
         ? {
             spawn: (projectId, start, onEnd) => {
