@@ -6,6 +6,7 @@ import { mkdtempSync, writeFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { checkDraft, checkSuggestionInput } from '../plugins/learn/server/drafts.ts'
+import { createSuggestionStore } from '../plugins/learn/server/suggestionStore.ts'
 
 const bad = (re) => (e) => e.code === 'BAD_REQUEST' && re.test(e.message)
 
@@ -40,4 +41,59 @@ test('checkSuggestionInput: target, title, why, evidence; a workflow keeps its g
   assert.throws(() => checkSuggestionInput({ ...base, evidence: six, target: 'task', draft: { title: 't' } }), bad(/evidence/))
   assert.throws(() => checkSuggestionInput({ ...base, evidence: [{ sessionId: 't', title: 'C', excerpt: 'x'.repeat(301) }], target: 'task', draft: { title: 't' } }), bad(/excerpt/))
   assert.deepEqual(checkSuggestionInput({ ...base, evidence: undefined, target: 'task', draft: { title: 't' } }).evidence, [])
+})
+
+const tmp = (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'learn-suggestions-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+const clock = () => {
+  let n = 0
+  return () => new Date(Date.UTC(2026, 11, 12, 0, 0, n++)).toISOString()
+}
+const sample = (title, target = 'task') => ({
+  target, title, why: 'Seen twice.', evidence: [], draft: { title, details: '' }, status: 'open',
+  source: { worktreeId: 'w1', branch: 'feat/x', at: '2026-12-12T00:00:00.000Z' }
+})
+
+test('suggestion store: add, list newest first, get, update, per project; survives a reload', (t) => {
+  const file = join(tmp(t), 's.json')
+  let n = 0
+  const store = createSuggestionStore({ file, now: clock(), newId: () => `s${++n}`, warn: () => {} })
+  const a = store.add('p1', sample('A'))
+  const b = store.add('p1', sample('B'))
+  store.add('p2', sample('C'))
+  assert.deepEqual([a.id, a.createdAt === a.updatedAt], ['s1', true])
+  assert.deepEqual(store.list('p1').map((s) => s.title), ['B', 'A'])
+  assert.deepEqual(store.list('p3'), [])
+  const u = store.update('p1', 's1', { status: 'accepted', applied: { id: 'x1', at: 'now' } })
+  assert.deepEqual([u.status, u.applied, u.updatedAt > a.updatedAt], ['accepted', { id: 'x1', at: 'now' }, true])
+  store.update('p1', 's2', { draft: { title: 'B2', details: 'd' } })
+  assert.throws(() => store.update('p1', 'nope', { status: 'dismissed' }), (e) => e.code === 'NOT_FOUND')
+  const again = createSuggestionStore({ file, warn: () => {} })
+  assert.deepEqual(again.get('p1', 's2').draft, { title: 'B2', details: 'd' })
+  assert.equal(again.get('p1', 'nope'), undefined)
+  // Copies: changing what the store returned changes nothing stored
+  again.get('p1', 's2').title = 'changed'
+  assert.equal(again.get('p1', 's2').title, 'B')
+})
+
+test('suggestion store: suggestedFrom marks sessions per project, apart from anything else', (t) => {
+  const store = createSuggestionStore({ file: join(tmp(t), 's.json'), warn: () => {} })
+  assert.equal(store.isSuggested('p1', 't1'), false)
+  store.markSuggested('p1', ['t1', 't2'])
+  store.markSuggested('p1', ['t2'])
+  assert.deepEqual([store.isSuggested('p1', 't1'), store.isSuggested('p1', 't2'), store.isSuggested('p2', 't1')], [true, true, false])
+})
+
+test('suggestion store: an unreadable file is set aside and the store starts empty', (t) => {
+  const dir = tmp(t)
+  const file = join(dir, 's.json')
+  writeFileSync(file, '{not json')
+  const warnings = []
+  const store = createSuggestionStore({ file, warn: (m) => warnings.push(m) })
+  assert.deepEqual(store.list('p1'), [])
+  assert.match(warnings[0], /\[learn\] suggestions file unreadable/)
+  assert.equal(readdirSync(dir).filter((f) => f.startsWith('s.json.bad-')).length, 1)
 })
