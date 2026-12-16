@@ -9,9 +9,9 @@ export function Button({ label, onPress, disabled, ghost, danger, selected, acce
       accessibilityState={selected === undefined ? { disabled: !!disabled } : { disabled: !!disabled, selected }}
       disabled={disabled}
       onPress={onPress}
-      style={({ pressed }) => [ghost ? ui.ghost : ui.button, { opacity: disabled ? 0.4 : pressed ? 0.7 : 1 }]}
+      style={({ pressed }) => [ghost ? ui.ghost : ui.button, danger && !ghost ? { backgroundColor: colors.danger } : null, { opacity: disabled ? 0.4 : pressed ? 0.7 : 1 }]}
     >
-      <Text style={[ghost ? ui.ghostText : ui.buttonText, danger ? { color: colors.danger } : null]}>{label}</Text>
+      <Text style={[ghost ? ui.ghostText : ui.buttonText, danger ? { color: ghost ? colors.danger : colors.bg } : null]}>{label}</Text>
     </Pressable>
   )
 }
