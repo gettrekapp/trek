@@ -181,9 +181,22 @@ export function stepRows(run: Pick<WorkflowRun, 'steps'> & Partial<Pick<Workflow
   })
 }
 
-/** The step a run is on: its last record's label (`stepRows`' words, with the pass in a loop); null before any step */
-export function runStepLabel(run: Pick<WorkflowRun, 'steps'>): string | null {
-  if (run.steps.length === 0) return null
+/**
+ * The step a run is on: its last record's label (`stepRows`' words, with the pass in a loop); null before any step.
+ * Run handling: when the last record is set aside and the run has `startAt` (a Retry step or Run from here whose new
+ * record isn't made yet), the step it goes to next, by the run's snapshot (the node id when the snapshot lacks it)
+ */
+export function runStepLabel(run: Pick<WorkflowRun, 'steps'> & Partial<Pick<WorkflowRun, 'startAt' | 'snapshot'>>): string | null {
+  const last = run.steps.at(-1)
+  if (!last) return null
+  if (last.setAside === true && run.startAt) {
+    const id = run.startAt.nodeId
+    const node = run.snapshot?.nodes.find((n) => n.id === id)
+    if (!node) return id
+    const base = isNodeKind(node.kind) ? NODE_DEFS[node.kind].label : String(node.kind)
+    const passes = run.steps.filter((s) => s.nodeId === id && s.setAside !== true).length
+    return passes > 0 ? `${base} · pass ${passes + 1}` : base
+  }
   return stepRows({ steps: run.steps }).at(-1)?.label ?? null
 }
 

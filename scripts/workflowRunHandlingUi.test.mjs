@@ -124,3 +124,24 @@ test('rowWorkflowRuns: a paused run on the worktree reads Paused (hover card, wo
   const runs = [summary('r1', 'waiting', { paused: true, subject: { repositoryId: 'r', worktreeId: 'wt1' }, test: true })]
   assert.deepEqual(rowWorkflowRuns(runs, [{ id: 'a', name: 'Ship' }], 'wt1'), [{ runId: 'r1', workflowId: 'a', name: 'Ship', status: 'paused', word: 'Paused · test' }])
 })
+
+import { runStepLabel } from '../src/renderer/src/workflowRuns.ts'
+
+test('runStepLabel: after a Run from here (the last record set aside), the step the run goes to next (startAt)', () => {
+  const snapshot = {
+    inputs: [],
+    edges: [],
+    nodes: [node('a', 'logic.wait', { minutes: 1 }), node('b', 'action.shell', { command: 'x' }), node('c', 'action.shell', { command: 'y' })]
+  }
+  const steps = [
+    rec('a', 'logic.wait', 'succeeded', { port: 'next', setAside: true, manual: { action: 'runFrom', by: 'desktop', at: 5 } }),
+    rec('b', 'action.shell', 'succeeded', { port: 'next', setAside: true }),
+    rec('c', 'action.shell', 'failed', { setAside: true })
+  ]
+  assert.equal(runStepLabel({ snapshot, steps, startAt: { nodeId: 'a' } }), 'Wait')
+  // A retried step whose new record isn't made yet: its next pass
+  const retried = [rec('a', 'logic.wait', 'succeeded', { port: 'next' }), rec('a', 'logic.wait', 'cancelled', { setAside: true })]
+  assert.equal(runStepLabel({ snapshot, steps: retried, startAt: { nodeId: 'a' } }), 'Wait · pass 2')
+  assert.equal(runStepLabel({ snapshot, steps: [rec('c', 'action.shell', 'failed', { setAside: true })], startAt: { nodeId: 'gone' } }), 'gone', 'a node the snapshot lacks')
+  assert.equal(runStepLabel({ snapshot, steps }), 'Run command', 'no startAt: the last record as before')
+})

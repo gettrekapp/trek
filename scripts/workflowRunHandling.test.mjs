@@ -49,7 +49,6 @@ test('shownRunState: an active run that is paused shows paused, held or not; oth
   const p = { by: 'desktop', at: 1 }
   assert.equal(shownRunState({ status: 'running', paused: p }), 'paused', 'pausing: its step still finishing')
   assert.equal(shownRunState({ status: 'waiting', wait: { kind: 'paused' }, paused: p }), 'paused', 'held')
-  assert.equal(shownRunState({ status: 'waiting', paused: true }), 'paused', "a summary's flag")
   assert.equal(shownRunState({ status: 'waiting', wait: { kind: 'time', at: 1 } }), 'running')
   assert.equal(shownRunState({ status: 'waiting', wait: { kind: 'decision', question: 'q', options: [] } }), 'waiting')
   assert.equal(shownRunState({ status: 'failed', paused: p }), 'failed', 'an ended run is never shown paused')

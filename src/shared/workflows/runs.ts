@@ -140,9 +140,9 @@ export type RunState = RunStatus | 'paused'
 
 /**
  * Run handling: a run's state as lists and its view show it: `paused` while an active run is paused (held before its next
- * step, or its current step still finishing; a summary's `paused: true` says the same), else shownRunStatus's
+ * step, or its current step still finishing), else shownRunStatus's. For a full run (a summary has no wait: summaryRunState)
  */
-export function shownRunState(run: Pick<WorkflowRun, 'status'> & Partial<Pick<WorkflowRun, 'wait'>> & { paused?: WorkflowRun['paused'] | true }): RunState {
+export function shownRunState(run: Pick<WorkflowRun, 'status'> & Partial<Pick<WorkflowRun, 'wait'>> & Partial<Pick<WorkflowRun, 'paused'>>): RunState {
   if (run.paused && (run.status === 'running' || run.status === 'waiting')) return 'paused'
   return shownRunStatus(run)
 }
