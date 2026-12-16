@@ -6,7 +6,7 @@ import { promisify } from 'node:util'
 import type { ComposeAction, ContainerAction, ContainerInfo, DockerLogEvent } from '../shared/types'
 import { hidden } from './childOptions.ts'
 import { commandPath } from './commandPath.ts'
-import { labelValue, parsePublishedPorts } from '../shared/tunnel.ts'
+import { parsePublishedPorts } from '../shared/tunnel.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -84,27 +84,24 @@ export interface PublishedContainer {
   ports: number[]
 }
 
-/** Lines of `docker ps --format '{{json .}}'`: running containers with at least one published TCP port. */
+/** Rows of the listPublishedContainers format: State, Ports, working_dir and service labels, tab-separated
+ *  (labels come from their own columns because a path may hold commas or "="). */
 export function parsePublishedContainers(stdout: string): PublishedContainer[] {
   const out: PublishedContainer[] = []
   for (const line of stdout.split('\n')) {
-    if (!line.trim()) continue
-    let raw: Record<string, string>
-    try {
-      raw = JSON.parse(line)
-    } catch {
-      continue
-    }
-    if (raw.State !== 'running') continue
-    const ports = parsePublishedPorts(raw.Ports ?? '')
+    const cols = line.split('\t')
+    if (cols.length < 4) continue
+    const [state, portsText, workingDir, service] = cols
+    // Plain `docker ps` lists running containers only; an empty State is a CLI that does not print it
+    if (state !== '' && state !== 'running') continue
+    const ports = parsePublishedPorts(portsText)
     if (ports.length === 0) continue
-    const labels = raw.Labels ?? ''
-    out.push({ workingDir: labelValue(labels, 'com.docker.compose.project.working_dir'), service: labelValue(labels, 'com.docker.compose.service'), ports })
+    out.push({ workingDir: workingDir.trim() || undefined, service: service.trim() || undefined, ports })
   }
   return out
 }
 
 export async function listPublishedContainers(): Promise<PublishedContainer[]> {
-  const { stdout } = await execFileAsync(commandPath('docker'), ['ps', '--format', '{{json .}}'], hidden({ timeout: 10_000 }))
+  const { stdout } = await execFileAsync(commandPath('docker'), ['ps', '--format', '{{.State}}\t{{.Ports}}\t{{.Label "com.docker.compose.project.working_dir"}}\t{{.Label "com.docker.compose.service"}}'], hidden({ timeout: 10_000 }))
   return parsePublishedContainers(stdout)
 }

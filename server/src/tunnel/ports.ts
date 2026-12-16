@@ -22,8 +22,10 @@ export async function allowedTunnelPorts(deps: TunnelPortDeps, worktreePath: str
     deps.realpath(worktreePath).catch(() => worktreePath)
   ])
   const out = new Map<number, TunnelPort>()
+  // A root of / (or nothing) would make every container "under" the worktree
+  const noRoot = root === '' || root === sep
   for (const p of status ? stackBlockPorts(status) : []) out.set(p.port, p)
-  for (const c of containers) {
+  for (const c of noRoot ? [] : containers) {
     if (!c.workingDir) continue
     const dir = await deps.realpath(c.workingDir).catch(() => c.workingDir!)
     if (!under(dir, root)) continue

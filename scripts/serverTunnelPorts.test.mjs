@@ -39,3 +39,9 @@ test('paths compare by their physical spelling; a failing dep counts as no ports
   const failing = { stackStatus: async () => { throw new Error('no docker') }, publishedContainers: async () => { throw new Error('no docker') }, realpath: async (p) => p }
   assert.deepEqual(await allowedTunnelPorts(failing, '/w/a'), [])
 })
+
+test('a worktree that resolves to / allows no docker ports', async () => {
+  const containers = [{ workingDir: '/srv/a', service: 'web', ports: [3000] }]
+  assert.deepEqual(await allowedTunnelPorts(deps(stopped, containers), '/'), [])
+  assert.deepEqual(await allowedTunnelPorts(deps(stopped, containers, () => ''), '/w/a'), [])
+})

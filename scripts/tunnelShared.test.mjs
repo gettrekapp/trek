@@ -1,7 +1,7 @@
 // scripts/tunnelShared.test.mjs — the shared tunnel helpers (src/shared/tunnel.ts)
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parsePublishedPorts, labelValue, stackBlockPorts, tunnelQuery, parseTunnelQuery } from '../src/shared/tunnel.ts'
+import { parsePublishedPorts, stackBlockPorts, tunnelQuery, parseTunnelQuery } from '../src/shared/tunnel.ts'
 
 test('parsePublishedPorts keeps published TCP ports once, drops unpublished and UDP', () => {
   assert.deepEqual(parsePublishedPorts('0.0.0.0:3000->3000/tcp, :::3000->3000/tcp, 5432/tcp, 0.0.0.0:8080->80/tcp, 0.0.0.0:53->53/udp'), [3000, 8080])
@@ -9,11 +9,15 @@ test('parsePublishedPorts keeps published TCP ports once, drops unpublished and 
   assert.deepEqual(parsePublishedPorts(''), [])
 })
 
-test('labelValue reads one label from docker ps Labels', () => {
-  const labels = 'com.docker.compose.project=app,com.docker.compose.project.working_dir=/srv/a,com.docker.compose.service=web'
-  assert.equal(labelValue(labels, 'com.docker.compose.project.working_dir'), '/srv/a')
-  assert.equal(labelValue(labels, 'com.docker.compose.service'), 'web')
-  assert.equal(labelValue(labels, 'missing'), undefined)
+test('parsePublishedPorts keeps only binds the tunnel can reach on loopback', () => {
+  assert.deepEqual(parsePublishedPorts('[::]:3000->3000/tcp'), [3000])
+  assert.deepEqual(parsePublishedPorts('127.0.0.1:3001->3001/tcp, [::1]:3002->3002/tcp, 3003->3003/tcp'), [3001, 3002])
+  assert.deepEqual(parsePublishedPorts('192.168.1.5:7345->80/tcp'), [])
+  assert.deepEqual(parsePublishedPorts('192.168.1.5:7345->80/tcp, 0.0.0.0:8080->80/tcp, :::8080->80/tcp'), [8080])
+})
+
+test('parsePublishedPorts caps one range at 100 ports', () => {
+  assert.equal(parsePublishedPorts('0.0.0.0:10000-10500->10000-10500/tcp').length, 100)
 })
 
 test('stackBlockPorts: the six ports of a running or starting stack, none when stopped', () => {
@@ -22,6 +26,11 @@ test('stackBlockPorts: the six ports of a running or starting stack, none when s
   assert.equal(stackBlockPorts(running)[0].label, 'App')
   assert.deepEqual(stackBlockPorts({ ...running, containers: 0, upRunning: false }), [])
   assert.deepEqual(stackBlockPorts({ ...running, port: undefined }), [])
+})
+
+test('stackBlockPorts drops ports past 65535', () => {
+  const s = { available: true, slug: 'x', port: 65534, containers: 1, upRunning: true, stopping: false, hasAdmin: false, created: true }
+  assert.deepEqual(stackBlockPorts(s).map((p) => p.port), [65534, 65535])
 })
 
 test('tunnel query round-trips and rejects bad values', () => {

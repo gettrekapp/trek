@@ -45,26 +45,22 @@ export function parseTunnelQuery(q: URLSearchParams): TunnelTarget | null {
   return { projectId, worktreeId, port }
 }
 
+// Host IPs a bind may have for the tunnel (which connects to 127.0.0.1) to reach it: a bind to one LAN address
+// is not on loopback, and 127.0.0.1:<port> there could be a different service.
+const REACHABLE_HOSTS = new Set(['', '0.0.0.0', '::', '[::]', '127.0.0.1', '::1', '[::1]'])
+
 /** Published TCP host ports from `docker ps`'s Ports column, deduped (IPv4 and IPv6 binds repeat them) */
 export function parsePublishedPorts(ports: string): number[] {
   const out = new Set<number>()
   for (const part of ports.split(',')) {
-    const m = part.trim().match(/:(\d+)(?:-(\d+))?->\d+(?:-\d+)?\/tcp$/)
-    if (!m) continue
-    const first = Number(m[1])
-    const last = m[2] ? Number(m[2]) : first
+    const m = part.trim().match(/^(.*):(\d+)(?:-(\d+))?->\d+(?:-\d+)?\/tcp$/)
+    if (!m || !REACHABLE_HOSTS.has(m[1])) continue
+    const first = Number(m[2])
+    const last = m[3] ? Number(m[3]) : first
+    // A range can be thousands wide; the first 100 are plenty and keep the allow-list small
     for (let p = first; p <= last && p - first < 100; p++) if (validPort(p)) out.add(p)
   }
   return [...out]
-}
-
-/** One label's value from `docker ps --format '{{json .}}'`'s Labels (`k=v,k=v`) */
-export function labelValue(labels: string, key: string): string | undefined {
-  for (const pair of labels.split(',')) {
-    const i = pair.indexOf('=')
-    if (i > 0 && pair.slice(0, i) === key) return pair.slice(i + 1)
-  }
-  return undefined
 }
 
 const BLOCK_LABELS = ['App', 'API', 'Port +2', 'Port +3', 'Port +4', 'Admin']
@@ -74,5 +70,5 @@ export function stackBlockPorts(status: StackStatus): TunnelPort[] {
   if (!status.port) return []
   const state = stackState(status)
   if (state !== 'running' && state !== 'starting') return []
-  return BLOCK_LABELS.map((label, i) => ({ port: status.port! + i, label }))
+  return BLOCK_LABELS.map((label, i) => ({ port: status.port! + i, label })).filter((p) => validPort(p.port))
 }
