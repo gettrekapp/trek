@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs'
 import { createNoticeStore, NOTICE_MS, startMessage, suggestStartMessage, finishedMessage } from '../plugins/learn/client/notice.ts'
 import { createLearnMenu } from '../plugins/learn/client/menu.ts'
 import { learnTab } from '../plugins/learn/client/settingsTab.ts'
+import { draftFields, draftForm, formDraft, appliedLink } from '../plugins/learn/client/suggestionView.ts'
 
 test('startMessage: started, nothing new, no transcripts, with skipped counts', () => {
   assert.equal(startMessage({ started: true, terminalId: 't', sessions: 2, skipped: [] }), 'Learning from 2 sessions…')
@@ -293,4 +294,37 @@ test('learnTab: set tells subscribers only on a change', () => {
   learnTab.set('suggestions')
   learnTab.set('knowledge')
   assert.deepEqual(seen, ['suggestions', 'knowledge'])
+})
+
+const sug = (target, draft, extra = {}) => ({ id: 's1', target, title: 't', why: 'w', evidence: [], draft, status: 'open', source: { worktreeId: 'w', branch: 'b', at: '' }, createdAt: '', updatedAt: '', ...extra })
+
+test('draftFields: what each target shows', () => {
+  assert.deepEqual(draftFields(sug('quick-button', { list: 'global', label: 'Test', text: 'npm test' })), [
+    { label: 'Bar', value: 'Global tabs' }, { label: 'Label', value: 'Test' }, { label: 'Text', value: 'npm test', mono: true }
+  ])
+  const au = draftFields(sug('automation', { name: 'PR check', prompt: 'Check', cron: '0 9 * * 1-5', timezone: 'UTC' }))
+  assert.deepEqual(au.map((f) => f.label), ['Name', 'Schedule', 'Prompt'])
+  assert.match(au[1].value, /0 9 \* \* 1-5/)
+  assert.match(au[1].value, /UTC/)
+  assert.deepEqual(draftFields(sug('session-type', { name: 'R', systemPrompt: '', initialMessage: 'Go' })).map((f) => f.label), ['Name', 'First message'])
+  assert.deepEqual(draftFields(sug('task', { title: 'Docs', details: '' })).map((f) => f.label), ['Title'])
+  assert.deepEqual(draftFields(sug('workflow', { workflowId: 'w1', name: 'Fix loop', steps: 3 })), [{ label: 'Workflow', value: 'Fix loop (3 steps, saved off)' }])
+})
+
+test('draftForm and formDraft: an editable draft round-trips through its form', () => {
+  const d = { list: 'worktree', label: 'Test', text: 'npm test' }
+  assert.deepEqual(formDraft('quick-button', draftForm('quick-button', d)), d)
+  const a = { name: 'PR', prompt: 'p', cron: '0 9 * * *' }
+  assert.deepEqual(formDraft('automation', draftForm('automation', a)), a)
+  assert.deepEqual(formDraft('session-type', { name: 'R', systemPrompt: 's', initialMessage: '' }), { name: 'R', systemPrompt: 's' })
+  assert.deepEqual(formDraft('task', { title: 'T', details: 'd' }), { title: 'T', details: 'd' })
+})
+
+test('appliedLink: where an accepted suggestion went', () => {
+  assert.deepEqual(appliedLink(sug('automation', {}, { status: 'accepted' })), { text: 'Added, off — open Automations', page: 'automations' })
+  assert.deepEqual(appliedLink(sug('workflow', {}, { status: 'accepted' })), { text: 'Saved off — open Workflows', page: 'workflows' })
+  assert.deepEqual(appliedLink(sug('task', {}, { status: 'accepted' })), { text: 'Added — open Tasks', page: 'tasks' })
+  assert.deepEqual(appliedLink(sug('quick-button', { list: 'worktree' }, { status: 'accepted' })), { text: "Added to worktree tabs' button bar", page: null })
+  assert.deepEqual(appliedLink(sug('session-type', {}, { status: 'accepted' })), { text: 'Added to the + menu', page: null })
+  assert.equal(appliedLink(sug('task', {})), null)
 })
