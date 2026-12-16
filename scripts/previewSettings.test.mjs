@@ -21,7 +21,7 @@ test('shared constants', () => {
   assert.equal(DEFAULT_CLOUD_URL, 'https://trek-cloud-api.fly.dev')
 })
 
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseEnvLines, mergedEnv, composeFilesFor, resolveDeploySettings } from '../plugins/preview/server/settings.ts'
@@ -58,6 +58,9 @@ test('branch env lines override or add to the repo ones', () => {
 
 test('compose files: the setting, comma separated; else the first default that exists', (t) => {
   const dir = tempDir(t)
+  writeFileSync(join(dir, 'a.yml'), 'services: {}\n')
+  mkdirSync(join(dir, 'ops'))
+  writeFileSync(join(dir, 'ops', 'b.yml'), 'services: {}\n')
   assert.deepEqual(composeFilesFor(' a.yml, ops/b.yml ,', dir), ['a.yml', 'ops/b.yml'])
   assert.equal(codeOf(() => composeFilesFor('', dir)).reason, 'not-configured')
   writeFileSync(join(dir, 'compose.yaml'), 'services: {}\n')
@@ -81,6 +84,49 @@ test('the deploy settings: service and port required, size defaults, env merged'
   assert.equal(codeOf(() => resolveDeploySettings({ service: 'web', port: 70000 }, {}, dir)).code, 'BAD_REQUEST')
   assert.equal(codeOf(() => resolveDeploySettings({ service: 'bad name', port: 80 }, {}, dir)).code, 'BAD_REQUEST')
   assert.equal(codeOf(() => resolveDeploySettings({ service: 'web', port: 80, size: 'huge' }, {}, dir)).code, 'BAD_REQUEST')
+})
+
+test("compose file names: trek-cloud's rule; backslashes refused with a hint; a listed file must exist", (t) => {
+  const dir = tempDir(t)
+  writeFileSync(join(dir, 'a.yml'), 'services: {}\n')
+  const missing = codeOf(() => composeFilesFor('a.yml, ops/missing.yml', dir))
+  assert.equal(missing.code, 'BAD_REQUEST')
+  assert.match(missing.message, /ops\/missing\.yml/)
+  const slash = codeOf(() => composeFilesFor('ops\\b.yml', dir))
+  assert.equal(slash.code, 'BAD_REQUEST')
+  assert.match(slash.message, /use \//)
+  for (const name of ['my compose.yml', 'dé.yml', 'a:b.yml', 'x'.repeat(201)]) {
+    assert.equal(codeOf(() => composeFilesFor(name, dir))?.code, 'BAD_REQUEST', name)
+  }
+  mkdirSync(join(dir, 'dir.yml'))
+  assert.equal(codeOf(() => composeFilesFor('dir.yml', dir))?.code, 'BAD_REQUEST', 'a folder is not a compose file')
+})
+
+test("env: trek-cloud's limits (key length, control characters, total size)", () => {
+  const k128 = 'K' + 'x'.repeat(127)
+  assert.deepEqual(parseEnvLines(`${k128}=1`, 'repo'), { [k128]: '1' })
+  assert.match(codeOf(() => parseEnvLines(`${k128}y=1`, 'repo')).message, /repo env, line 1/)
+  assert.deepEqual(parseEnvLines('TAB=a\tb', 'repo'), { TAB: 'a\tb' })
+  for (const v of ['a\x01b', 'a\rb', 'a\x00b', 'a\x1bb', 'a\ud800b', 'a\ufffeb']) {
+    const e = codeOf(() => parseEnvLines(`A=1\nV=${v}`, 'branch'))
+    assert.equal(e?.code, 'BAD_REQUEST', JSON.stringify(v))
+    assert.match(e.message, /branch env, line 2/)
+  }
+  const big = 'x'.repeat(40 * 1024)
+  assert.equal(Object.keys(mergedEnv(`A=${big}`, '')).length, 1)
+  const over = codeOf(() => mergedEnv(`A=${big}`, `B=${big}`))
+  assert.equal(over?.code, 'BAD_REQUEST')
+  assert.match(over.message, /64 KB|65536/)
+})
+
+test('env: a leading BOM is dropped; __proto__ and friends are ordinary own keys', () => {
+  assert.deepEqual(parseEnvLines('\ufeffA=1\nB=2', 'repo'), { A: '1', B: '2' })
+  const env = parseEnvLines('__proto__=x\nconstructor=y', 'repo')
+  assert.ok(Object.hasOwn(env, '__proto__'))
+  assert.equal(Object.getPrototypeOf(env), Object.prototype)
+  assert.equal(JSON.stringify(env), '{"__proto__":"x","constructor":"y"}')
+  const merged = mergedEnv('__proto__=x\nA=1', '__proto__=z\nhasOwnProperty=h')
+  assert.equal(JSON.stringify(merged), '{"__proto__":"z","A":"1","hasOwnProperty":"h"}')
 })
 
 import { composeServices } from '../plugins/preview/server/compose.ts'
