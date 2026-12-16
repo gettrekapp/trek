@@ -1,5 +1,6 @@
 // The preview plugin's trek-cloud client (hosted previews P2): the Trek-facing /v1 calls, each with a
-// timeout (30 s; the snapshot upload 10 min). The upload streams a file with its Content-Length, so
+// timeout (30 s; create and deploy 3 min, as the cloud runs several Fly calls with settle waits and
+// retries; the snapshot upload 10 min). The upload streams a file with its Content-Length, so
 // the cloud refuses an oversize body at once. Errors are CloudError: the cloud's own code, or OFFLINE
 // for a network failure or timeout. The key goes only in the Authorization header: never in a message.
 import { createReadStream, statSync } from 'node:fs'
@@ -53,21 +54,33 @@ export function checkCloudUrl(raw: string): string {
   return u.toString().replace(/\/+$/, '')
 }
 
+/** Per-call timeouts in ms (tests make them short) */
+export interface CloudTimeouts {
+  timeoutMs?: number
+  createTimeoutMs?: number
+  deployTimeoutMs?: number
+  uploadTimeoutMs?: number
+}
+
 export class CloudClient {
   readonly base: string
   readonly #key: string
   readonly #timeoutMs: number
+  readonly #createTimeoutMs: number
+  readonly #deployTimeoutMs: number
   readonly #uploadTimeoutMs: number
 
-  constructor(opts: { url: string; key: string; timeoutMs?: number; uploadTimeoutMs?: number }) {
+  constructor(opts: { url: string; key: string } & CloudTimeouts) {
     this.base = checkCloudUrl(opts.url)
     this.#key = opts.key
     this.#timeoutMs = opts.timeoutMs ?? 30_000
+    this.#createTimeoutMs = opts.createTimeoutMs ?? 3 * 60_000
+    this.#deployTimeoutMs = opts.deployTimeoutMs ?? 3 * 60_000
     this.#uploadTimeoutMs = opts.uploadTimeoutMs ?? 10 * 60_000
   }
 
   create(body: { label: string; size: string }): Promise<{ id: string; url: string }> {
-    return this.#json('POST', '/v1/environments', body)
+    return this.#json('POST', '/v1/environments', body, this.#createTimeoutMs)
   }
   list(): Promise<{ id: string; url: string; state: string; label: string; lastDeployAt: number | null }[]> {
     return this.#json('GET', '/v1/environments')
@@ -76,7 +89,7 @@ export class CloudClient {
     return this.#json('GET', `/v1/environments/${encodeURIComponent(id)}`)
   }
   deploy(id: string, body: DeployRequest): Promise<{ deployId: string }> {
-    return this.#json('POST', `/v1/environments/${encodeURIComponent(id)}/deploys`, body)
+    return this.#json('POST', `/v1/environments/${encodeURIComponent(id)}/deploys`, body, this.#deployTimeoutMs)
   }
   log(id: string, deployId: string, after: number): Promise<{ lines: { seq: number; text: string }[]; done: boolean }> {
     return this.#json('GET', `/v1/environments/${encodeURIComponent(id)}/deploys/${encodeURIComponent(deployId)}/log?after=${Math.max(0, Math.floor(after))}`)
@@ -95,12 +108,12 @@ export class CloudClient {
     }) as Promise<{ snapshotId: string; bytes: number }>
   }
 
-  #json(method: string, path: string, body?: unknown): Promise<any> {
+  #json(method: string, path: string, body?: unknown, timeoutMs = this.#timeoutMs): Promise<any> {
     const text = body === undefined ? undefined : JSON.stringify(body)
     return this.#request(method, path, {
       headers: text === undefined ? {} : { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(text)) },
       body: (req) => req.end(text),
-      timeoutMs: this.#timeoutMs
+      timeoutMs
     })
   }
 

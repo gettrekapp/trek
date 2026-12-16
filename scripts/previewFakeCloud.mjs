@@ -2,17 +2,35 @@
 // for the preview plugin's tests and smoke (hosted previews P2). Same paths, answers and error shape
 // ({ code, message } with UNAUTHORIZED 401, NOT_FOUND 404, TOO_LARGE 413, BUSY 409, BAD_REQUEST 400)
 // as ~/_repos/trek-cloud/src/api/api.ts. Deploys stay `building` until the test calls finish().
+// `delays` holds an answer back per route (create, list, status, delete, upload, deploy, log) after the
+// work is done, as the real cloud's slow Fly calls do; hang(route) makes a route never answer nor act.
 import { createServer } from 'node:http'
 import { gunzipSync } from 'node:zlib'
 
-export async function startFakeCloud({ key = 'test-key-123', maxSnapshotBytes = 500 * 1024 * 1024 } = {}) {
+const routeOf = (method, path) => {
+  if (path === '/v1/environments') return method === 'POST' ? 'create' : 'list'
+  if (/^\/v1\/environments\/[^/]+$/.test(path)) return method === 'DELETE' ? 'delete' : 'status'
+  if (/\/snapshot$/.test(path)) return 'upload'
+  if (/\/deploys$/.test(path)) return 'deploy'
+  if (/\/log$/.test(path)) return 'log'
+  return 'other'
+}
+
+export async function startFakeCloud({ key = 'test-key-123', maxSnapshotBytes = 500 * 1024 * 1024, delays = {} } = {}) {
   const envs = new Map()
   const calls = []
+  let hung = null
   let n = 0
   const id = (p) => `${p}${(++n).toString(36).padStart(8, '0')}`
   const send = (res, status, body) => {
-    res.writeHead(status, { 'content-type': 'application/json' })
-    res.end(body === undefined ? '' : JSON.stringify(body))
+    const write = () => {
+      if (res.destroyed) return
+      res.writeHead(status, { 'content-type': 'application/json' })
+      res.end(body === undefined ? '' : JSON.stringify(body))
+    }
+    const ms = delays[res.route] ?? 0
+    if (ms > 0) setTimeout(write, ms)
+    else write()
   }
   const fail = (res, status, code, message) => send(res, status, { code, message })
   const readBody = (req, cap) =>
@@ -43,6 +61,8 @@ export async function startFakeCloud({ key = 'test-key-123', maxSnapshotBytes = 
     const url = new URL(req.url, 'http://x')
     const path = url.pathname.replace(/\/+$/, '')
     calls.push(`${req.method} ${path}`)
+    res.route = routeOf(req.method, path)
+    if (hung === res.route) return // never answers, never acts
     if (req.headers.authorization !== `Bearer ${key}`) return fail(res, 401, 'UNAUTHORIZED', 'missing or wrong API key')
     let m
     try {
@@ -122,6 +142,10 @@ export async function startFakeCloud({ key = 'test-key-123', maxSnapshotBytes = 
       const d = envs.get(envId).deploys.at(-1)
       for (const text of texts) d.lines.push({ seq: d.lines.length + 1, text })
     },
+    /** Makes a route ('deploy', 'create', …) never answer nor act; null undoes it */
+    hang(route) {
+      hung = route
+    },
     sleep(envId) {
       envs.get(envId).sleeping = true
     },
@@ -147,6 +171,6 @@ export async function startFakeCloud({ key = 'test-key-123', maxSnapshotBytes = 
       }
       return names
     },
-    close: () => new Promise((r) => server.close(r))
+    close: () => new Promise((r) => (server.closeAllConnections(), server.close(r)))
   }
 }

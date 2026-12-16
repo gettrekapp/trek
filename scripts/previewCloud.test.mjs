@@ -79,3 +79,13 @@ test('the URL: a trailing slash is fine; only https, or http on loopback', () =>
   assert.throws(() => new CloudClient({ url: 'ftp://x', key: 'k' }), /https/)
   assert.equal(new CloudClient({ url: 'http://localhost:9/', key: 'k' }).base, 'http://localhost:9')
 })
+
+test('timeouts: create and deploy have their own (3 min by default), injectable; a slow answer is OFFLINE', async (t) => {
+  const cloud = await fake(t, { delays: { create: 300, deploy: 300 } })
+  const c = new CloudClient({ url: cloud.url, key: cloud.key, createTimeoutMs: 100, deployTimeoutMs: 100, timeoutMs: 5000 })
+  await assert.rejects(c.create({ label: 'x', size: 'shared-1x' }), (e) => e instanceof CloudError && e.code === 'OFFLINE' && /timed out/.test(e.message))
+  const slowOk = new CloudClient({ url: cloud.url, key: cloud.key, createTimeoutMs: 2000, deployTimeoutMs: 2000, timeoutMs: 100 })
+  const env = await slowOk.create({ label: 'y', size: 'shared-1x' })
+  assert.match(env.id, /^e/)
+  assert.equal(cloud.envs.size, 2, 'the timed-out create still made its environment in the cloud')
+})

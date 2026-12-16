@@ -164,3 +164,35 @@ test('upload errors map: TOO_LARGE from the cloud is BAD_REQUEST too-large; the 
   assert.equal((await s.codeOf(s.svc.deploy('p', s.wt.id))).reason, 'too-large')
   assert.deepEqual(readdirSync(s.dataDir).filter((f) => f.startsWith('upload-')), [])
 })
+
+test('deploy: an answer slower than the deploy timeout still records the deploy the cloud started', async (t) => {
+  const s = await setup(t, { cloud: { delays: { deploy: 400 } } })
+  const svc = new PreviewService(s.host, { timeouts: { deployTimeoutMs: 100 } })
+  const res = await svc.deploy('p', s.wt.id)
+  const [env] = [...s.cloud.envs.values()]
+  assert.equal(env.deploys.length, 1)
+  assert.equal(res.deployId, env.deploys[0].id)
+  assert.equal(res.url, env.url)
+  assert.equal(svc.recordOf('p', s.wt).lastDeployId, env.deploys[0].id)
+})
+
+test('deploy: a timeout with no new deploy in the cloud is UPSTREAM; a create timeout says the cloud deletes it after 7 days', async (t) => {
+  const s = await setup(t)
+  const first = await s.svc.deploy('p', s.wt.id)
+  const envId = [...s.cloud.envs.keys()][0]
+  s.cloud.finish(envId, 'live')
+  // a server that never answers the deploy and never starts one
+  const svc = new PreviewService(s.host, { timeouts: { deployTimeoutMs: 100 } })
+  s.cloud.hang('deploy')
+  const r = await s.codeOf(svc.deploy('p', s.wt.id))
+  assert.equal(r.code, 'UPSTREAM')
+  assert.equal(svc.recordOf('p', s.wt).lastDeployId, first.deployId)
+  s.cloud.hang(null)
+
+  const c = await setup(t, { cloud: { delays: { create: 400 } } })
+  const svc2 = new PreviewService(c.host, { timeouts: { createTimeoutMs: 100 } })
+  const r2 = await c.codeOf(svc2.deploy('p', c.wt.id))
+  assert.equal(r2.code, 'UPSTREAM')
+  assert.match(r2.message, /7 days/)
+  assert.equal(svc2.hasRecord('p', c.wt), false)
+})

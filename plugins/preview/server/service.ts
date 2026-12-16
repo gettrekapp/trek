@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto'
 import { rmSync } from 'node:fs'
 import { pluginError, type PluginWorktree, type ServerPluginHost } from '../../../src/shared/plugins/server.ts'
 import { DEFAULT_CLOUD_URL, MAX_SNAPSHOT_BYTES, type PreviewAccount, type PreviewLogLine, type PreviewStatus } from '../shared/types.ts'
-import { CloudClient, CloudError, checkCloudUrl } from './cloud.ts'
+import { CloudClient, CloudError, checkCloudUrl, type CloudTimeouts } from './cloud.ts'
 import { RecordStore, type PreviewRecord, type RecordKey } from './records.ts'
 import { resolveDeploySettings } from './settings.ts'
 import { listSnapshotFiles, writeSnapshot } from './snapshot.ts'
@@ -46,9 +46,11 @@ export class PreviewService {
   readonly #busy = new Set<string>()
 
   private readonly host: Host
+  private readonly timeouts: CloudTimeouts
 
-  constructor(host: Host) {
+  constructor(host: Host, opts: { timeouts?: CloudTimeouts } = {}) {
     this.host = host
+    this.timeouts = opts.timeouts ?? {}
     this.records = new RecordStore(host.dataFile('records.json'))
   }
 
@@ -82,7 +84,7 @@ export class PreviewService {
   #client(): CloudClient {
     const a = this.#account()
     if (!a) throw pluginError('NOT_SIGNED_IN', 'no preview service account: set the API key in Settings → Plugins → Preview environments')
-    return new CloudClient({ url: a.url, key: a.key })
+    return new CloudClient({ ...this.timeouts, url: a.url, key: a.key })
   }
 
   async test(): Promise<{ ok: true; environments: number } | { ok: false; code: string; message: string }> {
@@ -128,12 +130,30 @@ export class PreviewService {
         const label = (w.branch as string).split('/').pop() || 'preview'
         const attempt = async (record: PreviewRecord) => {
           const up = await client.uploadSnapshot(record.environmentId, tmp)
-          const { deployId } = await client.deploy(record.environmentId, { snapshotId: up.snapshotId, composeFiles: settings.composeFiles, service: settings.service, port: settings.port, env: settings.env })
+          const sentAt = Date.now()
+          let deployId: string
+          try {
+            ;({ deployId } = await client.deploy(record.environmentId, { snapshotId: up.snapshotId, composeFiles: settings.composeFiles, service: settings.service, port: settings.port, env: settings.env }))
+          } catch (err) {
+            // A timeout or a dropped connection: the cloud may have started the deploy anyway
+            if (!(err instanceof CloudError && err.code === 'OFFLINE')) throw err
+            const started = await this.#deployStartedSince(client, record, sentAt)
+            if (!started) throw err
+            deployId = started
+          }
           this.records.update(key, { lastDeployId: deployId, lastDeployAt: Date.now(), lastSnapshotBytes: snap.bytes })
           return { deployId, url: record.url }
         }
         const create = async (): Promise<PreviewRecord> => {
-          const env = await client.create({ label, size: settings.size })
+          let env: { id: string; url: string }
+          try {
+            env = await client.create({ label, size: settings.size })
+          } catch (err) {
+            if (err instanceof CloudError && err.code === 'OFFLINE') {
+              throw pluginError('UPSTREAM', `preview service: ${err.message}; the environment may have been made anyway: the preview service deletes it after 7 days unused`)
+            }
+            throw err
+          }
           const record: PreviewRecord = { environmentId: env.id, url: env.url, size: settings.size }
           this.records.set(key, record)
           return record
@@ -155,6 +175,17 @@ export class PreviewService {
       }
     } finally {
       this.#busy.delete(lock)
+    }
+  }
+
+  /** After a deploy request failed OFFLINE: the deploy the cloud started since `sentAt`, if any */
+  async #deployStartedSince(client: CloudClient, record: PreviewRecord, sentAt: number): Promise<string | null> {
+    try {
+      const d = (await client.status(record.environmentId)).latestDeploy
+      if (!d || d.id === record.lastDeployId || d.startedAt < sentAt) return null
+      return d.state === 'building' || d.state === 'live' || d.state === 'failed' ? d.id : null
+    } catch {
+      return null
     }
   }
 
