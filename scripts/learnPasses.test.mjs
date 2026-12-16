@@ -52,7 +52,9 @@ function setup(overrides = {}, before = () => {}) {
     learn: { name: 'Learn From', title: (b) => `Learn: ${b}`, isRead: (p, s) => store.isLearned(p, s), markRead: (p, ids) => store.markLearned(p, ids), prompt: (_p, input) => `LEARN ${input.digests.length}` },
     suggest: { name: 'Suggest improvements', title: (b) => `Suggest: ${b}`, isRead: (_p, s) => suggested.has(s), markRead: (_p, ids) => ids.forEach((id) => suggested.add(id)), prompt: (projectId, input) => `SUGGEST ${projectId} ${input.digests.length}` }
   }
-  const passes = createPasses({ host, modes, digestDir: join(dir, 'digests'), newId: () => 'pass1' })
+  // A new id per pass, so passes running side by side get their own digest folders (pass1, pass2, ...)
+  let i = 0
+  const passes = createPasses({ host, modes, digestDir: join(dir, 'digests'), newId: () => `pass${++i}` })
   return { dir, store, passes, started, suggested, emitted, fire: (e) => activity(e) }
 }
 
@@ -210,10 +212,11 @@ test('the suggestion prompt: digests, existing setup as data, earlier suggestion
 
 test('modes: learn and suggest run side by side on one worktree, each with its own title, prompt and read record', async () => {
   let n = 0
-  const { passes, started, store, suggested, emitted } = setup({ startGlobalSession: (projectId, p) => (started.push({ projectId, ...p }), { terminalId: `s-${++n}` }) })
+  const { dir, passes, started, store, suggested, emitted } = setup({ startGlobalSession: (projectId, p) => (started.push({ projectId, ...p }), { terminalId: `s-${++n}` }) })
   await passes.start('p1', 'w1', 'learn')
   await passes.start('p1', 'w1', 'suggest')
   assert.deepEqual(started.map((s) => [s.title, s.prompt]), [['Learn: feat/x', 'LEARN 2'], ['Suggest: feat/x', 'SUGGEST p1 2']])
+  assert.deepEqual(started.map((s) => s.addDirs[0]), [join(dir, 'digests', 'p1', 'pass1'), join(dir, 'digests', 'p1', 'pass2')])
   assert.deepEqual(passes.running('p1').map((r) => r.mode), ['learn', 'suggest'])
   await assert.rejects(passes.start('p1', 'w1', 'suggest'), (e) => e.code === 'CONFLICT' && /Suggest improvements is already running/.test(e.message))
   passes.counted('p1', 's-2', 'x1', 'quick-button')
@@ -223,4 +226,6 @@ test('modes: learn and suggest run side by side on one worktree, each with its o
   assert.equal(store.isLearned('p1', 't1'), false, 'a suggest pass marks nothing learned')
   assert.deepEqual(emitted.filter((e) => e[1] === 'finished').map((e) => e[2]), [{ projectId: 'p1', worktreeId: 'w1', branch: 'feat/x', mode: 'suggest', counts: { 'quick-button': 1, workflow: 1 }, sessions: 2 }])
   assert.deepEqual(passes.running('p1').map((r) => r.mode), ['learn'])
+  assert.equal(existsSync(join(dir, 'digests', 'p1', 'pass2')), false, "the suggest pass's digests are gone")
+  assert.equal(existsSync(join(dir, 'digests', 'p1', 'pass1')), true, "the learn pass's digests are still there")
 })

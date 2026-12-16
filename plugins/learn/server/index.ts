@@ -39,7 +39,7 @@ export function setupLearn(host: ServerPluginHost): PluginInstance {
     }
   })
   return {
-    handlers: learnHandlers({ host, store, passes }),
+    handlers: learnHandlers({ host, store, suggestions, passes }),
     mcpTools: [...learnTools({ host, store, passes }), ...suggestTools({ host, suggestions, passes })],
     mcpInstructions: LEARN_MCP_INSTRUCTIONS,
     dispose: () => passes.dispose()

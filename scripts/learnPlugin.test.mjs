@@ -230,3 +230,71 @@ test('suggest_improvement: at most 8 per pass', async (t) => {
   for (let i = 0; i < 8; i++) await add(i)
   await assert.rejects(async () => add(8), (e) => e.code === 'BAD_REQUEST' && /At most 8/.test(e.message))
 })
+
+test('handlers: list, edit, accept (applies through the host), dismiss, restore; refusals', async (t) => {
+  const added = []
+  const emitted = []
+  const host = fakeHost(tempDir(t), { added, emitted })
+  const instance = setup(t, host)
+  const ctx = { projectId: 'p1', caller: '' }
+  const h = (name, p) => instance.handlers[name]({ projectId: 'p1', ...p }, ctx)
+  const s = await h('suggest', { worktreeId: 'w1' })
+  const make = (target, draft) => call(instance, 'suggest_improvement', { terminalId: s.terminalId, target, title: target, why: 'w', draft })
+  const qb = await make('quick-button', { list: 'worktree', label: 'Test', text: 'npm test' })
+  const au = await make('automation', { name: 'PR check', prompt: 'Check', cron: '0 9 * * *' })
+  const st = await make('session-type', { name: 'Reviewer', systemPrompt: 'You review.' })
+  const tk = await make('task', { title: 'Docs' })
+  assert.deepEqual((await h('status', {})).running, [{ worktreeId: 'w1', terminalId: s.terminalId, mode: 'suggest' }])
+  assert.equal((await h('suggestions', { status: 'open' })).suggestions.length, 4)
+  assert.deepEqual((await h('suggestions', { target: 'task' })).suggestions.map((x) => x.id), [tk.id])
+  await assert.rejects(async () => h('suggestions', { status: 'nope' }), (e) => e.code === 'BAD_REQUEST')
+
+  const edited = await h('updateSuggestion', { id: qb.id, draft: { list: 'global', label: 'Tests', text: 'npm test' } })
+  assert.deepEqual(edited.draft, { list: 'global', label: 'Tests', text: 'npm test' })
+  await assert.rejects(async () => h('updateSuggestion', { id: qb.id, draft: { list: 'global', label: '', text: 'x' } }), (e) => e.code === 'BAD_REQUEST')
+
+  for (const x of [qb, au, st]) await h('accept', { id: x.id })
+  assert.deepEqual(added.map(([target, projectId, p]) => [target, projectId, p]), [
+    ['quick-button', 'p1', { list: 'global', label: 'Tests', text: 'npm test' }],
+    ['automation', 'p1', { name: 'PR check', prompt: 'Check', cron: '0 9 * * *' }],
+    ['session-type', 'p1', { name: 'Reviewer', systemPrompt: 'You review.' }]
+  ])
+  const accepted = (await h('suggestions', { status: 'accepted' })).suggestions
+  assert.deepEqual(accepted.map((x) => x.applied.id).sort(), ['au1', 'qb1', 'st1'])
+  await assert.rejects(async () => h('accept', { id: qb.id }), (e) => e.code === 'CONFLICT')
+  await assert.rejects(async () => h('updateSuggestion', { id: qb.id, draft: { list: 'global', label: 'x', text: 'x' } }), (e) => e.code === 'CONFLICT')
+
+  await h('dismiss', { id: tk.id })
+  await assert.rejects(async () => h('accept', { id: tk.id }), (e) => e.code === 'CONFLICT')
+  await h('restore', { id: tk.id })
+  await assert.rejects(async () => h('restore', { id: tk.id }), (e) => e.code === 'CONFLICT')
+  await h('accept', { id: tk.id })
+  assert.deepEqual(added.at(-1), ['task', 'p1', { title: 'Docs', details: '' }])
+  await assert.rejects(async () => h('accept', { id: 'nope' }), (e) => e.code === 'NOT_FOUND')
+  assert.ok(emitted.filter((e) => e[1] === 'changed').length >= 8)
+})
+
+test('accept: a host refusal leaves the suggestion open with its message; two accepts at once: one wins', async (t) => {
+  let release
+  const host = fakeHost(tempDir(t))
+  host.addTask = async () => { throw Object.assign(new Error("Tasks is turned off in this project's settings"), { code: 'TOOL_ERROR' }) }
+  host.addQuickButton = () => new Promise((r) => { release = () => r({ id: 'qb1' }) })
+  const instance = setup(t, host)
+  const ctx = { projectId: 'p1', caller: '' }
+  const h = (name, p) => instance.handlers[name]({ projectId: 'p1', ...p }, ctx)
+  const s = await h('suggest', { worktreeId: 'w1' })
+  const tk = await call(instance, 'suggest_improvement', { terminalId: s.terminalId, target: 'task', title: 't', why: 'w', draft: { title: 'Docs' } })
+  await assert.rejects(async () => h('accept', { id: tk.id }), (e) => /turned off/.test(e.message))
+  assert.equal((await h('suggestions', {})).suggestions.find((x) => x.id === tk.id).status, 'open')
+  const qb = await call(instance, 'suggest_improvement', { terminalId: s.terminalId, target: 'quick-button', title: 'q', why: 'w', draft: { list: 'worktree', label: 'T', text: 't' } })
+  const first = h('accept', { id: qb.id })
+  await assert.rejects(async () => h('accept', { id: qb.id }), (e) => e.code === 'CONFLICT')
+  release()
+  assert.equal((await first).status, 'accepted')
+})
+
+test('handlers refuse when the plugin is off', async (t) => {
+  const instance = setup(t, fakeHost(tempDir(t), { enabled: false }))
+  await assert.rejects(async () => instance.handlers.suggestions({ projectId: 'p1' }, { projectId: 'p1', caller: '' }), (e) => /off/.test(e.message))
+  await assert.rejects(async () => instance.handlers.suggest({ projectId: 'p1', worktreeId: 'w1' }, { projectId: 'p1', caller: '' }), (e) => /off/.test(e.message))
+})
