@@ -11,6 +11,9 @@ import type {
   V2StreamOpenResult,
   StreamRelayEvent,
   V2StreamApi,
+  PortForwardApi,
+  PortForwardEvent,
+  PortForwardRequest,
   AppServerPairing,
   AppServerTest,
   InitialWindowState,
@@ -159,6 +162,12 @@ const api = {
     close: (socketId: string): void => ipcRenderer.send('v2stream:close', { socketId }),
     onEvent: (callback: (event: StreamRelayEvent) => void): (() => void) => subscribe('v2stream:event', callback)
   } satisfies V2StreamApi,
+  // Remote stack port forwarding: main listens on this computer and tunnels to the window's server.
+  portForward: {
+    forward: (req: PortForwardRequest): Promise<PortForwardEvent> => ipcRenderer.invoke('portForward:forward', req),
+    stop: (key: string): void => ipcRenderer.send('portForward:stop', key),
+    onEvent: (callback: (event: PortForwardEvent) => void): (() => void) => subscribe('portForward:event', callback)
+  } satisfies PortForwardApi,
 
   // Dialogs
   /** Resolves true for the confirm button; `cancelLabel` renames Cancel, `defaultCancel` makes it the default. */

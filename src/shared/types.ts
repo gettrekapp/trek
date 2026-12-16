@@ -306,6 +306,18 @@ export interface PortForwardEvent {
   ports: PortForwardPortState[]
 }
 
+/**
+ * The renderer's port forwarding surface (window.api.portForward): main listens on this computer and tunnels to the
+ * window's server (src/main/portForward.ts). The web client has none to give (src/web/webApi.ts refuses).
+ */
+export interface PortForwardApi {
+  forward(req: PortForwardRequest): Promise<PortForwardEvent>
+  /** `key` is the forward's event key (forwardKey) */
+  stop(key: string): void
+  /** Later changes (a port the server refused); returns the unsubscribe */
+  onEvent(callback: (event: PortForwardEvent) => void): () => void
+}
+
 /** The result of a one-shot v2 connection test. */
 export interface AppServerTest {
   status: string

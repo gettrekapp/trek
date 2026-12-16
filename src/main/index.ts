@@ -32,6 +32,7 @@ import {
 import { localStatusLabel } from '../shared/appServerRules.ts'
 import { registerV2Relay } from './v2relay'
 import { registerStreamRelay } from './v2streamIpc'
+import { registerPortForward } from './portForwardIpc'
 import { importFromMenu, offerFirstLaunchImport, openFromOs, registerImportHandlers } from './importUi'
 import { fixPath } from './env'
 import { removeStaleMcpConfigs } from './staleMcpConfigs'
@@ -296,6 +297,7 @@ app.whenReady().then(async () => {
   registerAppServerHandlers({ linked: attention.linked, unlinked: attention.unlinked, listChanged: attention.relabel, windowTarget: windowServerTarget })
   registerV2Relay()
   registerStreamRelay()
+  registerPortForward()
   registerLocalServerHandlers()
   startAppUpdates({ prepareQuit })
   buildMenu()
