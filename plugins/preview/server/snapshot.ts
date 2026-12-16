@@ -3,9 +3,10 @@
 // streams (no shell tar, so it works on a Windows server too). Symlinks are stored as links, never
 // followed. A tracked file takes git's mode (executable bit, and a symlink a checkout without
 // symlinks wrote as a file), so a Windows server's snapshot runs the same. A file git lists that is gone now (deleted, not yet committed) is skipped, and so is a
-// submodule (a directory). The gzip bytes are counted while writing and the write stops past the
+// submodule (a directory); one that can't be read is a BAD_REQUEST naming it. The gzip bytes are counted while writing and the write stops past the
 // cap. Long names and link targets go in PAX headers.
-import { createReadStream, createWriteStream, lstatSync, readFileSync, readlinkSync, rmSync, type Stats } from 'node:fs'
+import { createWriteStream, lstatSync, readFileSync, readlinkSync, rmSync } from 'node:fs'
+import { open } from 'node:fs/promises'
 import { Transform, type Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { createGzip } from 'node:zlib'
@@ -39,6 +40,28 @@ export async function listSnapshotFiles(run: Run, worktreePath: string): Promise
   }
   for (const path of others.split('\0')) if (path && !byPath.has(path)) byPath.set(path, { path })
   return [...byPath.values()].sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0))
+}
+
+const READ_CHUNK = 64 * 1024
+const ZEROS = Buffer.alloc(READ_CHUNK, 0)
+
+const errCode = (e: unknown): string | undefined => (e as NodeJS.ErrnoException | null)?.code
+
+/**
+ * Runs a read of one listed file: undefined when it has gone since git listed it (or its folder
+ * has), BAD_REQUEST naming it when it can't be read; any other failure as it is.
+ */
+async function readable<T>(rel: string, read: () => T | Promise<T>): Promise<T | undefined> {
+  try {
+    return await read()
+  } catch (e) {
+    const code = errCode(e)
+    if (code === 'ENOENT' || code === 'ENOTDIR') return undefined
+    if (code === 'EACCES' || code === 'EPERM') {
+      throw pluginError('BAD_REQUEST', `can't read ${rel} for the snapshot (permission denied); fix its permissions, or add it to .gitignore if the preview doesn't need it`)
+    }
+    throw e
+  }
 }
 
 /** A symlink git tracks that a checkout without symlinks (core.symlinks=false) wrote as a file holding the target: at most this long */
@@ -135,41 +158,54 @@ export async function writeSnapshot(root: string, files: readonly (string | Snap
       const gitMode = typeof file === 'string' ? undefined : file.gitMode
       if (gitMode === '160000') continue // a submodule
       const abs = join(root, rel)
-      let st: Stats
-      try {
-        st = lstatSync(abs)
-      } catch {
-        continue // deleted since git listed it
-      }
-      const mtime = st.mtimeMs / 1000
+      const st = await readable(rel, () => lstatSync(abs))
+      if (!st) continue // deleted since git listed it
       if (st.isSymbolicLink()) {
-        const target = readlinkSync(abs)
-        await writeEntryHeader(write, rel, { size: 0, mode: 0o777, mtime, type: '2', linkname: target })
+        const target = await readable(rel, () => readlinkSync(abs))
+        if (target === undefined) continue
+        await writeEntryHeader(write, rel, { size: 0, mode: 0o777, mtime: st.mtimeMs / 1000, type: '2', linkname: target })
         count++
         continue
       }
       if (!st.isFile()) continue // a submodule's directory, a socket…
       if (gitMode === '120000' && st.size <= MAX_LINK_FILE) {
         // git says symlink, the checkout wrote a file: its content is the target (as git stores it)
-        const target = readFileSync(abs, 'utf8')
-        await writeEntryHeader(write, rel, { size: 0, mode: 0o777, mtime, type: '2', linkname: target })
+        const target = await readable(rel, () => readFileSync(abs, 'utf8'))
+        if (target === undefined) continue
+        await writeEntryHeader(write, rel, { size: 0, mode: 0o777, mtime: st.mtimeMs / 1000, type: '2', linkname: target })
         count++
         continue
       }
-      // a tracked file takes git's mode (a Windows checkout has no executable bit); an untracked one its own
-      const mode = gitMode === '100755' ? 0o755 : gitMode === '100644' ? 0o644 : st.mode & 0o111 ? 0o755 : 0o644
-      await writeEntryHeader(write, rel, { size: st.size, mode, mtime, type: '0' })
-      let written = 0
-      for await (const chunk of createReadStream(abs)) {
-        const c = chunk as Buffer
-        const take = Math.min(c.length, st.size - written)
-        if (take > 0) await write(take === c.length ? c : c.subarray(0, take))
-        written += take
-        if (written >= st.size) break
+      // opened before its header is written, so a file that vanished or can't be read is known in time
+      const fh = await readable(rel, () => open(abs, 'r'))
+      if (!fh) continue
+      try {
+        const fst = await fh.stat()
+        if (!fst.isFile()) continue // replaced since the lstat
+        const size = fst.size
+        // a tracked file takes git's mode (a Windows checkout has no executable bit); an untracked one its own
+        const mode = gitMode === '100755' ? 0o755 : gitMode === '100644' ? 0o644 : fst.mode & 0o111 ? 0o755 : 0o644
+        await writeEntryHeader(write, rel, { size, mode, mtime: fst.mtimeMs / 1000, type: '0' })
+        let written = 0
+        while (written < size) {
+          // a fresh buffer per read: gzip holds on to what it was given until it has compressed it
+          const buf = Buffer.allocUnsafe(Math.min(READ_CHUNK, size - written))
+          const { bytesRead } = await fh.read(buf, 0, buf.length, written)
+          if (bytesRead === 0) break // shrank while read
+          await write(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead))
+          written += bytesRead
+        }
+        while (written < size) {
+          // shrank while read: the header promised `size` bytes
+          const n = Math.min(ZEROS.length, size - written)
+          await write(n === ZEROS.length ? ZEROS : ZEROS.subarray(0, n))
+          written += n
+        }
+        await write(padTo512(size))
+        count++
+      } finally {
+        await fh.close()
       }
-      if (written < st.size) await write(Buffer.alloc(st.size - written, 0)) // shrank while read
-      await write(padTo512(st.size))
-      count++
     }
     await write(Buffer.alloc(1024, 0))
     gzip.end()

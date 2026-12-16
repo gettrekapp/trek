@@ -193,3 +193,20 @@ test('writeSnapshot still takes plain paths', { skip }, async (t) => {
   const x = extract(t, out)
   assert.equal(statSync(join(x, 'web', 'run.sh')).mode & 0o777, 0o755)
 })
+
+const asRoot = typeof process.getuid === 'function' && process.getuid() === 0
+test('an unreadable file: BAD_REQUEST naming it, pointing at .gitignore, the partial file removed', { skip: skip || (asRoot ? 'root reads a chmod 000 file' : false) }, async (t) => {
+  const dir = repo(t)
+  writeFileSync(join(dir, 'secret.key'), 'nope\n')
+  chmodSync(join(dir, 'secret.key'), 0o000)
+  const out = join(dir, '..', `${dir.split('/').pop()}.tgz`)
+  t.after(() => rmSync(out, { force: true }))
+  const entries = await listSnapshotFiles(run, dir)
+  await assert.rejects(writeSnapshot(dir, entries, out, { maxBytes: 10 * 1024 * 1024 }), (e) => {
+    assert.equal(e.code, 'BAD_REQUEST')
+    assert.match(e.message, /secret\.key/)
+    assert.match(e.message, /\.gitignore/)
+    return true
+  })
+  assert.equal(existsSync(out), false)
+})
