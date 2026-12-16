@@ -77,6 +77,17 @@ test('teardown: one ticked item on remove when the branch has an environment; no
   assert.deepEqual(await lc.plan(ctx, w, 'remove'), [])
 })
 
+test('teardown: signed out, the item is offered unticked and says the environment stays', async (t) => {
+  const s = await setup(t)
+  await s.call('setAccount', { url: s.cloud.url, key: s.cloud.key })
+  await s.call('deploy', { worktreeId: 'fx' })
+  await s.call('clearAccount')
+  const w = s.host.worktree('p', 'fx')
+  assert.deepEqual(await s.plugin.worktreeLifecycle.plan({ projectId: 'p', caller: '' }, w, 'remove'), [
+    { id: 'delete', label: 'Delete the preview environment x-abcdef.preview.test (signed out: it stays until the cloud removes it after 7 days unused)', checked: false }
+  ])
+})
+
 import { ALWAYS_ASK_TOOLS, NEVER_TOOLS } from '../src/host/bot/policy.ts'
 
 const toolOf = (plugin, name) => plugin.mcpTools.find((x) => x.definition.name === name)
