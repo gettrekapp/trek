@@ -43,7 +43,10 @@ export function mapCloudError(err: unknown): Error {
 
 export class PreviewService {
   readonly records: RecordStore
-  readonly #busy = new Set<string>()
+  /** What holds each branch now: one deploy or one delete at a time */
+  readonly #busy = new Map<string, 'deploy' | 'delete'>()
+  /** Bumped by each delete: a deploy re-creates a vanished environment only if none happened since it started */
+  readonly #generation = new Map<string, number>()
 
   private readonly host: Host
   private readonly timeouts: CloudTimeouts
@@ -118,8 +121,11 @@ export class PreviewService {
     if (!this.host.isEnabled(projectId)) throw pluginError('BAD_REQUEST', OFF_MESSAGE)
     const key = this.#keyOf(projectId, w)
     const lock = JSON.stringify(key)
-    if (this.#busy.has(lock)) throw pluginError('CONFLICT', 'a deploy is already running', { reason: 'busy' })
-    this.#busy.add(lock)
+    const holder = this.#busy.get(lock)
+    if (holder === 'deploy') throw pluginError('CONFLICT', 'a deploy is already running', { reason: 'busy' })
+    if (holder === 'delete') throw pluginError('CONFLICT', 'the preview environment is being deleted', { reason: 'busy' })
+    this.#busy.set(lock, 'deploy')
+    const generation = this.#generation.get(lock) ?? 0
     try {
       const settings = resolveDeploySettings(this.host.repoSettings(projectId, w.repoId), this.host.branchSettings(projectId, w.repoId, w.branch as string), w.path)
       const client = this.#client()
@@ -164,6 +170,7 @@ export class PreviewService {
             return await attempt(existing ?? (await create()))
           } catch (err) {
             if (!(existing && err instanceof CloudError && err.code === 'NOT_FOUND')) throw err
+            if ((this.#generation.get(lock) ?? 0) !== generation) throw err // deleted on purpose meanwhile
             this.records.forget(key) // the cloud deleted it (TTL): start over once
             return await attempt(await create())
           }
@@ -247,16 +254,27 @@ export class PreviewService {
     await this.deleteFor(projectId, w)
   }
 
-  /** The branch's environment deleted in the cloud and forgotten here (the lifecycle's teardown too) */
+  /** The branch's environment deleted in the cloud and forgotten here (the lifecycle's teardown too).
+   *  Refused (CONFLICT busy) while a deploy or another delete holds the branch. */
   async deleteFor(projectId: string, w: Pick<PluginWorktree, 'repoId' | 'branch'>): Promise<void> {
     const key = this.#keyOf(projectId, w)
+    const lock = JSON.stringify(key)
+    const holder = this.#busy.get(lock)
+    if (holder === 'deploy') throw pluginError('CONFLICT', "a deploy is running; delete it when it's done", { reason: 'busy' })
+    if (holder === 'delete') throw pluginError('CONFLICT', 'the preview environment is already being deleted', { reason: 'busy' })
     const record = this.records.get(key)
     if (!record) return
+    this.#busy.set(lock, 'delete')
+    this.#generation.set(lock, (this.#generation.get(lock) ?? 0) + 1)
     try {
-      await this.#client().delete(record.environmentId)
-    } catch (err) {
-      if (!(err instanceof CloudError && err.code === 'NOT_FOUND')) throw mapCloudError(err)
+      try {
+        await this.#client().delete(record.environmentId)
+      } catch (err) {
+        if (!(err instanceof CloudError && err.code === 'NOT_FOUND')) throw mapCloudError(err)
+      }
+      this.records.forget(key)
+    } finally {
+      this.#busy.delete(lock)
     }
-    this.records.forget(key)
   }
 }
