@@ -221,6 +221,13 @@ export function PreviewPanel({ worktree, visible }: WorktreeSlotProps & { visibl
     })
   }
 
+  // Whenever there is an environment to delete (the account blocker is the only one that hides it)
+  const deleteButton = record ? (
+    <button className="btn btn-ghost" disabled={busy !== undefined} onClick={() => void remove()}>
+      {busy === 'delete' ? 'Deleting…' : 'Delete'}
+    </button>
+  ) : null
+
   return (
     <div className="preview-panel" style={style}>
       {record && url ? (
@@ -284,17 +291,14 @@ export function PreviewPanel({ worktree, visible }: WorktreeSlotProps & { visibl
           <button className="btn" disabled={busy !== undefined || building} onClick={() => void deployWithService()}>
             {busy === 'deploy' ? 'Deploying…' : 'Deploy'}
           </button>
+          {deleteButton}
         </div>
       ) : (
         <div className="preview-row">
           <button className="btn" disabled={busy !== undefined || building} onClick={() => void deploy()}>
             {busy === 'deploy' ? 'Uploading…' : building ? 'Building…' : record ? 'Redeploy' : 'Deploy'}
           </button>
-          {record && (
-            <button className="btn btn-ghost" disabled={busy !== undefined} onClick={() => void remove()}>
-              {busy === 'delete' ? 'Deleting…' : 'Delete'}
-            </button>
-          )}
+          {deleteButton}
         </div>
       )}
 
