@@ -165,3 +165,32 @@ test('store actions: busy per branch, errors per branch, account', () => {
   s.setAccount({ configured: true, url: 'https://x' })
   assert.equal(usePreviewStore.getState().account.configured, true)
 })
+
+import { readFileSync } from 'node:fs'
+import { previewPanelEntry } from '../plugins/preview/client/panelEntry.ts'
+
+test('panel entry: any worktree on a branch; the dot from the status', () => {
+  usePreviewStore.getState().reset()
+  const host = fakeHost({}, repoWith([]))
+  assert.equal(previewPanelEntry(host, wt('w', undefined)), null)
+  assert.deepEqual(previewPanelEntry(host, wt('w', 'b')), { label: 'Preview', title: 'Deploy this branch to Trek Cloud for a public URL' })
+  usePreviewStore.getState().setStatus('r\u0000b', { state: 'live', url: 'https://u' })
+  assert.equal(previewPanelEntry(host, wt('w', 'b')).dot, 'running')
+  usePreviewStore.getState().reset()
+})
+
+// builtin.client.ts pulls in .tsx client halves (and their CSS), which plain Node can't load: its
+// array literal and the plugin's index, read as text (as simClient.test.mjs does).
+test('registered right before campsite, the server order; fills its slots', () => {
+  const source = readFileSync(new URL('../plugins/builtin.client.ts', import.meta.url), 'utf8')
+  const list = /BUILTIN_CLIENT_PLUGINS[^=]*=\s*\[([^\]]*)\]/.exec(source)
+  assert.ok(list, 'BUILTIN_CLIENT_PLUGINS is an array literal')
+  const ids = list[1].replace(/\/\/.*$/gm, '').split(',').map((e) => e.trim()).filter(Boolean)
+  assert.equal(ids.at(-1), 'campsiteClientPlugin')
+  assert.equal(ids.at(-2), 'previewClientPlugin')
+  assert.match(source, /import \{ previewClientPlugin \} from '\.\/preview\/client\/index\.tsx'/)
+  const index = readFileSync(new URL('../plugins/preview/client/index.tsx', import.meta.url), 'utf8')
+  for (const slot of ['worktreePanel', 'worktreeChip', 'sidebarBadge', 'hoverRow', 'repoSettings', 'settings', 'Runtime']) {
+    assert.match(index, new RegExp(`\\b${slot}\\s*:`), slot)
+  }
+})
