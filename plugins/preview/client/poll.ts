@@ -5,7 +5,7 @@
 import type { ClientPluginHost, PluginRepo } from '../../../src/shared/plugins/client.ts'
 import type { PreviewRecordView, PreviewState } from '../shared/types.ts'
 import { previewApi } from './api.ts'
-import { branchKey, SLOW_STATUS_MS, statusDelayMs, worktreeForBranch } from './model.ts'
+import { branchKey, FAST_STATUS_MS, SLOW_STATUS_MS, statusDelayMs, worktreeForBranch } from './model.ts'
 import { usePreviewStore, type PreviewAction } from './store.ts'
 
 type Host = Pick<ClientPluginHost, 'projectId' | 'request' | 'isCurrent' | 'repos'>
@@ -54,7 +54,7 @@ export function dueStatuses(
     const last = statuses[key]
     // The later of the last answer and the last attempt: a failing call is not retried every tick
     const asked = Math.max(last?.at ?? -Infinity, askedAt[key] ?? -Infinity)
-    const delay = last || askedAt[key] === undefined ? statusDelayMs(last?.status.state, busy[key] === 'deploy') : Math.max(SLOW_STATUS_MS, statusDelayMs(undefined, busy[key] === 'deploy'))
+    const delay = last || askedAt[key] === undefined ? statusDelayMs(last?.status.state, busy[key] === 'deploy') : (busy[key] === 'deploy' ? FAST_STATUS_MS : SLOW_STATUS_MS)
     if (asked === -Infinity || now - asked >= delay) due.push([r.repoId, r.branch])
   }
   return due

@@ -333,3 +333,11 @@ test('forgetStatuses clears statuses and asks, keeps records', () => {
   assert.deepEqual(n.askedAt, {})
   assert.deepEqual(Object.keys(n.records), ['k'])
 })
+
+test('a failed ask while deploying waits the fast delay, otherwise the slow one', () => {
+  const records = { 'r\u0000a': { repoId: 'r', branch: 'a' } }
+  const repos = repoWith([wt('wa', 'a')])
+  const asked = { 'r\u0000a': 10_000 }
+  assert.deepEqual(dueStatuses(records, {}, { 'r\u0000a': 'deploy' }, repos, 26_000, asked), [['r', 'a']])
+  assert.deepEqual(dueStatuses(records, {}, {}, repos, 26_000, asked), [])
+})
