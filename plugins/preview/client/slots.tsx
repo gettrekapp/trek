@@ -61,12 +61,14 @@ export function PreviewBadge({ worktree }: WorktreeSlotProps): React.JSX.Element
 
 /** The hover card's Preview row: "live — x-abc.preview.dev". */
 export function PreviewHoverRow({ worktree }: WorktreeSlotProps): React.JSX.Element | null {
-  const { record, status } = useBranch(worktree)
+  const { record, status, busy } = useBranch(worktree)
   if (!record) return null
+  // Like the badge: this window's running action over the last status
+  const state = busy === 'delete' ? 'deleting' : busy ? 'building' : (status?.state ?? 'unknown')
   return (
     <>
       <dt>Preview</dt>
-      <dd>{`${status?.state ?? 'unknown'} — ${hostOf(record.url)}`}</dd>
+      <dd>{`${state} — ${hostOf(record.url)}`}</dd>
     </>
   )
 }
