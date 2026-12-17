@@ -211,29 +211,27 @@ test('deploy: a timeout with no new deploy in the cloud is UPSTREAM; a create ti
 })
 
 test('delete while a deploy runs is CONFLICT busy; deploy + delete together never leave a silently recreated environment', async (t) => {
-  const s = await setup(t)
-  await s.svc.deploy('p', s.wt.id)
-  s.cloud.finish([...s.cloud.envs.keys()][0], 'live')
-  const d = s.svc.deploy('p', s.wt.id)
-  const del = s.codeOf(s.svc.delete('p', s.wt.id))
-  const [deployed, deleted] = await Promise.all([s.codeOf(d), del])
-  const record = s.svc.hasRecord('p', s.wt)
-  if (deleted === null) {
-    assert.equal(s.cloud.envs.size, 0)
-    assert.equal(record, false)
-  } else {
-    assert.deepEqual(deleted, { code: 'CONFLICT', reason: 'busy', message: "a deploy is running; delete it when it's done" })
-    assert.equal(deployed, null)
-    assert.equal(s.cloud.envs.size, 1)
-    assert.equal(record, true)
+  // the cloud does the work at once and holds each answer back: a route's work seen = its caller holds the branch
+  const s = await setup(t, { cloud: { delays: { upload: 300, delete: 300 } } })
+  const until = async (ok) => {
+    while (!ok()) await new Promise((r) => setTimeout(r, 5))
   }
-  s.cloud.finish([...s.cloud.envs.keys()][0], 'live')
+  await s.svc.deploy('p', s.wt.id)
+  const env = [...s.cloud.envs.values()][0]
+  s.cloud.finish(env.id, 'live')
+  const d = s.svc.deploy('p', s.wt.id)
+  await until(() => env.snapshots.size === 2) // the deploy's upload reached the cloud: the deploy holds the lock
+  assert.deepEqual(await s.codeOf(s.svc.delete('p', s.wt.id)), { code: 'CONFLICT', reason: 'busy', message: "a deploy is running; delete it when it's done" })
+  const deployed = await d
+  assert.equal(deployed.deployId, env.deploys.at(-1).id)
+  assert.equal(s.cloud.envs.size, 1)
+  assert.equal(s.svc.hasRecord('p', s.wt), true)
+  s.cloud.finish(env.id, 'live')
   // the other order: the delete holds the branch, so the deploy is refused
-  const del2 = s.codeOf(s.svc.delete('p', s.wt.id))
-  const d2 = s.codeOf(s.svc.deploy('p', s.wt.id))
-  const [deleted2, deployed2] = await Promise.all([del2, d2])
-  assert.equal(deleted2, null)
-  assert.equal(deployed2?.reason, 'busy')
+  const del = s.codeOf(s.svc.delete('p', s.wt.id))
+  await until(() => s.cloud.envs.size === 0) // the delete reached the cloud: it holds the lock
+  assert.deepEqual(await s.codeOf(s.svc.deploy('p', s.wt.id)), { code: 'CONFLICT', reason: 'busy', message: 'the preview environment is being deleted' })
+  assert.equal(await del, null)
   assert.equal(s.cloud.envs.size, 0)
   assert.equal(s.svc.hasRecord('p', s.wt), false)
 })
