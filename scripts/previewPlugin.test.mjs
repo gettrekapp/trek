@@ -231,3 +231,19 @@ test('handlers: list; deploy passes service and port through', async (t) => {
   assert.deepEqual(list.map((r) => [r.repoId, r.branch]), [['r', 'feature/x']])
   assert.equal([...s.cloud.envs.values()][0].deploys[0].request.port, 81)
 })
+
+test('deploy overrides are type-checked, never converted', async (t) => {
+  const s = await setup(t)
+  for (const [p, message] of [
+    [{ port: true }, 'port must be a whole number'],
+    [{ port: [8080] }, 'port must be a whole number'],
+    [{ port: '80' }, 'port must be a whole number'],
+    [{ port: 80.5 }, 'port must be a whole number'],
+    [{ service: 5 }, 'service must be a string'],
+    [{ service: null }, 'service must be a string']
+  ]) {
+    const err = await s.call('deploy', { worktreeId: s.wt.id, ...p }).then(() => null, (e) => e)
+    assert.equal(err?.code, 'BAD_REQUEST', JSON.stringify(p))
+    assert.equal(err.message, message, JSON.stringify(p))
+  }
+})
