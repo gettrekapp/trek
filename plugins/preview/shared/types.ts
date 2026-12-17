@@ -44,3 +44,13 @@ export interface PreviewServiceInfo {
   /** Container ports the service publishes (`ports:`), in order */
   ports: number[]
 }
+
+/** One branch's preview environment as `preview.list` answers it (no cloud call; no ids) */
+export interface PreviewRecordView {
+  repoId: string
+  branch: string
+  url: string
+  size: string
+  lastDeployAt?: number
+  lastSnapshotBytes?: number
+}

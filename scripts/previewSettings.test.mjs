@@ -179,3 +179,12 @@ test('compose services: list items at the ports key indent; ports only as a dire
   ])
   assert.deepEqual(composeServices('\ufeffservices:\n  web:\n    ports: ["3"]\n'), [{ name: 'web', ports: [3] }], 'a leading BOM')
 })
+
+test('deploy overrides: service and port given on the deploy win over the settings, checked the same way', (t) => {
+  const dir = tempDir(t)
+  writeFileSync(join(dir, 'docker-compose.yml'), 'services: {}\n')
+  assert.deepEqual(resolveDeploySettings({ env: 'A=1' }, {}, dir, { service: 'web', port: 3000 }).service, 'web')
+  assert.equal(resolveDeploySettings({ service: 'api', port: 1 }, {}, dir, { port: 8080 }).port, 8080)
+  assert.equal(resolveDeploySettings({ service: 'api', port: 1 }, {}, dir, { port: 8080 }).service, 'api')
+  assert.equal(codeOf(() => resolveDeploySettings({}, {}, dir, { service: 'bad name', port: 80 })).code, 'BAD_REQUEST')
+})

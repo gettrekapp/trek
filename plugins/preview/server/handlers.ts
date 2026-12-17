@@ -1,5 +1,5 @@
 // The preview plugin's methods (hosted previews P2): preview.account, setAccount, clearAccount, test
-// (the settings page), deploy, status, log, delete (a worktree's branch) and services (the compose
+// (the settings page), list (this project's records, no cloud call), deploy (optionally with service and port), status, log, delete (a worktree's branch) and services (the compose
 // file's services, for the "which one is public?" prompt; a regular file inside the worktree, at most 1 MB). The key is write-only: never answered.
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { join, relative, isAbsolute } from 'node:path'
@@ -64,7 +64,8 @@ export function previewHandlers(host: Pick<ServerPluginHost, 'changed' | 'checke
 
     test: () => svc.test(),
 
-    deploy: (p) => svc.deploy(projectOf(p), p.worktreeId),
+    list: (p) => svc.list(projectOf(p)),
+    deploy: (p) => svc.deploy(projectOf(p), p.worktreeId, { service: p.service, port: p.port }),
     status: (p) => svc.status(projectOf(p), p.worktreeId),
     log: (p) => svc.log(projectOf(p), p.worktreeId, { deployId: p.deployId, after: p.after }),
     delete: async (p) => {

@@ -7,7 +7,7 @@
 import { randomBytes } from 'node:crypto'
 import { rmSync } from 'node:fs'
 import { pluginError, type PluginWorktree, type ServerPluginHost } from '../../../src/shared/plugins/server.ts'
-import { DEFAULT_CLOUD_URL, MAX_SNAPSHOT_BYTES, type PreviewAccount, type PreviewLogLine, type PreviewStatus } from '../shared/types.ts'
+import { DEFAULT_CLOUD_URL, MAX_SNAPSHOT_BYTES, type PreviewAccount, type PreviewLogLine, type PreviewRecordView, type PreviewStatus } from '../shared/types.ts'
 import { CloudClient, CloudError, checkCloudUrl, type CloudTimeouts } from './cloud.ts'
 import { RecordStore, type PreviewRecord, type RecordKey } from './records.ts'
 import { resolveDeploySettings } from './settings.ts'
@@ -117,7 +117,19 @@ export class PreviewService {
 
   // ---- deploy -----------------------------------------------------------------------------------------
 
-  async deploy(projectId: string, worktreeId: unknown): Promise<{ deployId: string; url: string }> {
+  /** This project's records for the window (no cloud call) */
+  list(projectId: string): PreviewRecordView[] {
+    return this.records.listFor(projectId).map((r) => ({
+      repoId: r.repoId,
+      branch: r.branch,
+      url: r.url,
+      size: r.size,
+      ...(r.lastDeployAt ? { lastDeployAt: r.lastDeployAt } : {}),
+      ...(r.lastSnapshotBytes ? { lastSnapshotBytes: r.lastSnapshotBytes } : {})
+    }))
+  }
+
+  async deploy(projectId: string, worktreeId: unknown, overrides: { service?: unknown; port?: unknown } = {}): Promise<{ deployId: string; url: string }> {
     const w = await this.host.checkedWorktree(projectId, worktreeId, { refresh: true })
     if (!this.host.isEnabled(projectId)) throw pluginError('BAD_REQUEST', OFF_MESSAGE)
     const key = this.#keyOf(projectId, w)
@@ -131,7 +143,7 @@ export class PreviewService {
     if (holder === 'delete') throw pluginError('CONFLICT', 'the preview environment is being deleted', { reason: 'busy' })
     this.#busy.set(lock, 'deploy')
     try {
-      const settings = resolveDeploySettings(this.host.repoSettings(projectId, w.repoId), this.host.branchSettings(projectId, w.repoId, w.branch as string), w.path)
+      const settings = resolveDeploySettings(this.host.repoSettings(projectId, w.repoId), this.host.branchSettings(projectId, w.repoId, w.branch as string), w.path, overrides)
       const client = this.#client()
       const files = await listSnapshotFiles(this.host.run, w.path)
       const tmp = this.host.dataFile(`upload-${randomBytes(8).toString('hex')}.tar.gz`)

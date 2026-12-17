@@ -326,3 +326,27 @@ test("deploy: refused CONFLICT busy while core removes or moves the worktree; no
   await s.svc.deploy('p', s.wt.id)
   assert.equal(s.cloud.envs.size, 1, 'another worktree being busy is no matter')
 })
+
+test('list: this project\'s records, no cloud call', async (t) => {
+  const s = await setup(t)
+  assert.deepEqual(s.svc.list('p'), [])
+  await s.svc.deploy('p', s.wt.id)
+  const calls = s.cloud.calls.length
+  const [r] = s.svc.list('p')
+  assert.equal(r.repoId, 'r')
+  assert.equal(r.branch, 'feature/x')
+  assert.equal(r.url, 'https://x-abcdef.preview.test')
+  assert.equal(r.size, 'shared-1x')
+  assert.ok(r.lastDeployAt > 0)
+  assert.equal(r.environmentId, undefined, 'ids stay on the server')
+  assert.deepEqual(s.svc.list('other'), [])
+  assert.equal(s.cloud.calls.length, calls)
+})
+
+test('deploy with overrides uses them', async (t) => {
+  const s = await setup(t)
+  s.state.repoSettings = {}
+  await s.svc.deploy('p', s.wt.id, { service: 'web', port: 8080 })
+  const env = [...s.cloud.envs.values()][0]
+  assert.deepEqual([env.deploys[0].request.service, env.deploys[0].request.port], ['web', 8080])
+})
