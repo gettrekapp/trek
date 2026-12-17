@@ -227,3 +227,56 @@ test('firstPortOf', () => {
   assert.equal(firstPortOf([{ name: 'web', ports: [] }], 'web'), undefined)
   assert.equal(firstPortOf([], 'web'), undefined)
 })
+
+test('a failed status call is timestamped: the branch is asked again after its delay, not every tick', async () => {
+  usePreviewStore.getState().reset()
+  const records = { 'r\u0000a': { repoId: 'r', branch: 'a' } }
+  const repos = repoWith([wt('wa', 'a')])
+  const host = fakeHost({ status: new Error('link down') }, repos)
+  const before = Date.now()
+  await refreshStatus(host, 'r', 'a')
+  const { statuses, askedAt } = usePreviewStore.getState()
+  assert.equal(statuses['r\u0000a'], undefined)
+  assert.ok(askedAt['r\u0000a'] >= before)
+  const t = askedAt['r\u0000a']
+  assert.deepEqual(dueStatuses(records, statuses, {}, repos, t + 1_000, askedAt), [])
+  assert.deepEqual(dueStatuses(records, statuses, {}, repos, t + 60_000, askedAt), [['r', 'a']])
+  // the store's own askedAt is the default
+  assert.deepEqual(dueStatuses(records, statuses, {}, repos, t + 1_000), [])
+})
+
+test('a failed ask after a known state waits that state\'s delay from the attempt', () => {
+  const records = { 'r\u0000a': { repoId: 'r', branch: 'a' } }
+  const repos = repoWith([wt('wa', 'a')])
+  const statuses = { 'r\u0000a': { status: { state: 'building' }, at: 1000 } }
+  assert.deepEqual(dueStatuses(records, statuses, {}, repos, 20_000, { 'r\u0000a': 10_000 }), [])
+  assert.deepEqual(dueStatuses(records, statuses, {}, repos, 26_000, { 'r\u0000a': 10_000 }), [['r', 'a']])
+})
+
+test('a status answer is stored only for the worktree it was asked for, and only while current', async () => {
+  usePreviewStore.getState().reset()
+  let repos = repoWith([wt('w1', 'feature/x')])
+  const host = { ...fakeHost({}, []), repos: () => repos }
+  host.request = async () => {
+    repos = repoWith([wt('w2', 'feature/x')]) // the branch moved to another worktree meanwhile
+    return { state: 'live' }
+  }
+  await refreshStatus(host, 'r', 'feature/x')
+  assert.deepEqual(usePreviewStore.getState().statuses, {})
+  let current = true
+  const host2 = { ...fakeHost({}, []), repos: () => repoWith([wt('w1', 'feature/x')]), request: async () => { current = false; return { state: 'live' } }, isCurrent: () => current }
+  await refreshStatus(host2, 'r', 'feature/x')
+  assert.deepEqual(usePreviewStore.getState().statuses, {})
+  const host3 = fakeHost({ status: { state: 'live' } }, repoWith([wt('w1', 'feature/x')]))
+  await refreshStatus(host3, 'r', 'feature/x')
+  assert.equal(usePreviewStore.getState().statuses['r\u0000feature/x'].status.state, 'live')
+})
+
+test('api.log can name the deploy', async () => {
+  const host = fakeHost({ log: { deployId: 'd', lines: [], done: true } })
+  const api = previewApi(host)
+  await api.log('w1', 5, 'd9')
+  await api.log('w1', 0)
+  assert.deepEqual(host.calls[0].params, { projectId: 'p1', worktreeId: 'w1', after: 5, deployId: 'd9' })
+  assert.deepEqual(host.calls[1].params, { projectId: 'p1', worktreeId: 'w1', after: 0 })
+})

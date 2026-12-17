@@ -9,6 +9,8 @@ export type PreviewAction = 'deploy' | 'delete'
 interface Values {
   records: Record<string, PreviewRecordView>
   statuses: Record<string, { status: PreviewStatus; at: number }>
+  /** When each branch's status was last asked for (answered or not), by key */
+  askedAt: Record<string, number>
   busy: Record<string, PreviewAction>
   errors: Record<string, string>
   account: PreviewAccount | null
@@ -17,13 +19,14 @@ interface Values {
 interface State extends Values {
   setRecords(records: Record<string, PreviewRecordView>): void
   setStatus(key: string, status: PreviewStatus, at?: number): void
+  setAsked(key: string, at?: number): void
   setBusy(key: string, action: PreviewAction | null): void
   setError(key: string, message: string | null): void
   setAccount(account: PreviewAccount | null): void
   reset(): void
 }
 
-const empty = (): Values => ({ records: {}, statuses: {}, busy: {}, errors: {}, account: null })
+const empty = (): Values => ({ records: {}, statuses: {}, askedAt: {}, busy: {}, errors: {}, account: null })
 
 const without = <T>(map: Record<string, T>, key: string): Record<string, T> => {
   const next = { ...map }
@@ -38,9 +41,12 @@ export const usePreviewStore = create<State>((set) => ({
       if (JSON.stringify(s.records) === JSON.stringify(records)) return s
       const statuses: Values['statuses'] = {}
       for (const [k, v] of Object.entries(s.statuses)) if (records[k]) statuses[k] = v
-      return { records, statuses }
+      const askedAt: Values['askedAt'] = {}
+      for (const [k, v] of Object.entries(s.askedAt)) if (records[k]) askedAt[k] = v
+      return { records, statuses, askedAt }
     }),
   setStatus: (key, status, at = Date.now()) => set((s) => ({ statuses: { ...s.statuses, [key]: { status, at } } })),
+  setAsked: (key, at = Date.now()) => set((s) => ({ askedAt: { ...s.askedAt, [key]: at } })),
   setBusy: (key, action) => set((s) => ({ busy: action ? { ...s.busy, [key]: action } : without(s.busy, key) })),
   setError: (key, message) => set((s) => ({ errors: message ? { ...s.errors, [key]: message } : without(s.errors, key) })),
   setAccount: (account) => set({ account }),
