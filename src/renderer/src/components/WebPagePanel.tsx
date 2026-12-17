@@ -7,6 +7,7 @@ interface WebviewElement extends HTMLElement {
   goBack(): void
   reload(): void
   getURL(): string
+  insertCSS(css: string): Promise<string>
 }
 
 /** Whether this window can show a page in a <webview>: the desktop app's windows, not the web client. */
@@ -24,6 +25,8 @@ interface Props {
   className: string
   /** Load the page now, before the tab is shown (Settings → Worktrees: load in the background) */
   preload?: boolean
+  /** A stylesheet for the page at an address (or null), put on each page as it loads: the PR tab hides GitHub's header */
+  pageCss?: (url: string) => string | null
 }
 
 /** Chromium's "the load was cancelled" (a redirect or a new navigation took over): not a failure. */
@@ -35,7 +38,7 @@ const ERR_ABORTED = -3
  * (or at once, with preload: each time the worktree is selected) and stays while the worktree is selected; it signs in to its host on a partition of its own
  * (PR_TAB_PARTITION, shared by both tabs), so a sign-in lasts. Links that open a new window go to the browser (main).
  */
-export function WebPagePanel({ visible, url, title, className, preload = false }: Props): React.JSX.Element {
+export function WebPagePanel({ visible, url, title, className, preload = false, pageCss }: Props): React.JSX.Element {
   const host = useRef<HTMLDivElement>(null)
   const view = useRef<WebviewElement | null>(null)
   const [opened, setOpened] = useState(visible || preload)
@@ -59,6 +62,16 @@ export function WebPagePanel({ visible, url, title, className, preload = false }
     // Hidden over the panel's own background until the page first paints: a guest starts white.
     el.className = 'pr-webview pr-webview-pending'
     const reveal = (): void => el.classList.remove('pr-webview-pending')
+    // Each new document (dom-ready fires per load, not for in-page navigations, where the sheet stays)
+    const style = (): void => {
+      let css: string | null = null
+      try {
+        css = pageCss?.(el.getURL()) ?? null
+      } catch {
+        // Not attached yet
+      }
+      if (css) void el.insertCSS(css).catch(() => undefined)
+    }
     const sync = (): void => {
       try {
         setCanBack(el.canGoBack())
@@ -86,6 +99,7 @@ export function WebPagePanel({ visible, url, title, className, preload = false }
     el.addEventListener('did-stop-loading', onStop)
     el.addEventListener('did-navigate-in-page', sync)
     el.addEventListener('did-fail-load', onFail)
+    el.addEventListener('dom-ready', style)
     el.addEventListener('dom-ready', reveal)
     // A page that never gets to dom-ready (it failed) shows what it has
     el.addEventListener('did-stop-loading', reveal)
@@ -96,6 +110,7 @@ export function WebPagePanel({ visible, url, title, className, preload = false }
       el.removeEventListener('did-stop-loading', onStop)
       el.removeEventListener('did-navigate-in-page', sync)
       el.removeEventListener('did-fail-load', onFail)
+      el.removeEventListener('dom-ready', style)
       el.removeEventListener('dom-ready', reveal)
       el.removeEventListener('did-stop-loading', reveal)
       el.remove()
@@ -104,7 +119,7 @@ export function WebPagePanel({ visible, url, title, className, preload = false }
       setCanBack(false)
       setFailed(null)
     }
-  }, [opened, url])
+  }, [opened, url, pageCss])
 
   const current = (): string => {
     try {

@@ -36,7 +36,7 @@ import type { ChangesSource } from '../../../shared/types'
 import { changesTabLabel } from '../../../shared/changes'
 import { HistoryPanel } from './HistoryPanel'
 import { WebPagePanel, webviewSupported } from './WebPagePanel'
-import { prTabUrl } from '../../../shared/prTab'
+import { prTabPageCss, prTabUrl } from '../../../shared/prTab'
 import { PR_TAB_PRELOAD, TICKET_TAB_PRELOAD, useTabPreload } from '../tabPreload'
 import { TerminalPane } from './TerminalPane'
 import { TicketModal } from './TicketModal'
@@ -1258,6 +1258,7 @@ export function WorktreeDetail({
               title={`Pull request ${prLabel(prProviders, prTab)}`}
               className="pr-panel"
               preload={prTabPreload}
+              pageCss={prTabPageCss}
             />
           )}
           {showDocker && <DockerPanel key={repo.id} visible={panel === 'docker'} worktreeId={info.worktreeId} />}

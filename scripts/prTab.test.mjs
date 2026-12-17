@@ -2,7 +2,7 @@
 // <webview>s main lets a window attach (and how their pages are locked down).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { PR_TAB_PARTITION, prTabUrl } from '../src/shared/prTab.ts'
+import { GITHUB_PR_TAB_CSS, PR_TAB_PARTITION, prTabPageCss, prTabUrl } from '../src/shared/prTab.ts'
 import { hardenGuestPrefs, webviewAllowed } from '../src/main/navigationRules.ts'
 
 const PR = 'https://github.com/acme/app/pull/12'
@@ -57,4 +57,15 @@ test('a guest page gets no preload and no Node, whatever it asked for', () => {
     allowRunningInsecureContent: false,
     experimentalFeatures: false
   })
+})
+
+test("GitHub's pages get the stylesheet that hides its header; other hosts get none", () => {
+  assert.equal(prTabPageCss(PR), GITHUB_PR_TAB_CSS)
+  assert.equal(prTabPageCss(`${PR}/files#diff`), GITHUB_PR_TAB_CSS)
+  assert.match(GITHUB_PR_TAB_CSS, /\.js-header-wrapper/)
+  assert.match(GITHUB_PR_TAB_CSS, /global-nav-bar/)
+  assert.equal(prTabPageCss('https://gitlab.com/acme/app/-/merge_requests/1'), null)
+  assert.equal(prTabPageCss('https://github.com.evil.example/acme/app/pull/12'), null)
+  assert.equal(prTabPageCss('https://linear.app/acme/issue/T-1'), null)
+  assert.equal(prTabPageCss('not a url'), null)
 })

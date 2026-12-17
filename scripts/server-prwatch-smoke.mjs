@@ -311,7 +311,7 @@ try {
     shell.openExternal = async (u) => void globalThis.__opened.push(u)
     session.fromPartition(partition).protocol.handle('https', (req) => {
       globalThis.__prLoads.push(req.url)
-      return new Response('<!doctype html><title>Stub PR</title><p>stub</p>', { headers: { 'content-type': 'text/html' } })
+      return new Response('<!doctype html><title>Stub PR</title><div class="js-header-wrapper">GitHub</div><react-partial partial-name="global-nav-bar">repo nav</react-partial><p>stub</p>', { headers: { 'content-type': 'text/html' } })
     })
   }, 'persist:trek-pr')
   const prTabBtn = detail.locator('.panel-btn', { hasText: 'Pull request' })
@@ -322,6 +322,7 @@ try {
   check('opened: the tab is active and its panel shows', [await prTabBtn.getAttribute('class'), await detail.locator('.pr-panel').isVisible()], ['panel-btn active', true])
   check('its webview is on the PR partition, at the linked PR', [await prView.getAttribute('partition'), await prView.getAttribute('src')], ['persist:trek-pr', PR_URL])
   check('the page loads (the stub)', await until(() => prView.evaluate((el) => { try { return el.getTitle() } catch { return '' } }), 'Stub PR'), 'Stub PR')
+  check("GitHub's header and repository navigation are hidden; the pull request shows", await until(() => prView.evaluate((el) => el.executeJavaScript("['.js-header-wrapper', 'react-partial', 'p'].map((q) => getComputedStyle(document.querySelector(q)).display).join()")).catch(() => ''), 'none,none,block'), 'none,none,block')
   check('the page was asked for the linked PR', await app.evaluate(() => globalThis.__prLoads), [PR_URL])
   check('the page has no Node and no preload api', await prView.evaluate((el) => el.executeJavaScript('[typeof require, typeof process, typeof window.api].join()')), 'undefined,undefined,undefined')
   const guests = () => app.evaluate(({ webContents }) => webContents.getAllWebContents().filter((w) => w.getType() === 'webview').length)
