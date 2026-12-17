@@ -298,3 +298,17 @@ test('safeUrl: only http(s) URLs', () => {
     assert.equal(safeUrl(u), null, String(u))
   }
 })
+
+test('a none status drops the branch\'s record and status at once', async () => {
+  usePreviewStore.getState().reset()
+  const host = fakeHost({ list: [{ repoId: 'r', branch: 'feature/x', url: 'https://u', size: 'shared-1x' }, { repoId: 'r', branch: 'b', url: 'https://v', size: 'shared-1x' }], status: { state: 'live', url: 'https://u' } }, repoWith([wt('w1', 'feature/x')]))
+  await refreshRecords(host)
+  await refreshStatus(host, 'r', 'feature/x')
+  assert.equal(usePreviewStore.getState().statuses['r\u0000feature/x'].status.state, 'live')
+  const gone = fakeHost({ status: { state: 'none' } }, repoWith([wt('w1', 'feature/x')]))
+  await refreshStatus(gone, 'r', 'feature/x')
+  const s = usePreviewStore.getState()
+  assert.deepEqual(Object.keys(s.records), ['r\u0000b'])
+  assert.equal(s.statuses['r\u0000feature/x'], undefined)
+  assert.equal(s.askedAt['r\u0000feature/x'], undefined)
+})

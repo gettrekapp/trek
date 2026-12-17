@@ -19,6 +19,8 @@ interface Values {
 interface State extends Values {
   setRecords(records: Record<string, PreviewRecordView>): void
   setStatus(key: string, status: PreviewStatus, at?: number): void
+  /** Forgets the branch's record, status and last ask (the server says it has none) */
+  dropRecord(key: string): void
   setAsked(key: string, at?: number): void
   setBusy(key: string, action: PreviewAction | null): void
   setError(key: string, message: string | null): void
@@ -46,6 +48,7 @@ export const usePreviewStore = create<State>((set) => ({
       return { records, statuses, askedAt }
     }),
   setStatus: (key, status, at = Date.now()) => set((s) => ({ statuses: { ...s.statuses, [key]: { status, at } } })),
+  dropRecord: (key) => set((s) => ({ records: without(s.records, key), statuses: without(s.statuses, key), askedAt: without(s.askedAt, key) })),
   setAsked: (key, at = Date.now()) => set((s) => ({ askedAt: { ...s.askedAt, [key]: at } })),
   setBusy: (key, action) => set((s) => ({ busy: action ? { ...s.busy, [key]: action } : without(s.busy, key) })),
   setError: (key, message) => set((s) => ({ errors: message ? { ...s.errors, [key]: message } : without(s.errors, key) })),

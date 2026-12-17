@@ -32,7 +32,9 @@ export async function refreshStatus(host: Host, repoId: string, branch: string):
     if (!host.isCurrent()) return
     // The branch may have moved to another worktree while the call ran
     if (worktreeForBranch(host.repos(), repoId, branch)?.id !== w.id) return
-    usePreviewStore.getState().setStatus(key, status)
+    // No record on the server (deleted, or the cloud's TTL): the badge and panel drop it now
+    if (status.state === 'none') usePreviewStore.getState().dropRecord(key)
+    else usePreviewStore.getState().setStatus(key, status)
   } catch {
     // the server answers offline/signed-out itself; a thrown error is the link: try later
   }
