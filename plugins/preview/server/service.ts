@@ -48,8 +48,6 @@ export class PreviewService {
   readonly records: RecordStore
   /** What holds each branch now: one deploy or one delete at a time */
   readonly #busy = new Map<string, 'deploy' | 'delete'>()
-  /** Bumped by each delete: a deploy re-creates a vanished environment only if none happened since it started */
-  readonly #generation = new Map<string, number>()
 
   private readonly host: Host
   private readonly timeouts: CloudTimeouts
@@ -132,7 +130,6 @@ export class PreviewService {
     if (holder === 'deploy') throw pluginError('CONFLICT', 'a deploy is already running', { reason: 'busy' })
     if (holder === 'delete') throw pluginError('CONFLICT', 'the preview environment is being deleted', { reason: 'busy' })
     this.#busy.set(lock, 'deploy')
-    const generation = this.#generation.get(lock) ?? 0
     try {
       const settings = resolveDeploySettings(this.host.repoSettings(projectId, w.repoId), this.host.branchSettings(projectId, w.repoId, w.branch as string), w.path)
       const client = this.#client()
@@ -177,7 +174,6 @@ export class PreviewService {
             return await attempt(existing ?? (await create()))
           } catch (err) {
             if (!(existing && err instanceof CloudError && err.code === 'NOT_FOUND')) throw err
-            if ((this.#generation.get(lock) ?? 0) !== generation) throw err // deleted on purpose meanwhile
             if (!(await this.#environmentGone(client, existing.environmentId))) throw err // a snapshot or deploy NOT_FOUND
             this.records.forget(key, existing.environmentId) // the cloud deleted it (TTL): start over once
             return await attempt(await create())
@@ -297,7 +293,6 @@ export class PreviewService {
     const record = this.records.get(key)
     if (!record) return
     this.#busy.set(lock, 'delete')
-    this.#generation.set(lock, (this.#generation.get(lock) ?? 0) + 1)
     try {
       try {
         await this.#client().delete(record.environmentId)
