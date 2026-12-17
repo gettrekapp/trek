@@ -5,6 +5,7 @@
 import { useEffect } from 'react'
 import { usePluginHost } from '../../../src/shared/plugins/client.ts'
 import { previewApi } from './api.ts'
+import { accountChanged } from './model.ts'
 import { dueStatuses, refreshRecords, refreshStatus } from './poll.ts'
 import { usePreviewStore } from './store.ts'
 
@@ -29,7 +30,12 @@ export function PreviewRuntime(): null {
       try {
         const account = await previewApi(host).account().catch(() => null)
         if (!live.isCurrent()) return
-        if (account) usePreviewStore.getState().setAccount(account)
+        if (account) {
+          const store = usePreviewStore.getState()
+          // Saved or removed: the statuses held were answered for the old account
+          if (accountChanged(store.account, account)) store.forgetStatuses()
+          store.setAccount(account)
+        }
         await refreshRecords(live)
         if (!live.isCurrent()) return
         const { records, statuses, busy } = usePreviewStore.getState()

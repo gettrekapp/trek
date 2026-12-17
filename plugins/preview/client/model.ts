@@ -54,6 +54,11 @@ export function deployBlocker(account: Pick<PreviewAccount, 'configured'> | null
   return null
 }
 
+/** Whether the account read now differs from the one held (the first read isn't a change) */
+export function accountChanged(prev: Pick<PreviewAccount, 'configured' | 'url'> | null, next: Pick<PreviewAccount, 'configured' | 'url'>): boolean {
+  return prev !== null && (prev.configured !== next.configured || prev.url !== next.url)
+}
+
 export const FAST_STATUS_MS = 15_000
 export const SLOW_STATUS_MS = 60_000
 

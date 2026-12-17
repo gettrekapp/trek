@@ -3,7 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  branchKey, chipView, panelDot, deployBlocker, statusDelayMs, formatBytes, formatAgo, hostOf, worktreeForBranch, patched, branchEnvText
+  branchKey, chipView, panelDot, deployBlocker, statusDelayMs, formatBytes, formatAgo, hostOf, worktreeForBranch, patched, branchEnvText, accountChanged
 } from '../plugins/preview/client/model.ts'
 
 test('branchKey', () => {
@@ -311,4 +311,25 @@ test('a none status drops the branch\'s record and status at once', async () => 
   assert.deepEqual(Object.keys(s.records), ['r\u0000b'])
   assert.equal(s.statuses['r\u0000feature/x'], undefined)
   assert.equal(s.askedAt['r\u0000feature/x'], undefined)
+})
+
+test('accountChanged: only a different configured flag or url counts', () => {
+  const a = { configured: true, url: 'https://x' }
+  assert.equal(accountChanged(null, a), false, 'the first read is not a change')
+  assert.equal(accountChanged(a, { ...a }), false)
+  assert.equal(accountChanged(a, { configured: false, url: 'https://x' }), true)
+  assert.equal(accountChanged(a, { configured: true, url: 'https://y' }), true)
+})
+
+test('forgetStatuses clears statuses and asks, keeps records', () => {
+  const s = usePreviewStore.getState()
+  s.reset()
+  s.setRecords({ k: { repoId: 'r', branch: 'b', url: 'https://a.b' } })
+  s.setStatus('k', { state: 'live' })
+  s.setAsked('k')
+  s.forgetStatuses()
+  const n = usePreviewStore.getState()
+  assert.deepEqual(n.statuses, {})
+  assert.deepEqual(n.askedAt, {})
+  assert.deepEqual(Object.keys(n.records), ['k'])
 })
