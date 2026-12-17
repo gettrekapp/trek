@@ -110,7 +110,12 @@ export class CloudClient {
     }
     return this.#request('PUT', `/v1/environments/${encodeURIComponent(id)}/snapshot`, {
       headers: { 'content-type': 'application/gzip', 'content-length': String(size) },
-      body: (req, localFail) => createReadStream(file).on('error', (e) => localFail(snapshotFileError(e))).pipe(req),
+      body: (req, localFail) => {
+        const rs = createReadStream(file).on('error', (e) => localFail(snapshotFileError(e)))
+        rs.pipe(req)
+        // A request destroyed (timeout) or answered early (413) leaves the file half read: closed on settle
+        return () => rs.destroy()
+      },
       timeoutMs: this.#uploadTimeoutMs
     }) as Promise<{ snapshotId: string; bytes: number }>
   }
@@ -119,7 +124,9 @@ export class CloudClient {
     const text = body === undefined ? undefined : JSON.stringify(body)
     return this.#request(method, path, {
       headers: text === undefined ? {} : { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(text)) },
-      body: (req) => req.end(text),
+      body: (req) => {
+        req.end(text)
+      },
       timeoutMs
     })
   }
@@ -127,17 +134,21 @@ export class CloudClient {
   #request(
     method: string,
     path: string,
-    opts: { headers: Record<string, string>; body: (req: http.ClientRequest, localFail: (err: Error) => void) => void; timeoutMs: number }
+    opts: { headers: Record<string, string>; body: (req: http.ClientRequest, localFail: (err: Error) => void) => (() => void) | void; timeoutMs: number }
   ): Promise<unknown> {
     const url = new URL(this.base + path)
     const lib = url.protocol === 'https:' ? https : http
     const where = url.host
     return new Promise((resolve, reject) => {
       let settled = false
+      let cleanup: (() => void) | void = undefined
       const settle = (fn: () => void) => {
         if (settled) return
         settled = true
         clearTimeout(timer)
+        // An answer before the whole body went (an early 413): stop sending
+        if (!req.writableFinished) req.destroy()
+        if (cleanup) cleanup()
         fn()
       }
       let local: Error | null = null
@@ -178,7 +189,7 @@ export class CloudClient {
         if (local) return settle(() => reject(local))
         settle(() => reject(new CloudError('OFFLINE', `the preview service at ${where} could not be reached (${e.code ?? 'network error'})`)))
       })
-      opts.body(req, (err) => {
+      cleanup = opts.body(req, (err) => {
         local = err
         req.destroy(err)
       })

@@ -2,12 +2,13 @@
 // the in-memory fake cloud: every /v1 call, the error codes, timeouts, and the key never in an error.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { fstatSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { CloudClient, CloudError } from '../plugins/preview/server/cloud.ts'
 import { startFakeCloud } from './previewFakeCloud.mjs'
+import { posixOnly } from './testPlatform.mjs'
 
 async function fake(t, opts) {
   const cloud = await startFakeCloud(opts)
@@ -154,4 +155,43 @@ test('create: size must be one of the three; label is required and named like th
   assert.equal((await c.create({ label: '--Feature/Über_Fix--', size: 'shared-1x' })).url, 'https://feature-ber-fix-abcdef.preview.test')
   assert.equal((await c.create({ label: '!!!', size: 'shared-1x' })).url, 'https://env-abcdef.preview.test')
   assert.equal((await c.create({ label: 'a'.repeat(29) + '-b', size: 'shared-1x' })).url, `https://${'a'.repeat(29)}-abcdef.preview.test`)
+})
+
+/** This process's open fds on `file` (POSIX: /dev/fd, each matched by device and inode) */
+function openFdsOn(file) {
+  const { dev, ino } = statSync(file)
+  let n = 0
+  for (const name of readdirSync('/dev/fd')) {
+    try {
+      const s = fstatSync(Number(name))
+      if (s.dev === dev && s.ino === ino) n++
+    } catch {
+      // closed since the listing (the listing's own fd)
+    }
+  }
+  return n
+}
+
+test('a failed upload closes the snapshot file: a TOO_LARGE answer and a timeout', { skip: posixOnly('counts open fds through /dev/fd') }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'trek-preview-cloud-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const big = join(dir, 'big.bin')
+  writeFileSync(big, Buffer.alloc(32 * 1024 * 1024))
+  const settle = async () => {
+    for (let i = 0; i < 20 && openFdsOn(big) > 0; i++) await new Promise((r) => setTimeout(r, 25))
+  }
+  const small = await fake(t, { maxSnapshotBytes: 10 })
+  const c = new CloudClient({ url: small.url, key: small.key })
+  const env = await c.create({ label: 'x', size: 'shared-1x' })
+  await assert.rejects(c.uploadSnapshot(env.id, big), (e) => e.code === 'TOO_LARGE')
+  await settle()
+  assert.equal(openFdsOn(big), 0, 'closed after TOO_LARGE')
+
+  const cloud = await fake(t)
+  const slow = new CloudClient({ url: cloud.url, key: cloud.key, uploadTimeoutMs: 100 })
+  const env2 = await slow.create({ label: 'x', size: 'shared-1x' })
+  cloud.hang('upload')
+  await assert.rejects(slow.uploadSnapshot(env2.id, big), (e) => e.code === 'OFFLINE' && /timed out/.test(e.message))
+  await settle()
+  assert.equal(openFdsOn(big), 0, 'closed after a timeout')
 })
