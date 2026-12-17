@@ -234,7 +234,7 @@ export async function writeSnapshot(root: string, files: readonly (string | Snap
     out.destroy()
     await done.catch(() => undefined)
     // a stream destroyed before its open finished still opens, then closes: remove the file after that
-    if (!out.closed) await new Promise((resolve) => out.once('close', resolve))
+    if (!out.closed) await new Promise<void>((resolve) => out.once('close', () => resolve()))
     rmSync(outFile, { force: true })
     if (tooLarge) throw pluginError('BAD_REQUEST', `the snapshot is over ${mbOrKb(opts.maxBytes)} (gzip); add big folders to .gitignore`, { reason: 'too-large' })
     throw err

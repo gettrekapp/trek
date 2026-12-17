@@ -7,6 +7,11 @@ import { once } from 'node:events'
 import { createPortForwarder, forwardKey, MAX_PENDING_TO_BROWSER } from '../src/main/portForward.ts'
 import { parsePortForwardRequest } from '../src/main/portForwardRules.ts'
 import { TUNNEL_HIGH_WATER, TUNNEL_MAX_FRAME } from '../src/shared/tunnel.ts'
+import { posixOnly } from './testPlatform.mjs'
+
+// Windows loopback takes the whole body into its own buffers while the client is paused, so nothing waits in the
+// forwarder and these can't be set up there; the forwarder's logic is the same on every platform.
+const queuesInForwarder = posixOnly("a paused loopback client leaves bytes waiting in the forwarder (Windows' loopback buffers take them all)")
 
 /** Dispatches the events the forwarder listens for (addEventListener: open, message, error, close). */
 class FakeSocket {
@@ -429,7 +434,7 @@ test('a connection closed while waiting for drain clears its timer (the test pro
   fwd.ownerGone('w1')
 })
 
-test('a browser that stops reading is cut once too much waits for it', async () => {
+test('a browser that stops reading is cut once too much waits for it', { skip: queuesInForwarder }, async () => {
   const { fwd } = setup()
   const { c, ws } = await connected(fwd)
   c.pause()
@@ -448,7 +453,7 @@ test('ownerGone closes the listener and its open connections', async () => {
   await untilRefuses(port)
 })
 
-test('ownerGone cuts a connection still flushing after a normal close', async () => {
+test('ownerGone cuts a connection still flushing after a normal close', { skip: queuesInForwarder }, async () => {
   const { fwd } = setup()
   const { c, ws } = await connected(fwd)
   c.pause()
