@@ -53,9 +53,10 @@ const errCode = (e: unknown): string | undefined => (e as NodeJS.ErrnoException 
 
 /**
  * Runs a read of one listed file: undefined when it has gone since git listed it (or its folder
- * has), BAD_REQUEST naming it when it can't be read; any other failure as it is.
+ * has), BAD_REQUEST naming it when it can't be read (permission denied, or locked: EBUSY on
+ * Windows); any other failure as it is.
  */
-async function readable<T>(rel: string, read: () => T | Promise<T>): Promise<T | undefined> {
+export async function readable<T>(rel: string, read: () => T | Promise<T>): Promise<T | undefined> {
   try {
     return await read()
   } catch (e) {
@@ -63,6 +64,9 @@ async function readable<T>(rel: string, read: () => T | Promise<T>): Promise<T |
     if (code === 'ENOENT' || code === 'ENOTDIR') return undefined
     if (code === 'EACCES' || code === 'EPERM') {
       throw pluginError('BAD_REQUEST', `can't read ${rel} for the snapshot (permission denied); fix its permissions, or add it to .gitignore if the preview doesn't need it`)
+    }
+    if (code === 'EBUSY') {
+      throw pluginError('BAD_REQUEST', `can't read ${rel} for the snapshot (another program has it locked); close that program, or add it to .gitignore if the preview doesn't need it`)
     }
     throw e
   }

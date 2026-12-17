@@ -11,7 +11,7 @@ import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { posixOnly } from './testPlatform.mjs'
-import { linkTarget, listSnapshotFiles, writeSnapshot } from '../plugins/preview/server/snapshot.ts'
+import { linkTarget, listSnapshotFiles, readable, writeSnapshot } from '../plugins/preview/server/snapshot.ts'
 
 const skip = posixOnly('POSIX tar and symlinks')
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' })
@@ -231,4 +231,15 @@ test("linkTarget: a Windows symlink's target is stored with '/' separators; else
   assert.equal(linkTarget('C:\\abs\\x', 'win32'), 'C:/abs/x')
   assert.equal(linkTarget('a\\b', 'linux'), 'a\\b') // a backslash is a name character on POSIX
   assert.equal(linkTarget('../x/y', 'darwin'), '../x/y')
+})
+
+test('readable: a file in use (EBUSY, as Windows answers a locked file) is BAD_REQUEST naming it, like permission denied', async () => {
+  const fail = (code) => () => {
+    throw Object.assign(new Error(code), { code })
+  }
+  for (const code of ['EBUSY', 'EACCES', 'EPERM']) {
+    await assert.rejects(readable('db/data.sqlite', fail(code)), (e) => e.code === 'BAD_REQUEST' && e.message.includes('db/data.sqlite'), code)
+  }
+  assert.equal(await readable('gone.txt', fail('ENOENT')), undefined)
+  await assert.rejects(readable('x', fail('EIO')), (e) => e.code === 'EIO')
 })
