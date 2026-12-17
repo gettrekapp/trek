@@ -38,7 +38,7 @@ export function PreviewChip({ worktree, openPanel }: WorktreeSlotProps & { openP
 export function PreviewBadge({ worktree }: WorktreeSlotProps): React.JSX.Element | null {
   const { record, status, busy } = useBranch(worktree)
   if (!record) return null
-  const state = busy ? 'building' : (status?.state ?? '')
+  const state = busy === 'delete' ? 'deleting' : busy ? 'building' : (status?.state ?? '')
   return (
     <span className={`mini-chip preview ${state}`} title={`Preview${state ? ` ${state}` : ''} — ${hostOf(record.url)}`}>
       preview

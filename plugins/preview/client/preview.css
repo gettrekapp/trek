@@ -11,6 +11,7 @@
 /* Sidebar row: the preview, as a word whose colour is its state */
 .mini-chip.preview.live { color: var(--done-soft); }
 .mini-chip.preview.building,
+.mini-chip.preview.deleting,
 .mini-chip.preview.creating { color: var(--attention); }
 .mini-chip.preview.failed { color: var(--danger); }
 
