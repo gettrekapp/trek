@@ -80,3 +80,88 @@ test('patched and branchEnvText', () => {
   assert.equal(branchEnvText({ branchSettings: {} }, 'b'), '')
   assert.equal(branchEnvText(undefined, 'b'), '')
 })
+
+import { previewApi } from '../plugins/preview/client/api.ts'
+import { usePreviewStore } from '../plugins/preview/client/store.ts'
+import { refreshRecords, refreshStatus, dueStatuses } from '../plugins/preview/client/poll.ts'
+
+/** A fake ClientPluginHost: request answers from `answers[method]` (a value or a function of params) and records calls */
+function fakeHost(answers = {}, repos = []) {
+  const calls = []
+  return {
+    calls,
+    projectId: 'p1',
+    isCurrent: () => true,
+    repos: () => repos,
+    request: async (method, params = {}, options) => {
+      calls.push({ method, params, options })
+      const a = answers[method]
+      if (a instanceof Error) throw a
+      return typeof a === 'function' ? a(params) : a
+    }
+  }
+}
+const repoWith = (worktrees) => [{ id: 'r', name: 'r', path: '/r', settings: {}, branchSettings: {}, worktrees }]
+const wt = (id, branch, more = {}) => ({ id, repoId: 'r', path: `/${id}`, branch, isMain: false, missing: false, ...more })
+
+test('api: project id on every worktree call; deploy has a long timeout and passes service/port', async () => {
+  const host = fakeHost({ deploy: { deployId: 'd1', url: 'https://u' }, status: { state: 'none' }, log: { deployId: null, lines: [], done: true } })
+  const api = previewApi(host)
+  await api.deploy('w1', { service: 'web', port: 80 })
+  await api.deploy('w1')
+  await api.status('w1')
+  await api.log('w1', 5)
+  assert.deepEqual(host.calls[0].params, { projectId: 'p1', worktreeId: 'w1', service: 'web', port: 80 })
+  assert.ok(host.calls[0].options.timeoutMs >= 30 * 60_000)
+  assert.deepEqual(host.calls[1].params, { projectId: 'p1', worktreeId: 'w1' })
+  assert.deepEqual(host.calls[3].params, { projectId: 'p1', worktreeId: 'w1', after: 5 })
+})
+
+test('refreshRecords and refreshStatus fill the store; a record gone drops its status', async () => {
+  usePreviewStore.getState().reset()
+  let list = [{ repoId: 'r', branch: 'feature/x', url: 'https://u', size: 'shared-1x' }]
+  const host = fakeHost({ list: () => list, status: { state: 'live', url: 'https://u' } }, repoWith([wt('w1', 'feature/x')]))
+  await refreshRecords(host)
+  assert.deepEqual(Object.keys(usePreviewStore.getState().records), ['r\u0000feature/x'])
+  await refreshStatus(host, 'r', 'feature/x')
+  assert.equal(usePreviewStore.getState().statuses['r\u0000feature/x'].status.state, 'live')
+  list = []
+  await refreshRecords(host)
+  assert.deepEqual(usePreviewStore.getState().records, {})
+  assert.deepEqual(usePreviewStore.getState().statuses, {})
+})
+
+test('refreshStatus with no worktree on the branch in this window asks nothing', async () => {
+  usePreviewStore.getState().reset()
+  const host = fakeHost({ status: { state: 'live' } }, repoWith([]))
+  await refreshStatus(host, 'r', 'feature/x')
+  assert.equal(host.calls.length, 0)
+})
+
+test('dueStatuses: recorded branches with a worktree here, when their delay has passed', () => {
+  const now = 1_000_000
+  const records = { 'r\u0000a': { repoId: 'r', branch: 'a' }, 'r\u0000b': { repoId: 'r', branch: 'b' }, 'r\u0000c': { repoId: 'r', branch: 'c' } }
+  const statuses = {
+    'r\u0000a': { status: { state: 'live' }, at: now - 30_000 },
+    'r\u0000b': { status: { state: 'building' }, at: now - 20_000 }
+  }
+  const repos = repoWith([wt('wa', 'a'), wt('wb', 'b')])
+  assert.deepEqual(dueStatuses(records, statuses, {}, repos, now), [['r', 'b']])
+  assert.deepEqual(dueStatuses(records, statuses, {}, repos, now + 40_000).map((x) => x[1]).sort(), ['a', 'b'])
+  assert.deepEqual(dueStatuses(records, {}, {}, repoWith([wt('wc', 'c')]), now), [['r', 'c']], 'never asked: now')
+})
+
+test('store actions: busy per branch, errors per branch, account', () => {
+  const s = usePreviewStore.getState()
+  s.reset()
+  s.setBusy('k', 'deploy')
+  assert.equal(usePreviewStore.getState().busy.k, 'deploy')
+  s.setBusy('k', null)
+  assert.equal(usePreviewStore.getState().busy.k, undefined)
+  s.setError('k', 'boom')
+  assert.equal(usePreviewStore.getState().errors.k, 'boom')
+  s.setError('k', null)
+  assert.equal(usePreviewStore.getState().errors.k, undefined)
+  s.setAccount({ configured: true, url: 'https://x' })
+  assert.equal(usePreviewStore.getState().account.configured, true)
+})
