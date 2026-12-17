@@ -3,7 +3,7 @@
 // branch's status is asked, formatting, settings patches.
 import type { PluginRunDot } from '../../../src/shared/plugins/client.ts'
 import type { PluginFieldValue, PluginSettingValues } from '../../../src/shared/plugins/manifest.ts'
-import type { PreviewAccount, PreviewState, PreviewStatus } from '../shared/types.ts'
+import type { PreviewAccount, PreviewLogLine, PreviewServiceInfo, PreviewState, PreviewStatus } from '../shared/types.ts'
 
 export const branchKey = (repoId: string, branch: string): string => `${repoId}\u0000${branch}`
 
@@ -110,4 +110,35 @@ export function patched(values: Readonly<PluginSettingValues>, patch: Readonly<R
 export function branchEnvText(repo: { branchSettings: Readonly<Record<string, Readonly<PluginSettingValues>>> } | undefined, branch: string): string {
   const v = repo && Object.hasOwn(repo.branchSettings, branch) ? repo.branchSettings[branch].env : undefined
   return typeof v === 'string' ? v : ''
+}
+
+/**
+ * An error from `host.request` (the SDK's ClientError: code, message, details.reason) as the panel
+ * shows it: a busy refusal and a missing or rejected key as sentences, anything else the message.
+ */
+export function errorText(err: unknown): string {
+  const e = err as { code?: unknown; message?: unknown; details?: { reason?: unknown } } | null
+  if (e && typeof e === 'object') {
+    if (e.code === 'CONFLICT' && e.details?.reason === 'busy') {
+      const m = typeof e.message === 'string' ? e.message : ''
+      return m ? `${m.charAt(0).toUpperCase()}${m.slice(1)}.` : 'Busy: try again in a moment.'
+    }
+    if (e.code === 'NOT_SIGNED_IN') return 'Trek Cloud rejected the API key, or none is set. Set it in Settings → Plugins → Preview environments.'
+    if (typeof e.message === 'string' && e.message) return e.message
+  }
+  return String(err)
+}
+
+/** The most build log lines the panel keeps */
+export const MAX_LOG_LINES = 2000
+
+/** The log with `more` after it, its last MAX_LOG_LINES lines */
+export function appendLog(prev: readonly PreviewLogLine[], more: readonly PreviewLogLine[]): PreviewLogLine[] {
+  const next = prev.concat(more)
+  return next.length > MAX_LOG_LINES ? next.slice(next.length - MAX_LOG_LINES) : next
+}
+
+/** The service's first published port, the service prompt's default */
+export function firstPortOf(services: readonly PreviewServiceInfo[], name: string): number | undefined {
+  return services.find((s) => s.name === name)?.ports[0]
 }

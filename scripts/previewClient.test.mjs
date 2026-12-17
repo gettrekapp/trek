@@ -194,3 +194,34 @@ test('registered right before campsite, the server order; fills its slots', () =
     assert.match(index, new RegExp(`\\b${slot}\\s*:`), slot)
   }
 })
+
+import { errorText, appendLog, firstPortOf } from '../plugins/preview/client/model.ts'
+import { ClientError } from '../src/shared/client/connection.ts'
+
+test('errorText: busy and signed-out read as sentences; others pass the server message', () => {
+  // What host.request rejects with: the SDK's ClientError (code, message, details.reason)
+  assert.equal(errorText(new ClientError('CONFLICT', 'a deploy is already running', { reason: 'busy' })), 'A deploy is already running.')
+  assert.equal(errorText({ code: 'CONFLICT', message: '', details: { reason: 'busy' } }), 'Busy: try again in a moment.')
+  assert.equal(
+    errorText(new ClientError('NOT_SIGNED_IN', 'x')),
+    'Trek Cloud rejected the API key, or none is set. Set it in Settings → Plugins → Preview environments.'
+  )
+  assert.equal(errorText(new ClientError('BAD_REQUEST', 'the snapshot is too large', { reason: 'too-large' })), 'the snapshot is too large')
+  assert.equal(errorText(new Error('boom')), 'boom')
+  assert.equal(errorText('plain'), 'plain')
+})
+
+test('appendLog keeps the last 2000 lines', () => {
+  const lines = appendLog([], Array.from({ length: 1500 }, (_, i) => ({ seq: i + 1, text: `l${i + 1}` })))
+  assert.equal(lines.length, 1500)
+  const more = appendLog(lines, Array.from({ length: 1000 }, (_, i) => ({ seq: 1501 + i, text: `m${i}` })))
+  assert.equal(more.length, 2000)
+  assert.equal(more.at(-1).text, 'm999')
+  assert.equal(more[0].text, 'l501')
+})
+
+test('firstPortOf', () => {
+  assert.equal(firstPortOf([{ name: 'web', ports: [80, 443] }], 'web'), 80)
+  assert.equal(firstPortOf([{ name: 'web', ports: [] }], 'web'), undefined)
+  assert.equal(firstPortOf([], 'web'), undefined)
+})
