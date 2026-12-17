@@ -50,7 +50,7 @@ export function deployBlocker(account: Pick<PreviewAccount, 'configured'> | null
   if (account && !account.configured) return 'account'
   const service = typeof repoSettings.service === 'string' ? repoSettings.service.trim() : ''
   const port = repoSettings.port
-  if (!service || port === undefined || port === null || port === '') return 'service'
+  if (!service || typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) return 'service'
   return null
 }
 

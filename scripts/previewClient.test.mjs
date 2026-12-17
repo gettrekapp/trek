@@ -38,6 +38,8 @@ test('deployBlocker: account first, then service and port', () => {
   assert.equal(deployBlocker({ configured: true }, { service: 'web' }), 'service')
   assert.equal(deployBlocker({ configured: true }, { service: ' ', port: 80 }), 'service')
   assert.equal(deployBlocker({ configured: true }, { service: 'web', port: 80 }), null)
+  for (const port of [0, -1, 65536, 80.5, '80', true]) assert.equal(deployBlocker({ configured: true }, { service: 'web', port }), 'service', String(port))
+  assert.equal(deployBlocker({ configured: true }, { service: 'web', port: 65535 }), null)
   assert.equal(deployBlocker(null, { service: 'web', port: 80 }), null, 'account unknown yet: let the server say')
 })
 
