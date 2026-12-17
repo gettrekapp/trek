@@ -27,8 +27,21 @@ export function PreviewChip({ worktree, openPanel }: WorktreeSlotProps & { openP
         : chipView({ state: status?.state ?? 'sleeping', url: url ?? undefined })
   if (!view) return null
   const title = view.click === 'open' && url ? `Open ${hostOf(url)}` : 'Open the Preview panel'
+  const click = (): void => (view.click === 'open' && url ? openUrl(url) : openPanel())
   return (
-    <span className={`chip chip-preview ${view.tone}`} title={title} onClick={() => (view.click === 'open' && url ? openUrl(url) : openPanel())}>
+    <span
+      className={`chip chip-preview ${view.tone}`}
+      title={title}
+      role="button"
+      tabIndex={0}
+      onClick={click}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          click()
+        }
+      }}
+    >
       {view.label}
     </span>
   )
