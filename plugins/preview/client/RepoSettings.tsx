@@ -1,5 +1,6 @@
 // Settings → Preview (hosted previews P3): the repository's preview settings. Core shows the tab,
 // its heading and the repository picker where the plugin is on; this is the rest.
+import { useEffect, useState } from 'react'
 import { usePluginHost, type PluginRepo } from '../../../src/shared/plugins/client.ts'
 import type { PluginFieldValue } from '../../../src/shared/plugins/manifest.ts'
 import { DEFAULT_SIZE, PREVIEW_SIZES } from '../shared/types.ts'
@@ -12,6 +13,11 @@ export function RepoSettings({ repo }: { repo: PluginRepo }): React.JSX.Element 
   const { SettingText, SettingNumber } = host.components
   const s = repo.settings
   const text = (k: string): string => (typeof s[k] === 'string' ? (s[k] as string) : '')
+  /** Why the last port entry wasn't saved */
+  const [portError, setPortError] = useState<string | null>(null)
+  useEffect(() => setPortError(null), [repo.id])
+  const size = text('size') || DEFAULT_SIZE
+  const sizes: readonly string[] = PREVIEW_SIZES
   // Built on what the window shows now (a pending edit included), so a second edit keeps the first.
   const update = (patch: Readonly<Record<string, PluginFieldValue | undefined>>): void => {
     const shown = host.repos().find((r) => r.id === repo.id) ?? repo
@@ -39,6 +45,7 @@ export function RepoSettings({ repo }: { repo: PluginRepo }): React.JSX.Element 
         <span className="settings-label">
           <span className="settings-name">Port</span>
           <span className="settings-desc">The port that service listens on inside its container (1–65535). Empty or 0: not set.</span>
+          {portError && <span className="settings-desc settings-warn">{portError}</span>}
         </span>
         <SettingNumber
           key={repo.id}
@@ -46,9 +53,14 @@ export function RepoSettings({ repo }: { repo: PluginRepo }): React.JSX.Element 
           min={0}
           fallback={0}
           onCommit={(v) => {
-            // SettingNumber commits a blank entry as the fallback (0: unset); a value no port can be is left as it was
-            if (v <= 0) update({ port: undefined })
-            else if (Number.isInteger(v) && v <= 65535) update({ port: v })
+            // SettingNumber commits a blank entry as the fallback (0: unset); a value no port can be is left as it was, and says so
+            if (v === 0) {
+              setPortError(null)
+              update({ port: undefined })
+            } else if (Number.isInteger(v) && v >= 1 && v <= 65535) {
+              setPortError(null)
+              update({ port: v })
+            } else setPortError(`${v} isn't a port: use a whole number from 1 to 65535.`)
           }}
         />
       </div>
@@ -59,12 +71,13 @@ export function RepoSettings({ repo }: { repo: PluginRepo }): React.JSX.Element 
         </span>
         <select
           className="settings-select"
-          value={text('size') || DEFAULT_SIZE}
+          value={size}
           onChange={(e) => update({ size: e.target.value === DEFAULT_SIZE ? undefined : e.target.value })}
         >
-          {PREVIEW_SIZES.map((size) => (
-            <option key={size} value={size}>
-              {size}
+          {/* A stored size this version doesn't know still shows as the choice */}
+          {(sizes.includes(size) ? sizes : [...sizes, size]).map((option) => (
+            <option key={option} value={option}>
+              {option}
             </option>
           ))}
         </select>
