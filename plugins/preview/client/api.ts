@@ -1,5 +1,5 @@
 // The preview plugin's calls on the window's server (hosted previews P3): `preview.*` by the
-// worktree's server id. A deploy uploads the worktree: up to 30 minutes on a slow link.
+// worktree's server id. A deploy uploads the worktree: the 30-minute deploy timeout covers the upload (10 minutes), create and deploy (3 minutes each) and the rare re-create path.
 import type { ClientPluginHost } from '../../../src/shared/plugins/client.ts'
 import type { PreviewAccount, PreviewLogLine, PreviewRecordView, PreviewServiceInfo, PreviewStatus } from '../shared/types.ts'
 
@@ -16,7 +16,7 @@ export interface PreviewApi {
   list(): Promise<PreviewRecordView[]>
   deploy(worktreeId: string, overrides?: { service: string; port: number }): Promise<{ deployId: string; url: string }>
   status(worktreeId: string): Promise<PreviewStatus>
-  log(worktreeId: string, after: number): Promise<{ deployId: string | null; lines: PreviewLogLine[]; done: boolean }>
+  log(worktreeId: string, after: number, deployId?: string): Promise<{ deployId: string | null; lines: PreviewLogLine[]; done: boolean }>
   delete(worktreeId: string): Promise<unknown>
   services(worktreeId: string): Promise<{ composeFiles: string[]; services: PreviewServiceInfo[] }>
 }
@@ -31,7 +31,7 @@ export function previewApi(host: Pick<ClientPluginHost, 'projectId' | 'request'>
     list: () => host.request<PreviewRecordView[]>('list', { projectId: host.projectId }),
     deploy: (worktreeId, overrides) => host.request('deploy', { ...at(worktreeId), ...(overrides ?? {}) }, { timeoutMs: DEPLOY_MS }),
     status: (worktreeId) => host.request<PreviewStatus>('status', at(worktreeId)),
-    log: (worktreeId, after) => host.request('log', { ...at(worktreeId), after }),
+    log: (worktreeId, after, deployId) => host.request('log', { ...at(worktreeId), after, ...(deployId ? { deployId } : {}) }),
     delete: (worktreeId) => host.request('delete', at(worktreeId), { timeoutMs: DELETE_MS }),
     services: (worktreeId) => host.request('services', at(worktreeId))
   }
