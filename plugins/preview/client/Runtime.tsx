@@ -16,19 +16,30 @@ export function PreviewRuntime(): null {
     usePreviewStore.getState().reset()
     let cancelled = false
     let running = false
+    /** A tick asked for while one ran: one more runs when it ends */
+    let again = false
+    // The refreshes write to the store only while this Runtime is mounted (and the window current)
+    const live = { ...host, isCurrent: () => !cancelled && host.isCurrent() }
     const tick = async (): Promise<void> => {
-      if (running) return
+      if (running) {
+        again = true
+        return
+      }
       running = true
       try {
         const account = await previewApi(host).account().catch(() => null)
-        if (cancelled || !host.isCurrent()) return
+        if (!live.isCurrent()) return
         if (account) usePreviewStore.getState().setAccount(account)
-        await refreshRecords(host)
-        if (cancelled) return
+        await refreshRecords(live)
+        if (!live.isCurrent()) return
         const { records, statuses, busy } = usePreviewStore.getState()
-        await Promise.all(dueStatuses(records, statuses, busy, host.repos()).map(([repoId, branch]) => refreshStatus(host, repoId, branch)))
+        await Promise.all(dueStatuses(records, statuses, busy, host.repos()).map(([repoId, branch]) => refreshStatus(live, repoId, branch)))
       } finally {
         running = false
+        if (again && !cancelled) {
+          again = false
+          void tick()
+        }
       }
     }
     void tick()
