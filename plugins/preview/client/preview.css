@@ -26,4 +26,6 @@
 .preview-panel .preview-env .env-vars-editor { display: block; width: 100%; box-sizing: border-box; margin-top: 6px; font-family: var(--mono); }
 
 /* Settings → Preview: the repository's env lines beside their label */
-.settings-row .preview-env-editor { flex: 1 1 320px; min-width: 240px; }
+/* The label sits above a full-width editor, so its description keeps a readable width */
+.settings-row.preview-env-row { flex-direction: column; align-items: stretch; gap: 8px; }
+.settings-row .preview-env-editor { width: 100%; box-sizing: border-box; }

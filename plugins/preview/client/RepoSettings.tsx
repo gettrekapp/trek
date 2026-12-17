@@ -10,7 +10,7 @@ const blankToUndefined = (v: string): string | undefined => (v.trim() === '' ? u
 
 export function RepoSettings({ repo }: { repo: PluginRepo }): React.JSX.Element {
   const host = usePluginHost()
-  const { SettingText, SettingNumber } = host.components
+  const { SettingText } = host.components
   const s = repo.settings
   const text = (k: string): string => (typeof s[k] === 'string' ? (s[k] as string) : '')
   /** Why the last port entry wasn't saved */
@@ -44,23 +44,25 @@ export function RepoSettings({ repo }: { repo: PluginRepo }): React.JSX.Element 
       <div className="settings-row">
         <span className="settings-label">
           <span className="settings-name">Port</span>
-          <span className="settings-desc">The port that service listens on inside its container (1–65535). Empty or 0: not set.</span>
+          <span className="settings-desc">The port that service listens on inside its container (1–65535). Empty: not set.</span>
           {portError && <span className="settings-desc settings-warn">{portError}</span>}
         </span>
-        <SettingNumber
+        <SettingText
           key={repo.id}
-          value={typeof s.port === 'number' ? s.port : 0}
-          min={0}
-          fallback={0}
-          onCommit={(v) => {
-            // SettingNumber commits a blank entry as the fallback (0: unset); a value no port can be is left as it was, and says so
+          className="settings-select"
+          value={typeof s.port === 'number' ? String(s.port) : ''}
+          placeholder="8080"
+          onCommit={(raw) => {
+            // Blank (or 0) unsets the port; anything no port can be is left as it was, and says so
+            const t = raw.trim()
+            const v = t === '' ? 0 : Number(t)
             if (v === 0) {
               setPortError(null)
               update({ port: undefined })
             } else if (Number.isInteger(v) && v >= 1 && v <= 65535) {
               setPortError(null)
               update({ port: v })
-            } else setPortError(`${v} isn't a port: use a whole number from 1 to 65535.`)
+            } else setPortError(`${t} isn't a port: use a whole number from 1 to 65535.`)
           }}
         />
       </div>
@@ -82,7 +84,7 @@ export function RepoSettings({ repo }: { repo: PluginRepo }): React.JSX.Element 
           ))}
         </select>
       </div>
-      <div className="settings-row">
+      <div className="settings-row preview-env-row">
         <span className="settings-label">
           <span className="settings-name">Environment</span>
           <span className="settings-desc">
