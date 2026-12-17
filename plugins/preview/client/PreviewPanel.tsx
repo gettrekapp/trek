@@ -32,7 +32,7 @@ export function PreviewPanel({ worktree, visible }: WorktreeSlotProps & { visibl
   const [services, setServices] = useState<PreviewServiceInfo[] | null>(null)
   const [service, setService] = useState('')
   const [port, setPort] = useState('')
-  const [copied, setCopied] = useState(false)
+  const [copied, setCopied] = useState<false | 'copied' | 'failed'>(false)
   const logRef = useRef<HTMLPreElement>(null)
   /** The log's deploy and its last line's seq, as read so far */
   const deployRef = useRef<string | null>(null)
@@ -214,11 +214,17 @@ export function PreviewPanel({ worktree, visible }: WorktreeSlotProps & { visibl
 
   const copy = (): void => {
     if (!url) return
-    void navigator.clipboard?.writeText(url).then(() => {
-      setCopied(true)
+    const show = (value: 'copied' | 'failed'): void => {
+      setCopied(value)
       clearTimeout(copyTimer.current)
-      copyTimer.current = setTimeout(() => setCopied(false), 1500)
-    })
+      copyTimer.current = setTimeout(() => setCopied(false), value === 'failed' ? 3000 : 1500)
+    }
+    // No clipboard (or it refuses): say so, the URL is selectable above
+    if (!navigator.clipboard?.writeText) return show('failed')
+    navigator.clipboard.writeText(url).then(
+      () => show('copied'),
+      () => show('failed')
+    )
   }
 
   // Whenever there is an environment to delete (the account blocker is the only one that hides it)
@@ -237,7 +243,7 @@ export function PreviewPanel({ worktree, visible }: WorktreeSlotProps & { visibl
             Open
           </button>
           <button className="btn btn-ghost" onClick={copy}>
-            {copied ? 'Copied' : 'Copy'}
+            {copied === 'copied' ? 'Copied' : copied === 'failed' ? 'Copy failed — select the URL' : 'Copy'}
           </button>
         </div>
       ) : (
