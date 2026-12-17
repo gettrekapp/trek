@@ -1,6 +1,91 @@
-// Settings → Preview (hosted previews P3): filled in by Task 6.
-import type { PluginRepo } from '../../../src/shared/plugins/client.ts'
+// Settings → Preview (hosted previews P3): the repository's preview settings. Core shows the tab,
+// its heading and the repository picker where the plugin is on; this is the rest.
+import { usePluginHost, type PluginRepo } from '../../../src/shared/plugins/client.ts'
+import type { PluginFieldValue } from '../../../src/shared/plugins/manifest.ts'
+import { DEFAULT_SIZE, PREVIEW_SIZES } from '../shared/types.ts'
+import { patched } from './model.ts'
 
-export function RepoSettings(_props: { repo: PluginRepo }): React.JSX.Element | null {
-  return null
+const blankToUndefined = (v: string): string | undefined => (v.trim() === '' ? undefined : v.trim())
+
+export function RepoSettings({ repo }: { repo: PluginRepo }): React.JSX.Element {
+  const host = usePluginHost()
+  const { SettingText, SettingNumber } = host.components
+  const s = repo.settings
+  const text = (k: string): string => (typeof s[k] === 'string' ? (s[k] as string) : '')
+  // Built on what the window shows now (a pending edit included), so a second edit keeps the first.
+  const update = (patch: Readonly<Record<string, PluginFieldValue | undefined>>): void => {
+    const shown = host.repos().find((r) => r.id === repo.id) ?? repo
+    host.setRepoSettings(repo.id, patched(shown.settings, patch))
+  }
+  return (
+    <>
+      <div className="settings-row">
+        <span className="settings-label">
+          <span className="settings-name">Compose files</span>
+          <span className="settings-desc">
+            Comma separated, relative to the worktree. Empty: docker-compose.yml, docker-compose.yaml, compose.yaml or compose.yml, the first that exists.
+          </span>
+        </span>
+        <SettingText key={repo.id} className="settings-select" value={text('composeFiles')} placeholder="docker-compose.yml" onCommit={(v) => update({ composeFiles: blankToUndefined(v) })} />
+      </div>
+      <div className="settings-row">
+        <span className="settings-label">
+          <span className="settings-name">Public service</span>
+          <span className="settings-desc">The compose service the preview URL reaches.</span>
+        </span>
+        <SettingText key={repo.id} className="settings-select" value={text('service')} placeholder="web" onCommit={(v) => update({ service: blankToUndefined(v) })} />
+      </div>
+      <div className="settings-row">
+        <span className="settings-label">
+          <span className="settings-name">Port</span>
+          <span className="settings-desc">The port that service listens on inside its container (1–65535). Empty or 0: not set.</span>
+        </span>
+        <SettingNumber
+          key={repo.id}
+          value={typeof s.port === 'number' ? s.port : 0}
+          min={0}
+          fallback={0}
+          onCommit={(v) => {
+            // SettingNumber commits a blank entry as the fallback (0: unset); a value no port can be is left as it was
+            if (v <= 0) update({ port: undefined })
+            else if (Number.isInteger(v) && v <= 65535) update({ port: v })
+          }}
+        />
+      </div>
+      <div className="settings-row">
+        <span className="settings-label">
+          <span className="settings-name">Machine size</span>
+          <span className="settings-desc">For new preview environments; an existing one keeps its size until deleted.</span>
+        </span>
+        <select
+          className="settings-select"
+          value={text('size') || DEFAULT_SIZE}
+          onChange={(e) => update({ size: e.target.value === DEFAULT_SIZE ? undefined : e.target.value })}
+        >
+          {PREVIEW_SIZES.map((size) => (
+            <option key={size} value={size}>
+              {size}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="settings-row">
+        <span className="settings-label">
+          <span className="settings-name">Environment</span>
+          <span className="settings-desc">
+            KEY=value lines for every branch (a branch&apos;s own lines, in its Preview panel, win). Sent to Trek Cloud as secrets; never in the snapshot.
+          </span>
+        </span>
+        <SettingText
+          key={repo.id}
+          className="env-vars-editor preview-env-editor"
+          value={text('env')}
+          rows={6}
+          spellCheck={false}
+          placeholder="DATABASE_URL=postgres://…"
+          onCommit={(v) => update({ env: v === '' ? undefined : v })}
+        />
+      </div>
+    </>
+  )
 }
