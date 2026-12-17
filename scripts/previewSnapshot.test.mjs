@@ -11,7 +11,7 @@ import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { posixOnly } from './testPlatform.mjs'
-import { listSnapshotFiles, writeSnapshot } from '../plugins/preview/server/snapshot.ts'
+import { linkTarget, listSnapshotFiles, writeSnapshot } from '../plugins/preview/server/snapshot.ts'
 
 const skip = posixOnly('POSIX tar and symlinks')
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' })
@@ -224,4 +224,11 @@ test('a file of 8 GiB or more: BAD_REQUEST naming it (the tar size field holds l
     return true
   })
   assert.equal(existsSync(out), false)
+})
+
+test("linkTarget: a Windows symlink's target is stored with '/' separators; elsewhere as it is", () => {
+  assert.equal(linkTarget('..\\shared\\config.yml', 'win32'), '../shared/config.yml')
+  assert.equal(linkTarget('C:\\abs\\x', 'win32'), 'C:/abs/x')
+  assert.equal(linkTarget('a\\b', 'linux'), 'a\\b') // a backslash is a name character on POSIX
+  assert.equal(linkTarget('../x/y', 'darwin'), '../x/y')
 })

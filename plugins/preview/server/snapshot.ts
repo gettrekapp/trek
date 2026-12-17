@@ -1,11 +1,12 @@
 // The preview plugin's snapshot (hosted previews P2): the worktree as git sees it — tracked files and
 // untracked ones that aren't ignored, uncommitted changes included — written as a tar.gz with Node
-// streams (no shell tar, so it works on a Windows server too). Symlinks are stored as links, never
-// followed. A tracked file takes git's mode (the executable bit, and a symlink that a checkout
-// without symlinks wrote as a file), so a Windows server's snapshot runs the same. A file git lists
-// that is gone now (deleted, not yet committed) is skipped, and so is a submodule; one that can't be
-// read, or is 8 GB or more (the tar size field), is a BAD_REQUEST naming it. The gzip bytes are
-// counted while writing and the write stops past the cap. Long names and link targets go in PAX headers.
+// streams (no shell tar, so it works on a Windows server too). Symlinks are stored as links (a Windows
+// link's target with '/' separators), never followed. A tracked file takes git's mode (the executable
+// bit, and a symlink that a checkout without symlinks wrote as a file), so a Windows server's snapshot
+// runs the same. A file git lists that is gone now (deleted, not yet committed) is skipped, and so is
+// a submodule; one that can't be read, or is 8 GB or more (the tar size field), is a BAD_REQUEST naming
+// it. The gzip bytes are counted while writing and the write stops past the cap. Long names and link
+// targets go in PAX headers.
 import { createWriteStream, lstatSync, readFileSync, readlinkSync, rmSync } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { Transform, type Writable } from 'node:stream'
@@ -65,6 +66,12 @@ async function readable<T>(rel: string, read: () => T | Promise<T>): Promise<T |
     }
     throw e
   }
+}
+
+/** A symlink's target as the tar stores it: a Windows link's `\` separators become `/` (the
+ *  preview runs on Linux); elsewhere a backslash is a name character, kept */
+export function linkTarget(raw: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32' ? raw.replace(/\\/g, '/') : raw
 }
 
 /** A symlink git tracks that a checkout without symlinks (core.symlinks=false) wrote as a file holding the target: at most this long */
@@ -164,7 +171,7 @@ export async function writeSnapshot(root: string, files: readonly (string | Snap
       const st = await readable(rel, () => lstatSync(abs))
       if (!st) continue // deleted since git listed it
       if (st.isSymbolicLink()) {
-        const target = await readable(rel, () => readlinkSync(abs))
+        const target = await readable(rel, () => linkTarget(readlinkSync(abs)))
         if (target === undefined) continue
         await writeEntryHeader(write, rel, { size: 0, mode: 0o777, mtime: st.mtimeMs / 1000, type: '2', linkname: target })
         count++
