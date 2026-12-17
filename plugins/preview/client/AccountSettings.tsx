@@ -17,22 +17,24 @@ export function AccountSettings(): React.JSX.Element {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<{ text: string; bad: boolean } | null>(null)
 
-  const load = useCallback((): void => {
+  /** Reads the account; `withUrl` also sets the URL field (the first load, and after this page's Save or
+   *  Remove), so a change heard from elsewhere doesn't overwrite a URL being typed */
+  const load = useCallback((withUrl: boolean): void => {
     api
       .account()
       .then((a) => {
         if (!host.isCurrent()) return
         setAccount(a)
         usePreviewStore.getState().setAccount(a)
-        setUrl(a.url === DEFAULT_CLOUD_URL ? '' : a.url)
+        if (withUrl) setUrl(a.url === DEFAULT_CLOUD_URL ? '' : a.url)
       })
       .catch((err: unknown) => {
         if (host.isCurrent()) setMessage({ text: errorText(err), bad: true })
       })
   }, [api, host])
   useEffect(() => {
-    load()
-    return host.onChanged(load)
+    load(true)
+    return host.onChanged(() => load(false))
   }, [host, load])
 
   const run = async (fn: () => Promise<void>): Promise<void> => {
@@ -53,7 +55,7 @@ export function AccountSettings(): React.JSX.Element {
       await api.setAccount(url.trim(), key)
       if (!host.isCurrent()) return
       setKey('')
-      load()
+      load(true)
       setMessage({ text: 'Saved.', bad: false })
     })
   const clear = (): Promise<void> =>
@@ -66,7 +68,7 @@ export function AccountSettings(): React.JSX.Element {
       })
       if (!ok) return
       await api.clearAccount()
-      if (host.isCurrent()) load()
+      if (host.isCurrent()) load(true)
     })
   const test = (): Promise<void> =>
     run(async () => {
