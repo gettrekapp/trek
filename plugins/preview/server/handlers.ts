@@ -1,5 +1,5 @@
-// The preview plugin's methods (hosted previews P2): preview.account, setAccount, clearAccount, test
-// (the settings page), list (this project's records, no cloud call), deploy (optionally with service and port), status, log, delete (a worktree's branch) and services (the compose
+// The preview plugin's methods (hosted previews P2; P3 added list and the deploy overrides): preview.account, setAccount, clearAccount, test
+// (the settings page), list (this project's records, no cloud call), deploy (optionally with service and port overrides), status, log, delete (a worktree's branch) and services (the compose
 // file's services, for the "which one is public?" prompt; a regular file inside the worktree, at most 1 MB). The key is write-only: never answered.
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { join, relative, isAbsolute } from 'node:path'
