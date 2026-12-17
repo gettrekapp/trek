@@ -115,7 +115,16 @@ export function composeFilesFor(setting: unknown, worktreePath: string): string[
 }
 
 /** The deploy request from the repository's and the branch's values */
-export function resolveDeploySettings(repo: PluginSettingValues, branch: PluginSettingValues, worktreePath: string): DeploySettings {
+export function resolveDeploySettings(
+  repoValues: PluginSettingValues,
+  branch: PluginSettingValues,
+  worktreePath: string,
+  overrides: { service?: unknown; port?: unknown } = {}
+): DeploySettings {
+  // service and port given on the deploy (the first-deploy prompt) win over the saved settings
+  const repo: PluginSettingValues = { ...repoValues }
+  if (overrides.service !== undefined) repo.service = overrides.service as PluginSettingValues[string]
+  if (overrides.port !== undefined) repo.port = overrides.port as PluginSettingValues[string]
   const service = typeof repo.service === 'string' ? repo.service.trim() : ''
   if (!service) throw notConfigured('choose the compose service to make public in the preview settings')
   if (!SERVICE.test(service)) throw bad(`${JSON.stringify(service)} is not a compose service name`)

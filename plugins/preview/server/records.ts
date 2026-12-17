@@ -47,6 +47,22 @@ export class RecordStore {
     writeFileAtomic(this.file, JSON.stringify(data, null, 2) + '\n', 0o600)
   }
 
+  /** Every record of the project, with its repository and branch */
+  listFor(projectId: string): (RecordKey & PreviewRecord)[] {
+    const out: (RecordKey & PreviewRecord)[] = []
+    for (const [k, r] of Object.entries(this.#read().records)) {
+      let parts: unknown
+      try {
+        parts = JSON.parse(k)
+      } catch {
+        continue
+      }
+      if (!Array.isArray(parts) || parts.length !== 3 || parts[0] !== projectId) continue
+      out.push({ projectId, repoId: String(parts[1]), branch: String(parts[2]), ...r })
+    }
+    return out
+  }
+
   get(k: RecordKey): PreviewRecord | null {
     const r = this.#read().records[keyOf(k)]
     return r ? { ...r } : null

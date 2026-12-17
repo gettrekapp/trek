@@ -1,0 +1,31 @@
+/* The preview plugin's chip, badge and panel (hosted previews P3); colours as the Env chip's (styles.css .chip-env). */
+.chip.chip-preview { cursor: pointer; font-weight: 500; }
+.chip.chip-preview.live { background: rgba(48, 164, 108, 0.12); color: var(--done-soft); }
+.chip.chip-preview.sleeping,
+.chip.chip-preview.muted { background: rgba(255, 255, 255, 0.08); color: var(--text-muted); }
+.chip.chip-preview.busy { background: rgba(255, 178, 36, 0.12); color: var(--attention); }
+.chip.chip-preview.failed { background: rgba(255, 133, 137, 0.12); color: var(--danger); }
+/* In the header's text line a state is a word in its colour, as the Env chip */
+.detail-chips .chip.chip-preview { background: none; }
+
+/* Sidebar row: the preview, as a word whose colour is its state */
+.mini-chip.preview.live { color: var(--done-soft); }
+.mini-chip.preview.building,
+.mini-chip.preview.deleting,
+.mini-chip.preview.creating { color: var(--attention); }
+.mini-chip.preview.failed { color: var(--danger); }
+
+/* The panel covers the worktree's terminal area while it is the open one (as .env-panel) */
+.preview-panel { position: absolute; inset: 0; flex-direction: column; gap: 12px; padding: 16px; overflow: auto; background: var(--bg-darker); box-sizing: border-box; }
+.preview-panel .preview-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.preview-panel .preview-url { font-family: var(--mono); user-select: text; }
+.preview-panel .preview-meta { color: var(--text-muted); font-size: 12px; }
+.preview-panel .preview-error { color: var(--danger); white-space: pre-wrap; }
+.preview-panel .preview-log { font-family: var(--mono); font-size: 12px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px; max-height: 320px; overflow: auto; white-space: pre-wrap; margin: 0; user-select: text; }
+.preview-panel .preview-form { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.preview-panel .preview-env .env-vars-editor { display: block; width: 100%; box-sizing: border-box; margin-top: 6px; font-family: var(--mono); }
+
+/* Settings → Preview: the repository's env lines beside their label */
+/* The label sits above a full-width editor, so its description keeps a readable width */
+.settings-row.preview-env-row { flex-direction: column; align-items: stretch; gap: 8px; }
+.settings-row .preview-env-editor { width: 100%; box-sizing: border-box; }

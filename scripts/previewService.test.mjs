@@ -326,3 +326,48 @@ test("deploy: refused CONFLICT busy while core removes or moves the worktree; no
   await s.svc.deploy('p', s.wt.id)
   assert.equal(s.cloud.envs.size, 1, 'another worktree being busy is no matter')
 })
+
+test('list: this project\'s records, no cloud call', async (t) => {
+  const s = await setup(t)
+  assert.deepEqual(s.svc.list('p'), [])
+  await s.svc.deploy('p', s.wt.id)
+  const calls = s.cloud.calls.length
+  const [r] = s.svc.list('p')
+  assert.equal(r.repoId, 'r')
+  assert.equal(r.branch, 'feature/x')
+  assert.equal(r.url, 'https://x-abcdef.preview.test')
+  assert.equal(r.size, 'shared-1x')
+  assert.ok(r.lastDeployAt > 0)
+  assert.equal(r.environmentId, undefined, 'ids stay on the server')
+  assert.deepEqual(s.svc.list('other'), [])
+  assert.equal(s.cloud.calls.length, calls)
+})
+
+test('deploy with overrides uses them', async (t) => {
+  const s = await setup(t)
+  s.state.repoSettings = {}
+  await s.svc.deploy('p', s.wt.id, { service: 'web', port: 8080 })
+  const env = [...s.cloud.envs.values()][0]
+  assert.deepEqual([env.deploys[0].request.service, env.deploys[0].request.port], ['web', 8080])
+})
+
+test('a create or status URL that is not https (http only on loopback) is an UPSTREAM error and is not stored', async (t) => {
+  for (const bad of ['javascript:alert(1)', 'http://evil.example', 'file:///etc/passwd', 'not a url']) {
+    const s = await setup(t, { cloud: { urlFor: () => bad } })
+    const err = await s.codeOf(s.svc.deploy('p', s.wt.id))
+    assert.equal(err?.code, 'UPSTREAM', bad)
+    assert.match(err.message, /unusable URL/)
+    assert.deepEqual(s.svc.list('p'), [], `${bad}: no record`)
+  }
+  const loop = await setup(t, { cloud: { urlFor: (sub) => `http://127.0.0.1:9/${sub}` } })
+  assert.match((await loop.svc.deploy('p', loop.wt.id)).url, /^http:\/\/127\.0\.0\.1:9\//, 'http on loopback (the fake cloud) is allowed')
+
+  const s = await setup(t)
+  await s.svc.deploy('p', s.wt.id)
+  const env = [...s.cloud.envs.values()][0]
+  env.url = 'javascript:alert(1)'
+  const err = await s.codeOf(s.svc.status('p', s.wt.id))
+  assert.equal(err?.code, 'UPSTREAM')
+  assert.match(err.message, /unusable URL/)
+  assert.equal(s.svc.list('p')[0].url, 'https://x-abcdef.preview.test', 'the record keeps its URL')
+})

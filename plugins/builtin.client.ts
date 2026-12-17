@@ -15,6 +15,7 @@ import { simClientPlugin } from './sim/client/index.tsx'
 import { shellClientPlugin } from './shell/client/index.tsx'
 import { colimaClientPlugin } from './colima/client/index.tsx'
 import { typesafeClientPlugin } from './typesafe/client/index.tsx'
+import { previewClientPlugin } from './preview/client/index.tsx'
 import { campsiteClientPlugin } from './campsite/client/index.tsx'
 
 // The agents first (plugins A2), as the server registers them (builtin.server.ts).
@@ -32,5 +33,6 @@ export const BUILTIN_CLIENT_PLUGINS: readonly ClientPlugin[] = [
   shellClientPlugin,
   colimaClientPlugin,
   typesafeClientPlugin,
+  previewClientPlugin,
   campsiteClientPlugin
 ]
