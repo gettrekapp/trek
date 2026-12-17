@@ -280,3 +280,11 @@ test('api.log can name the deploy', async () => {
   assert.deepEqual(host.calls[0].params, { projectId: 'p1', worktreeId: 'w1', after: 5, deployId: 'd9' })
   assert.deepEqual(host.calls[1].params, { projectId: 'p1', worktreeId: 'w1', after: 0 })
 })
+
+test('appendLog drops lines it already has (an overlapping read)', () => {
+  const l = (seq) => ({ seq, text: `l${seq}` })
+  const prev = appendLog([], [l(1), l(2), l(3)])
+  assert.deepEqual(appendLog(prev, [l(2), l(3), l(4)]).map((x) => x.seq), [1, 2, 3, 4])
+  assert.deepEqual(appendLog(prev, [l(1), l(3)]).map((x) => x.seq), [1, 2, 3])
+  assert.deepEqual(appendLog([], [l(5), l(5), l(6)]).map((x) => x.seq), [5, 6])
+})

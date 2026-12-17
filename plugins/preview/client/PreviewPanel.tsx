@@ -102,16 +102,17 @@ export function PreviewPanel({ worktree, visible }: WorktreeSlotProps & { visibl
         // the next round retries
       })
     }
-    void round()
-    if (!building) {
-      return () => {
-        stop = true
-      }
+    // While building, the next round starts FOLLOW_MS after the last one finished: rounds never overlap.
+    let t: ReturnType<typeof setTimeout> | undefined
+    const loop = async (): Promise<void> => {
+      await round()
+      if (stop || !building) return
+      t = setTimeout(() => void loop(), FOLLOW_MS)
     }
-    const t = setInterval(() => void round(), FOLLOW_MS)
+    void loop()
     return () => {
       stop = true
-      clearInterval(t)
+      if (t !== undefined) clearTimeout(t)
     }
   }, [api, host, visible, worktree.id, worktree.repoId, branch, hasRecord, building])
 

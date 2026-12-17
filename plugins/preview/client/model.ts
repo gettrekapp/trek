@@ -132,9 +132,16 @@ export function errorText(err: unknown): string {
 /** The most build log lines the panel keeps */
 export const MAX_LOG_LINES = 2000
 
-/** The log with `more` after it, its last MAX_LOG_LINES lines */
+/** The log with `more` after it, its last MAX_LOG_LINES lines; a line whose seq isn't past the last kept one is dropped */
 export function appendLog(prev: readonly PreviewLogLine[], more: readonly PreviewLogLine[]): PreviewLogLine[] {
-  const next = prev.concat(more)
+  let last = prev.length ? prev[prev.length - 1].seq : -Infinity
+  const fresh: PreviewLogLine[] = []
+  for (const line of more) {
+    if (line.seq <= last) continue
+    fresh.push(line)
+    last = line.seq
+  }
+  const next = prev.concat(fresh)
   return next.length > MAX_LOG_LINES ? next.slice(next.length - MAX_LOG_LINES) : next
 }
 
