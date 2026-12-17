@@ -94,7 +94,7 @@ export function PreviewPanel({ worktree, visible }: WorktreeSlotProps & { visibl
     const readLog = async (): Promise<void> => {
       for (let page = 0; page < MAX_PAGES; page++) {
         const after = afterRef.current
-        const r = await api.log(worktree.id, after)
+        const r = await api.log(worktree.id, after, deployRef.current ?? undefined)
         if (stop || !host.isCurrent()) return
         if (r.deployId !== deployRef.current) {
           // Another deploy's log (a redeploy, or the first read): start it over from its first line.
