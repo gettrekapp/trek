@@ -288,3 +288,13 @@ test('appendLog drops lines it already has (an overlapping read)', () => {
   assert.deepEqual(appendLog(prev, [l(1), l(3)]).map((x) => x.seq), [1, 2, 3])
   assert.deepEqual(appendLog([], [l(5), l(5), l(6)]).map((x) => x.seq), [5, 6])
 })
+
+import { safeUrl } from '../plugins/preview/client/model.ts'
+
+test('safeUrl: only http(s) URLs', () => {
+  assert.equal(safeUrl('https://x-abc.preview.dev'), 'https://x-abc.preview.dev')
+  assert.equal(safeUrl('http://127.0.0.1:8080/a'), 'http://127.0.0.1:8080/a')
+  for (const u of ['javascript:alert(1)', 'JavaScript:alert(1)', 'file:///etc/passwd', 'data:text/html,hi', 'not a url', '', undefined, null]) {
+    assert.equal(safeUrl(u), null, String(u))
+  }
+})

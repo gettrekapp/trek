@@ -86,6 +86,22 @@ export function hostOf(url: string): string {
   }
 }
 
+/** `u` when it is an http(s) URL (one the window may open or show as a link), else null */
+export function safeUrl(u: string | null | undefined): string | null {
+  if (typeof u !== 'string' || !u) return null
+  try {
+    const p = new URL(u).protocol
+    return p === 'http:' || p === 'https:' ? u : null
+  } catch {
+    return null
+  }
+}
+
+/** Opens an http(s) URL in the browser, away from this window */
+export function openUrl(url: string): void {
+  window.open(url, '_blank', 'noopener,noreferrer')
+}
+
 interface RepoLike {
   id: string
   worktrees: readonly { id: string; branch?: string; missing: boolean }[]

@@ -44,6 +44,21 @@ export function mapCloudError(err: unknown): Error {
   }
 }
 
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]'])
+
+/** A URL the window may open and show: https, or http on a loopback host (the fake cloud in tests) */
+export function usableUrl(u: unknown): boolean {
+  if (typeof u !== 'string') return false
+  try {
+    const url = new URL(u)
+    return url.protocol === 'https:' || (url.protocol === 'http:' && LOOPBACK.has(url.hostname))
+  } catch {
+    return false
+  }
+}
+
+const unusableUrl = (): Error => pluginError('UPSTREAM', 'the preview service answered an unusable URL')
+
 export class PreviewService {
   readonly records: RecordStore
   /** What holds each branch now: one deploy or one delete at a time */
@@ -175,6 +190,7 @@ export class PreviewService {
             }
             throw err
           }
+          if (!usableUrl(env.url)) throw unusableUrl()
           const record: PreviewRecord = { environmentId: env.id, url: env.url, size: settings.size }
           this.records.set(key, record)
           return record
@@ -234,6 +250,7 @@ export class PreviewService {
     if (!this.#account()) return { state: 'signed-out', ...base }
     try {
       const env = await this.#client().status(record.environmentId)
+      if (!usableUrl(env.url)) throw unusableUrl()
       const error = env.latestDeploy?.error
       return { state: env.state, ...base, url: env.url, latestDeploy: env.latestDeploy, ...(error ? { error } : {}) }
     } catch (err) {

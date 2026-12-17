@@ -1,7 +1,7 @@
 // The preview plugin's worktree slots (hosted previews P3): the header chip, the sidebar badge and
 // the hover card's row, from the store the Runtime fills. The Run menu's entry is panelEntry.ts's.
 import type { PluginWorktree, WorktreeSlotProps } from '../../../src/shared/plugins/client.ts'
-import { branchKey, chipView, hostOf, type ChipView } from './model.ts'
+import { branchKey, chipView, hostOf, openUrl, safeUrl, type ChipView } from './model.ts'
 import { usePreviewStore } from './store.ts'
 
 function useBranch(worktree: PluginWorktree) {
@@ -16,18 +16,19 @@ function useBranch(worktree: PluginWorktree) {
 export function PreviewChip({ worktree, openPanel }: WorktreeSlotProps & { openPanel(): void }): React.JSX.Element | null {
   const { record, status, busy } = useBranch(worktree)
   if (!record) return null
-  const url = status?.url ?? record.url
+  // Only an http(s) URL is opened; any other makes the click open the panel.
+  const url = safeUrl(status?.url ?? record.url)
   // Before the first status: Sleeping with the record's URL (a click opens it, which wakes it).
   const view: ChipView | null =
     busy === 'deploy'
       ? chipView({ state: 'building' })
       : busy === 'delete'
         ? { label: 'Preview · Deleting…', tone: 'busy', click: 'panel' }
-        : chipView({ state: status?.state ?? 'sleeping', url })
+        : chipView({ state: status?.state ?? 'sleeping', url: url ?? undefined })
   if (!view) return null
-  const title = view.click === 'open' ? `Open ${hostOf(url)}` : 'Open the Preview panel'
+  const title = view.click === 'open' && url ? `Open ${hostOf(url)}` : 'Open the Preview panel'
   return (
-    <span className={`chip chip-preview ${view.tone}`} title={title} onClick={() => (view.click === 'open' ? window.open(url) : openPanel())}>
+    <span className={`chip chip-preview ${view.tone}`} title={title} onClick={() => (view.click === 'open' && url ? openUrl(url) : openPanel())}>
       {view.label}
     </span>
   )

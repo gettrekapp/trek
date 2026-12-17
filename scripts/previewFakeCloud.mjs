@@ -4,6 +4,7 @@
 // as ~/_repos/trek-cloud/src/api/api.ts. Deploys stay `building` until the test calls finish().
 // `delays` holds an answer back per route (create, list, status, delete, upload, deploy, log) after the
 // work is done, as the real cloud's slow Fly calls do; hang(route) makes a route never answer nor act.
+// `urlFor` makes a new environment's URL from its subdomain.
 import { createServer } from 'node:http'
 import { gunzipSync } from 'node:zlib'
 
@@ -27,7 +28,7 @@ const routeOf = (method, path) => {
   return 'other'
 }
 
-export async function startFakeCloud({ key = 'test-key-123', maxSnapshotBytes = 500 * 1024 * 1024, delays = {} } = {}) {
+export async function startFakeCloud({ key = 'test-key-123', maxSnapshotBytes = 500 * 1024 * 1024, delays = {}, urlFor = (sub) => `https://${sub}.preview.test` } = {}) {
   const envs = new Map()
   const calls = []
   let hung = null
@@ -86,7 +87,7 @@ export async function startFakeCloud({ key = 'test-key-123', maxSnapshotBytes = 
         if (typeof size !== 'string' || !SIZES.includes(size)) return fail(res, 400, 'BAD_REQUEST', `size must be one of ${SIZES.join(', ')}`)
         const eid = id('e')
         const sub = `${sanitizeLabel(label)}-abcdef` // the real cloud's suffix is 6 random letters
-        const e = { id: eid, label, size, url: `https://${sub}.preview.test`, state: 'creating', deploys: [], snapshots: new Map(), sleeping: false }
+        const e = { id: eid, label, size, url: urlFor(sub), state: 'creating', deploys: [], snapshots: new Map(), sleeping: false }
         envs.set(eid, e)
         return send(res, 201, { id: eid, url: e.url })
       }

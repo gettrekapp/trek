@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { usePluginHost, usePluginRepos, type WorktreeSlotProps } from '../../../src/shared/plugins/client.ts'
 import type { PreviewLogLine, PreviewServiceInfo } from '../shared/types.ts'
 import { previewApi } from './api.ts'
-import { appendLog, branchEnvText, branchKey, deployBlocker, errorText, firstPortOf, formatAgo, formatBytes, hostOf, patched } from './model.ts'
+import { appendLog, branchEnvText, branchKey, deployBlocker, errorText, firstPortOf, formatAgo, formatBytes, hostOf, openUrl, patched, safeUrl } from './model.ts'
 import { refreshRecords, refreshStatus } from './poll.ts'
 import { usePreviewStore } from './store.ts'
 
@@ -41,7 +41,8 @@ export function PreviewPanel({ worktree, visible }: WorktreeSlotProps & { visibl
   const api = useMemo(() => previewApi(host), [host])
   const state = status?.state ?? (record ? undefined : 'none')
   const building = busy === 'deploy' || state === 'building' || state === 'creating'
-  const url = status?.url ?? record?.url
+  // Only an http(s) URL is opened, copied or shown
+  const url = safeUrl(status?.url ?? record?.url)
   const blocker = deployBlocker(account, repo?.settings ?? {})
   const hasRecord = Boolean(record)
 
@@ -199,7 +200,7 @@ export function PreviewPanel({ worktree, visible }: WorktreeSlotProps & { visibl
       {record && url ? (
         <div className="preview-row">
           <span className="preview-url">{url}</span>
-          <button className="btn btn-ghost" onClick={() => window.open(url)} title="Open in the browser (a sleeping preview wakes in a few seconds)">
+          <button className="btn btn-ghost" onClick={() => openUrl(url)} title="Open in the browser (a sleeping preview wakes in a few seconds)">
             Open
           </button>
           <button className="btn btn-ghost" onClick={copy}>
