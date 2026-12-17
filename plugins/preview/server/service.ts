@@ -140,14 +140,13 @@ export class PreviewService {
         const label = (w.branch as string).split('/').pop() || 'preview'
         const attempt = async (record: PreviewRecord) => {
           const up = await client.uploadSnapshot(record.environmentId, tmp)
-          const sentAt = Date.now()
           let deployId: string
           try {
             ;({ deployId } = await client.deploy(record.environmentId, { snapshotId: up.snapshotId, composeFiles: settings.composeFiles, service: settings.service, port: settings.port, env: settings.env }))
           } catch (err) {
             // A timeout or a dropped connection: the cloud may have started the deploy anyway
             if (!(err instanceof CloudError && err.code === 'OFFLINE')) throw err
-            const started = await this.#deployStartedSince(client, record, sentAt)
+            const started = await this.#deployStartedAnyway(client, record)
             if (!started) throw err
             deployId = started
           }
@@ -199,11 +198,13 @@ export class PreviewService {
     }
   }
 
-  /** After a deploy request failed OFFLINE: the deploy the cloud started since `sentAt`, if any */
-  async #deployStartedSince(client: CloudClient, record: PreviewRecord, sentAt: number): Promise<string | null> {
+  /** After a deploy request failed OFFLINE: the deploy the cloud started for it, if any: a latest
+   *  deploy that isn't the recorded one (no clock test: the cloud's clock needn't match this server's;
+   *  the branch lock means no other deploy from here ran meanwhile) */
+  async #deployStartedAnyway(client: CloudClient, record: PreviewRecord): Promise<string | null> {
     try {
       const d = (await client.status(record.environmentId)).latestDeploy
-      if (!d || d.id === record.lastDeployId || d.startedAt < sentAt) return null
+      if (!d || d.id === record.lastDeployId) return null
       return d.state === 'building' || d.state === 'live' || d.state === 'failed' ? d.id : null
     } catch {
       return null

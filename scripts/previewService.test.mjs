@@ -176,6 +176,19 @@ test('deploy: an answer slower than the deploy timeout still records the deploy 
   assert.equal(svc.recordOf('p', s.wt).lastDeployId, env.deploys[0].id)
 })
 
+test("deploy: the timed-out deploy is recovered even when the cloud's clock is behind the server's", async (t) => {
+  const s = await setup(t, { cloud: { delays: { deploy: 400 } } })
+  const svc = new PreviewService(s.host, { timeouts: { deployTimeoutMs: 150 } })
+  const pending = svc.deploy('p', s.wt.id)
+  // the cloud stamps its deploy a minute before the server sent the request
+  let d
+  while (!(d = [...s.cloud.envs.values()][0]?.deploys[0])) await new Promise((r) => setTimeout(r, 5))
+  d.startedAt -= 60_000
+  const res = await pending
+  assert.equal(res.deployId, d.id)
+  assert.equal(svc.recordOf('p', s.wt).lastDeployId, d.id)
+})
+
 test('deploy: a timeout with no new deploy in the cloud is UPSTREAM; a create timeout says the cloud deletes it after 7 days', async (t) => {
   const s = await setup(t)
   const first = await s.svc.deploy('p', s.wt.id)
