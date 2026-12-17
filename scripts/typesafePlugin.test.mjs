@@ -234,7 +234,7 @@ async function setupRegistry(t) {
 
 test('the typesafe plugin: built in before campsite, on by default, with its key in the secrets file', async (t) => {
   const ids = BUILTIN_SERVER_PLUGINS.map((p) => p.manifest.id)
-  assert.equal(ids.at(-2), 'typesafe')
+  assert.equal(ids.at(-3), 'typesafe')
   const s = await setupRegistry(t)
   assert.deepEqual(s.registry.presence(), [{ id: 'typesafe', version: '1.0.0', defaultEnabled: true }])
   assert.deepEqual((await s.call('typesafe.status', {})).result, { hasKey: false })
