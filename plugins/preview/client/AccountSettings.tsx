@@ -85,7 +85,7 @@ export function AccountSettings(): React.JSX.Element {
           <span className="settings-name">Service URL</span>
           <span className="settings-desc">Empty: {DEFAULT_CLOUD_URL}. Saved with the key.</span>
         </span>
-        <input className="settings-select" placeholder={DEFAULT_CLOUD_URL} aria-label="Trek Cloud service URL" value={url} onChange={(e) => setUrl(e.target.value)} />
+        <input className="settings-select" autoComplete="off" placeholder={DEFAULT_CLOUD_URL} aria-label="Trek Cloud service URL" value={url} onChange={(e) => setUrl(e.target.value)} />
       </div>
       <div className="settings-row">
         <span className="settings-label">
@@ -100,6 +100,7 @@ export function AccountSettings(): React.JSX.Element {
           <input
             className="settings-select"
             type="password"
+            autoComplete="new-password"
             placeholder={account?.configured ? 'Replace the key' : 'Trek Cloud API key'}
             aria-label="Trek Cloud API key"
             value={key}
