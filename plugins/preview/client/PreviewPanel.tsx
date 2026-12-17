@@ -37,6 +37,9 @@ export function PreviewPanel({ worktree, visible }: WorktreeSlotProps & { visibl
   /** The log's deploy and its last line's seq, as read so far */
   const deployRef = useRef<string | null>(null)
   const afterRef = useRef(0)
+  /** The worktree the panel shows now: an action that ends after a switch leaves the new one's log alone */
+  const shownRef = useRef(worktree.id)
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
   const api = useMemo(() => previewApi(host), [host])
   const state = status?.state ?? (record ? undefined : 'none')
@@ -48,21 +51,27 @@ export function PreviewPanel({ worktree, visible }: WorktreeSlotProps & { visibl
 
   // A new worktree in the reused panel: forget the last one's log and form.
   useEffect(() => {
+    shownRef.current = worktree.id
     setLog([])
     deployRef.current = null
     afterRef.current = 0
     setServices(null)
     setService('')
     setPort('')
+    clearTimeout(copyTimer.current)
+    setCopied(false)
   }, [worktree.id])
+
+  useEffect(() => () => clearTimeout(copyTimer.current), [])
 
   // The service picker's choices, when it's needed.
   useEffect(() => {
-    if (!visible || blocker !== 'service' || !worktree.id || services) return
+    if (!visible || blocker !== 'service' || !worktree.id || services) return undefined
+    let cancelled = false
     api
       .services(worktree.id)
       .then((r) => {
-        if (!host.isCurrent()) return
+        if (cancelled || !host.isCurrent()) return
         setServices(r.services)
         const withPorts = r.services.find((s) => s.ports.length > 0) ?? r.services[0]
         if (withPorts) {
@@ -70,7 +79,12 @@ export function PreviewPanel({ worktree, visible }: WorktreeSlotProps & { visibl
           setPort((p) => p || (withPorts.ports[0] ? String(withPorts.ports[0]) : ''))
         }
       })
-      .catch(() => host.isCurrent() && setServices([]))
+      .catch(() => {
+        if (!cancelled && host.isCurrent()) setServices([])
+      })
+    return () => {
+      cancelled = true
+    }
   }, [api, host, visible, blocker, worktree.id, services])
 
   // Follow the build: status and log every 2 s while building and the panel is shown; one read when shown otherwise.
@@ -133,20 +147,28 @@ export function PreviewPanel({ worktree, visible }: WorktreeSlotProps & { visibl
   const store = usePreviewStore.getState()
   const deploy = async (overrides?: { service: string; port: number }): Promise<void> => {
     if (busy) return
+    const id = worktree.id
     store.setError(key, null)
     store.setBusy(key, 'deploy')
+    let deployed = false
     try {
-      await api.deploy(worktree.id, overrides)
+      await api.deploy(id, overrides)
+      deployed = true
       if (!host.isCurrent()) return
-      deployRef.current = null
-      afterRef.current = 0
-      setLog([])
-      await refreshRecords(host)
-      await refreshStatus(host, worktree.repoId, branch)
+      if (shownRef.current === id) {
+        deployRef.current = null
+        afterRef.current = 0
+        setLog([])
+      }
     } catch (err) {
       if (host.isCurrent()) store.setError(key, errorText(err))
     } finally {
-      if (host.isCurrent()) store.setBusy(key, null)
+      if (host.isCurrent()) {
+        // Even after a failure: the deploy may have made the environment (Delete then shows)
+        await refreshRecords(host)
+        if (deployed) await refreshStatus(host, worktree.repoId, branch)
+        if (host.isCurrent()) store.setBusy(key, null)
+      }
     }
   }
 
@@ -171,15 +193,18 @@ export function PreviewPanel({ worktree, visible }: WorktreeSlotProps & { visibl
       confirmLabel: 'Delete'
     })
     if (!ok) return
+    const id = worktree.id
     store.setError(key, null)
     store.setBusy(key, 'delete')
     try {
-      await api.delete(worktree.id)
+      await api.delete(id)
       if (!host.isCurrent()) return
       await refreshRecords(host)
-      setLog([])
-      deployRef.current = null
-      afterRef.current = 0
+      if (shownRef.current === id) {
+        setLog([])
+        deployRef.current = null
+        afterRef.current = 0
+      }
     } catch (err) {
       if (host.isCurrent()) store.setError(key, errorText(err))
     } finally {
@@ -191,7 +216,8 @@ export function PreviewPanel({ worktree, visible }: WorktreeSlotProps & { visibl
     if (!url) return
     void navigator.clipboard?.writeText(url).then(() => {
       setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
+      clearTimeout(copyTimer.current)
+      copyTimer.current = setTimeout(() => setCopied(false), 1500)
     })
   }
 
@@ -235,6 +261,7 @@ export function PreviewPanel({ worktree, visible }: WorktreeSlotProps & { visibl
           {services && services.length > 0 ? (
             <select
               className="settings-select"
+              aria-label="Public service"
               value={service}
               onChange={(e) => {
                 setService(e.target.value)
@@ -250,11 +277,11 @@ export function PreviewPanel({ worktree, visible }: WorktreeSlotProps & { visibl
               ))}
             </select>
           ) : (
-            <input className="settings-select" placeholder="service name" value={service} onChange={(e) => setService(e.target.value)} />
+            <input className="settings-select" aria-label="Public service" placeholder="service name" value={service} onChange={(e) => setService(e.target.value)} />
           )}
           <span>port</span>
-          <input className="settings-select" style={{ width: 80 }} inputMode="numeric" placeholder="80" value={port} onChange={(e) => setPort(e.target.value)} />
-          <button className="btn" disabled={busy !== undefined} onClick={() => void deployWithService()}>
+          <input className="settings-select" aria-label="Port" style={{ width: 80 }} inputMode="numeric" placeholder="80" value={port} onChange={(e) => setPort(e.target.value)} />
+          <button className="btn" disabled={busy !== undefined || building} onClick={() => void deployWithService()}>
             {busy === 'deploy' ? 'Deploying…' : 'Deploy'}
           </button>
         </div>
@@ -291,7 +318,7 @@ export function PreviewPanel({ worktree, visible }: WorktreeSlotProps & { visibl
             const shown = host.repos().find((r) => r.id === worktree.repoId)
             if (!shown) return
             const current = Object.hasOwn(shown.branchSettings, branch) ? shown.branchSettings[branch] : {}
-            host.setBranchSettings(shown.id, branch, patched(current, { env: text === '' ? undefined : text }))
+            host.setBranchSettings(shown.id, branch, patched(current, { env: text.trim() === '' ? undefined : text }))
           }}
         />
       </div>
