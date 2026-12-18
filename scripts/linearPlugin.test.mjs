@@ -14,6 +14,7 @@ import { applySettingsPatch } from '../server/src/projects/settings.ts'
 import { linearServerPlugin, setupLinear } from '../plugins/linear/server/index.ts'
 import { NO_KEY, STATUS_CACHE_MS, createLinearService, detailsFrom, foldStates, issueDetailFrom, memberFor, pullRequestsFrom } from '../plugins/linear/server/linearService.ts'
 import { linearTickets, workspaceProblem } from '../plugins/linear/shared/ticket.ts'
+import { samePullRequest, ticketPrChips } from '../plugins/linear/shared/prChips.ts'
 import { parseTicketWith, ticketView } from '../src/shared/tickets.ts'
 import { removeDir } from './testPlatform.mjs'
 
@@ -957,6 +958,13 @@ const PICKER_ISSUE = {
         { id: 'u3', name: 'Gone', displayName: 'gone', active: false }
       ]
     }
+  },
+  attachments: {
+    nodes: [
+      { url: 'https://github.com/acme/app/pull/7', metadata: { status: 'merged' }, createdAt: '2026-01-01T00:00:00Z' },
+      { url: 'https://linear.app/x/doc/1', metadata: {}, createdAt: '2026-01-03T00:00:00Z' },
+      { url: 'https://github.com/acme/api/pull/12', metadata: { status: 'open' }, createdAt: '2026-01-02T00:00:00Z' }
+    ]
   }
 }
 
@@ -1015,10 +1023,14 @@ const EXPECTED_DETAIL = {
   members: [
     { id: 'u1', name: 'ada' },
     { id: 'u2', name: 'Kim Park' }
+  ],
+  pullRequests: [
+    { url: 'https://github.com/acme/api/pull/12', state: 'open' },
+    { url: 'https://github.com/acme/app/pull/7', state: 'merged' }
   ]
 }
 
-test("issueDetail: the state and assignee, the team's states in Linear's order and its active members by name", async (t) => {
+test("issueDetail: the state and assignee, the team's states in Linear's order, its active members by name and its GitHub PRs newest first", async (t) => {
   const stub = await linearPickerStub(t)
   assert.deepEqual(await serviceOver(stub.url).issueDetail('ENG-1'), EXPECTED_DETAIL)
   assert.equal(stub.requests.length, 1)
@@ -1033,6 +1045,7 @@ test('issueDetailFrom: no assignee is null; a member without a display name uses
     { id: 'u2', name: 'Kim Park' }
   )
   assert.throws(() => issueDetailFrom({ ...PICKER_ISSUE, state: null }), { code: 'UPSTREAM' })
+  assert.deepEqual(issueDetailFrom({ ...PICKER_ISSUE, attachments: undefined }).pullRequests, [], 'no attachments: no PRs')
 })
 
 test('setIssueState / setIssueAssignee: one issueUpdate, then the issue read again; null unassigns', async (t) => {
@@ -1175,4 +1188,38 @@ test('memberFor: none for an empty list; inactive members never match', () => {
   assert.equal(memberFor([], 'sam', 'ENG'), undefined)
   assert.equal(memberFor(MEMBERS.ENG, 'old@acme.dev', 'ENG'), undefined)
   assert.equal(memberFor(MEMBERS.ENG, 'SAM', 'ENG').id, 'u-sam')
+})
+
+test('ticketPrChips: every attached PR but the branch\'s linked one, in order; repository names only when they differ', () => {
+  const prs = [
+    { url: 'https://github.com/acme/app/pull/12', state: 'open' },
+    { url: 'https://github.com/acme/app/pull/7', state: 'merged' },
+    { url: 'https://github.com/acme/app/pull/3', state: 'closed' }
+  ]
+  assert.deepEqual(ticketPrChips(prs, undefined), [
+    { url: 'https://github.com/acme/app/pull/12', state: 'open', label: '#12' },
+    { url: 'https://github.com/acme/app/pull/7', state: 'merged', label: '#7' },
+    { url: 'https://github.com/acme/app/pull/3', state: 'closed', label: '#3' }
+  ])
+  // The linked PR is skipped (another spelling of its link too); the others still get chips
+  assert.deepEqual(
+    ticketPrChips(prs, 'https://www.GitHub.com/Acme/App/pull/7/files').map((c) => c.url),
+    ['https://github.com/acme/app/pull/12', 'https://github.com/acme/app/pull/3']
+  )
+  // A linked PR the ticket doesn't have: every one gets a chip
+  assert.equal(ticketPrChips(prs, 'https://github.com/acme/app/pull/99').length, 3)
+  assert.deepEqual(ticketPrChips([], 'https://github.com/acme/app/pull/1'), [])
+  // Two repositories (the linked PR's counts): repo#n
+  assert.deepEqual(
+    ticketPrChips([{ url: 'https://github.com/acme/app/pull/12', state: 'open' }], 'https://github.com/acme/api/pull/4').map((c) => c.label),
+    ['app#12']
+  )
+  assert.equal(ticketPrChips([{ url: 'https://example.com/x', state: 'unknown' }], undefined)[0].label, '')
+})
+
+test('samePullRequest: GitHub owner, repository and number with case ignored; other links by text', () => {
+  assert.equal(samePullRequest('https://github.com/acme/app/pull/7', 'http://www.github.com/ACME/app/pull/7#top'), true)
+  assert.equal(samePullRequest('https://github.com/acme/app/pull/7', 'https://github.com/acme/app/pull/70'), false)
+  assert.equal(samePullRequest('https://github.com/acme/app/pull/7', 'https://github.com/acme/api/pull/7'), false)
+  assert.equal(samePullRequest('https://dev.azure.com/x/pullrequest/7', ' https://dev.azure.com/x/pullrequest/7'), true)
 })

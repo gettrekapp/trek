@@ -134,6 +134,8 @@ export function WorktreeDetail({
   const catalog = useAgentCatalog()
 
   const [panel, setPanel] = useState<Panel>('sessions')
+  // A pull request the Pull request tab shows in place of the branch's linked one (a ticket's other PR, from a plugin's chip)
+  const [pickedPr, setPickedPr] = useState<string | null>(null)
   const prTabPreload = useTabPreload(PR_TAB_PRELOAD)
   const ticketTabPreload = useTabPreload(TICKET_TAB_PRELOAD)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -208,6 +210,7 @@ export function WorktreeDetail({
   useEffect(() => {
     // Selection changed: back to the sessions view, drop transient UI state.
     setPanel('sessions')
+    setPickedPr(null)
     setChangesPick({ worktreeId, source: DEFAULT_SOURCE })
     setMenuOpen(false)
     setTagMenuOpen(false)
@@ -224,11 +227,11 @@ export function WorktreeDetail({
     if (panel === 'history' && !(features.history && info?.branch && !onWorker)) setPanel('sessions')
   }, [panel, features.history, info?.branch, onWorker])
 
-  // The pull request tab closes when the worktree's PR link goes (or the window can't show it).
+  // The pull request tab closes when the worktree's PR link goes and no other PR was picked (or the window can't show it).
   const prLink = info?.branch ? repoById(project, info.repoId)?.branchPullRequests?.[info.branch] : undefined
   useEffect(() => {
-    if (panel === 'pr' && !(webviewSupported() && prTabUrl(prLink))) setPanel('sessions')
-  }, [panel, prLink])
+    if (panel === 'pr' && !(webviewSupported() && prTabUrl(pickedPr ?? prLink))) setPanel('sessions')
+  }, [panel, prLink, pickedPr])
   // So does the ticket tab when the ticket's link goes (unlinked, its tracker turned off, a setting cleared).
   const ticketId = info?.branch ? repoById(project, info.repoId)?.branchTickets?.[info.branch] : undefined
   const ticketLink = ticketId ? ticketViewOf(ticketId).url : null
@@ -344,8 +347,8 @@ export function WorktreeDetail({
   // promote/demote and worktree re-creation.
   const ticket = info.branch ? repo.branchTickets?.[info.branch] : undefined
   const pullRequest = info.branch ? repo.branchPullRequests?.[info.branch] : undefined
-  // The Pull request tab: the linked PR's page in the window (desktop only: the web client has no <webview>)
-  const prTab = webviewSupported() ? prTabUrl(pullRequest) : null
+  // The Pull request tab: the picked PR's page in the window, else the linked PR's (desktop only: the web client has no <webview>)
+  const prTab = webviewSupported() ? prTabUrl(pickedPr ?? pullRequest) : null
   // The server watches it (5c-1); its last report stays on the chip until dismissed.
   const watchingPr = !!pullRequest && !!info.branch && !!repo.branchPrWatches?.[info.branch]
   const prNotice = repo.worktreePrNotices?.[info.worktreeId]
@@ -369,8 +372,14 @@ export function WorktreeDetail({
   /** The PR chip (or the notice's Open PR), clicked: the Pull request tab, or the browser with Ctrl/Cmd held or where the window has no tab. */
   const openPrChip = (e: React.MouseEvent): void => {
     if (!pullRequest) return
-    if (prTab && !(e.metaKey || e.ctrlKey)) setPanel('pr')
-    else window.open(pullRequest)
+    openPullRequest(pullRequest, e.metaKey || e.ctrlKey)
+  }
+  /** A pull request shown in the Pull request tab (the linked one, or another a plugin's chip picked), or in the browser when asked or where it can't be. */
+  const openPullRequest = (url: string, inBrowser = false): void => {
+    if (!inBrowser && webviewSupported() && prTabUrl(url)) {
+      setPickedPr(url === pullRequest ? null : url)
+      setPanel('pr')
+    } else window.open(url)
   }
   /**
    * The header's ticket chip, clicked or keyed: its tab (its link in the browser with Ctrl/Cmd held, or where the window
@@ -651,7 +660,9 @@ export function WorktreeDetail({
                 Uncommitted changes
               </span>
             )}
-            {pluginWorktree && <PluginWorktreeSlot name="worktreeChip" worktree={pluginWorktree} openPanel={setPanel} />}
+            {pluginWorktree && (
+              <PluginWorktreeSlot name="worktreeChip" worktree={pluginWorktree} openPanel={setPanel} pullRequest={pullRequest} openPullRequest={openPullRequest} />
+            )}
             {showStack && stackStateNow !== 'stopped' && (
               <span
                 className={`chip chip-env ${stackStateNow === 'running' ? 'running' : 'busy'}`}
@@ -1144,10 +1155,10 @@ export function WorktreeDetail({
         {prTab && (
           <button
             className={`panel-btn ${panel === 'pr' ? 'active' : ''}`}
-            title={`The pull request's page, here in the window — ${prTab}`}
+            title={`${pickedPr ? "Another pull request's page (not the branch's linked one)" : "The pull request's page"}, here in the window — ${prTab}`}
             onClick={() => setPanel(panel === 'pr' ? 'sessions' : 'pr')}
           >
-            Pull request
+            {pickedPr ? `Pull request ${prLabel(prProviders, prTab)}` : 'Pull request'}
           </button>
         )}
         {/* Two or more of Docker, the plugins' panels (Env) and Stack share one Run button; one alone stays its own button */}

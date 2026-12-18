@@ -190,6 +190,22 @@ export interface WorktreeSlotProps {
   worktree: PluginWorktree
 }
 
+/** A worktree header chip's props (the worktreeChip slot) */
+export interface WorktreeChipProps extends WorktreeSlotProps {
+  /** Opens the plugin's worktreePanel */
+  openPanel(): void
+  /** Shows or hides the plugin's worktreeSide column (S1b-1) */
+  toggleSide(): void
+  sideOpen: boolean
+  /** The pull request link the worktree's branch has, when it has one (its own PR chip shows it) */
+  pullRequest?: string
+  /**
+   * Shows this pull request in the worktree's Pull request tab, or in the browser with `inBrowser` (Ctrl/⌘-click) or
+   * where the window has no such tab (the web client, a link that isn't https). It doesn't link the PR to the branch.
+   */
+  openPullRequest(url: string, inBrowser?: boolean): void
+}
+
 /** A right-docked column beside a worktree's terminal, with a drag handle and a per-project width and collapse state (S1b-1) */
 export interface WorktreeSideSlot {
   /** The column's title (its toggle's label) */
@@ -320,7 +336,7 @@ export interface ClientPlugin {
     /** Entries in the worktree's menus, after core's (learn plugin) */
     worktreeMenu?: WorktreeMenuSlot
     /** In a worktree's header, after its git chip (plugins E3); `openPanel` opens the plugin's worktreePanel */
-    worktreeChip?: FC<WorktreeSlotProps & { openPanel(): void; toggleSide(): void; sideOpen: boolean }>
+    worktreeChip?: FC<WorktreeChipProps>
     /** A column beside the worktree's terminal; the chip's `toggleSide` and `sideOpen` show and hide it (S1b-1) */
     worktreeSide?: WorktreeSideSlot
     /** On a worktree's sidebar row, after its PR (plugins E3) */

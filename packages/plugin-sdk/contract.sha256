@@ -1,4 +1,4 @@
 # @gettrek/plugin-sdk's generated API (contract.json, check.js, types/**/*.d.ts) and the version it
 # was taken at: bump the version when this changes, then rewrite it with npm run build:plugin-sdk -- --fingerprint
 version 1.1.0
-sha256 e22b5aefc3830d18e49fbb7ce164c447e431d13fd4b5d7beb8cf1d0bdf5189d2
+sha256 05dcccd10c0a15be4ffe4e0525e428d2449eb7e6a1e724dd7387b39248c86a40
