@@ -12,6 +12,31 @@ export function githubParts(url: string): { owner: string; repo: string; number:
   return m ? { owner: m[1], repo: m[2], number: Number(m[3]) } : null
 }
 
+/**
+ * GitHub's own chrome above a pull request: the top bar (logo, search, account), the repository's
+ * navigation (its name and the Code / Issues / Pull requests tabs) and, for older pages, the classic
+ * repository header. The Pull request tab hides it, so the tab shows the pull request itself.
+ * Kept by hand against github.com's markup (checked 2026-12-17): when GitHub renames these, the
+ * header comes back, nothing breaks.
+ */
+export const GITHUB_PR_TAB_CSS = `
+.js-header-wrapper,
+header.AppHeader,
+react-partial[partial-name="global-nav-bar"],
+#repository-container-header {
+  display: none !important;
+}
+`
+
+/** The stylesheet for the Pull request tab's page at `url`: github.com's pages only. */
+export function githubTabPageCss(url: string): string | null {
+  try {
+    return new URL(url).hostname === 'github.com' ? GITHUB_PR_TAB_CSS : null
+  } catch {
+    return null
+  }
+}
+
 export const githubPrs = definePrProvider({
   id: 'github',
   hint: 'a GitHub pull request link (https://github.com/<owner>/<repo>/pull/<number>)',
@@ -24,5 +49,6 @@ export const githubPrs = definePrProvider({
   fromNumber: (n: number, linked: readonly string[]): ParsedPr | null => {
     const parts = linked.map(githubParts).find((p) => p !== null)
     return parts ? make(parts.owner, parts.repo, n) : null
-  }
+  },
+  tabPageCss: githubTabPageCss
 })

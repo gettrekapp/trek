@@ -2,7 +2,9 @@
 // <webview>s main lets a window attach (and how their pages are locked down).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { GITHUB_PR_TAB_CSS, PR_TAB_PARTITION, prTabPageCss, prTabUrl } from '../src/shared/prTab.ts'
+import { PR_TAB_PARTITION, prTabUrl } from '../src/shared/prTab.ts'
+import { prTabPageCss } from '../src/shared/plugins/pullRequests.ts'
+import { GITHUB_PR_TAB_CSS, githubPrs } from '../plugins/github/shared/pr.ts'
 import { hardenGuestPrefs, webviewAllowed } from '../src/main/navigationRules.ts'
 
 const PR = 'https://github.com/acme/app/pull/12'
@@ -59,13 +61,19 @@ test('a guest page gets no preload and no Node, whatever it asked for', () => {
   })
 })
 
-test("GitHub's pages get the stylesheet that hides its header; other hosts get none", () => {
-  assert.equal(prTabPageCss(PR), GITHUB_PR_TAB_CSS)
-  assert.equal(prTabPageCss(`${PR}/files#diff`), GITHUB_PR_TAB_CSS)
+test("GitHub's pages get the stylesheet that hides its header (through its PR provider); other hosts get none", () => {
+  const css = (url) => prTabPageCss([githubPrs], url)
+  assert.equal(css(PR), GITHUB_PR_TAB_CSS)
+  assert.equal(css(`${PR}/files#diff`), GITHUB_PR_TAB_CSS)
   assert.match(GITHUB_PR_TAB_CSS, /\.js-header-wrapper/)
   assert.match(GITHUB_PR_TAB_CSS, /global-nav-bar/)
-  assert.equal(prTabPageCss('https://gitlab.com/acme/app/-/merge_requests/1'), null)
-  assert.equal(prTabPageCss('https://github.com.evil.example/acme/app/pull/12'), null)
-  assert.equal(prTabPageCss('https://linear.app/acme/issue/T-1'), null)
-  assert.equal(prTabPageCss('not a url'), null)
+  assert.equal(css('https://gitlab.com/acme/app/-/merge_requests/1'), null)
+  assert.equal(css('https://github.com.evil.example/acme/app/pull/12'), null)
+  assert.equal(css('https://linear.app/acme/issue/T-1'), null)
+  assert.equal(css('not a url'), null)
+  // No provider (the GitHub plugin off), one without the hook, or one whose hook throws: no stylesheet
+  assert.equal(prTabPageCss([], PR), null)
+  const bare = { id: 'x', hint: '', signInName: '', parse: () => null, owns: () => false }
+  assert.equal(prTabPageCss([bare], PR), null)
+  assert.equal(prTabPageCss([{ ...bare, tabPageCss: () => { throw new Error('boom') } }, githubPrs], PR), GITHUB_PR_TAB_CSS, 'the next provider still answers')
 })

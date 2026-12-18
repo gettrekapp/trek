@@ -27,6 +27,11 @@ export interface PrProvider {
   owns(url: string): boolean
   /** A bare number, its repository taken from links already stored in the same repository; null when none fits */
   fromNumber?(n: number, linkedUrls: readonly string[]): ParsedPr | null
+  /**
+   * A stylesheet the Pull request tab puts on a page of this host at `url` (any page the tab navigates to, not only a
+   * stored link: hiding the host's own chrome so the tab shows the pull request itself); null for none
+   */
+  tabPageCss?(url: string): string | null
 }
 
 /** Types a provider. */
@@ -84,6 +89,15 @@ export function prLinkToSave(providers: readonly PrProvider[], input: string): s
 /** The provider that owns a stored link, if one of these does. */
 export function prOwner<P extends PrProvider>(providers: readonly P[], url: string): P | undefined {
   return providers.find((p) => safely(p, 'owns', false, () => p.owns(url)))
+}
+
+/** The first stylesheet a provider gives the Pull request tab's page at `url` (tabPageCss); null when none does (or it throws: logged once). */
+export function prTabPageCss(providers: readonly PrProvider[], url: string): string | null {
+  for (const p of providers) {
+    const css = p.tabPageCss ? safely(p, 'tabPageCss', null, () => p.tabPageCss!(url)) : null
+    if (typeof css === 'string' && css !== '') return css
+  }
+  return null
 }
 
 /** "#123" from any link with a /pull/ or /pullrequest/ number; "PR" otherwise. */

@@ -11,7 +11,7 @@ import {
 import { repoById } from '../worktreeSelection'
 import { ticketTrackerName, useTicketViews } from '../plugins/useTickets'
 import { usePrProviders } from '../plugins/usePrProviders'
-import { prLabel, prOwner } from '../../../shared/plugins/pullRequests.ts'
+import { prLabel, prOwner, prTabPageCss } from '../../../shared/plugins/pullRequests.ts'
 import { cycleTab, focusInGlobalPanel, focusTerminal, tabCycleStep } from '../terminals'
 import { getBackend } from '../backend'
 import { PluginPanels, PluginWorktreeSide, PluginWorktreeSlot, usePluginMenuItems, usePluginPanels, useWorktreeSide } from '../plugins/WorktreeSlots'
@@ -36,7 +36,7 @@ import type { ChangesSource } from '../../../shared/types'
 import { changesTabLabel } from '../../../shared/changes'
 import { HistoryPanel } from './HistoryPanel'
 import { WebPagePanel, webviewSupported } from './WebPagePanel'
-import { prTabPageCss, prTabUrl } from '../../../shared/prTab'
+import { prTabUrl } from '../../../shared/prTab'
 import { PR_TAB_PRELOAD, TICKET_TAB_PRELOAD, useTabPreload } from '../tabPreload'
 import { TerminalPane } from './TerminalPane'
 import { TicketModal } from './TicketModal'
@@ -181,6 +181,8 @@ export function WorktreeDetail({
 
   const features = useFeatures()
   const prProviders = usePrProviders()
+  // The Pull request tab's page stylesheet, from the providers (GitHub's hides its header); stable while they are
+  const prTabCss = useCallback((url: string) => prTabPageCss(prProviders, url), [prProviders])
   // A worker server's row (worker servers 1a): home refuses these on it, or they act on this machine's disk.
   const onWorker = !!info?.worker
   // On a remote server the stack's app is on the server's ports: the chip opens the Stack panel, which forwards them
@@ -1269,7 +1271,7 @@ export function WorktreeDetail({
               title={`Pull request ${prLabel(prProviders, prTab)}`}
               className="pr-panel"
               preload={prTabPreload}
-              pageCss={prTabPageCss}
+              pageCss={prTabCss}
             />
           )}
           {showDocker && <DockerPanel key={repo.id} visible={panel === 'docker'} worktreeId={info.worktreeId} />}
