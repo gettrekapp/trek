@@ -98,7 +98,7 @@ test('workflowRun.get: no usage seen leaves running and max out; a primary wait 
   const all = [stackRun, primaryRun]
   const ctx = {
     projects: { require: () => ({}) },
-    workflows: { stackUsage: () => undefined },
+    workflows: { stackUsage: () => undefined, blockedOf: () => undefined },
     workflowRuns: { get: (_p, id) => structuredClone(all.find((r) => r.id === id)), active: () => all }
   }
   const a = workflowHandlers['workflowRun.get']({ projectId: 'p1', runId: 'r1' }, ctx)

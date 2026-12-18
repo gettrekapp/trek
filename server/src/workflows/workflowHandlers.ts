@@ -215,13 +215,13 @@ export const workflowHandlers: Record<string, Handler> = {
   },
 
   'workflowRun.list': (p, ctx) => {
-    const { runs } = engine(ctx)
+    const { runs, engine: e } = engine(ctx)
     const projectId = requireString(p.projectId, 'projectId')
     ctx.projects.require(projectId)
     const workflowId = p.workflowId === undefined ? undefined : requireString(p.workflowId, 'workflowId')
     const limit = p.limit === undefined ? DEFAULT_LIST : p.limit
     if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIST) throw codedError('BAD_REQUEST', `limit must be a whole number from 1 to ${MAX_LIST}`)
-    return { runs: runs.list(projectId, workflowId).slice(0, limit).map(summaryOf) }
+    return { runs: runs.list(projectId, workflowId).slice(0, limit).map((r) => summaryOf(r, e.blockedOf(r))) }
   },
 
   'workflowRun.get': (p, ctx) => {
@@ -237,6 +237,10 @@ export const workflowHandlers: Record<string, Handler> = {
     if (run.status === 'waiting' && (wait?.kind === 'primary' || wait?.kind === 'stackSlot')) {
       const position = queuePosition(run, runs.active())
       if (position !== undefined) wait.position = position
+      if (wait.kind === 'primary') {
+        const blocked = e.blockedOf(run)
+        if (blocked) wait.blocked = blocked
+      }
       if (wait.kind === 'stackSlot') {
         const usage = e.stackUsage(projectId, wait.server)
         if (usage) Object.assign(wait, { running: usage.running, max: usage.max })

@@ -486,6 +486,52 @@ test('workflowRun.get says a waiting run\'s place in line without storing it', a
   assert.equal(s.run(b).wait.position, undefined)
 })
 
+test('a blocked main checkout says why: the run summaries, the last run, workflowRun.get and .list carry it until it is free', async () => {
+  const { workflowHandlers } = await import('../server/src/workflows/workflowHandlers.ts')
+  let s
+  const primaryBlock = async (_p, repositoryId) => {
+    s.git.looks++
+    if (repositoryId === 'r2') return null
+    if (s.git.main !== 'main') return { reason: 'branch', branch: s.git.main, want: 'main' }
+    return s.git.dirty ? { reason: 'changes', count: 3 } : null
+  }
+  s = setup([line([node('pr', 'action.promote'), ask()])], { env: { primaryBlock } })
+  s.git.dirty = true
+  const a = s.start(SUBJECT)
+  await until(() => s.run(a).wait?.kind === 'primary', 'A waits')
+  await s.tick(1)
+  const b = s.start(OTHER)
+  await until(() => s.run(b).wait?.kind === 'primary', 'B waits')
+  const summary = (id) => s.project().workflowRuns?.find((r) => r.id === id)
+  await until(() => summary(a)?.blocked, 'the block on the summary')
+  assert.deepEqual(summary(a).blocked, { reason: 'changes', count: 3 })
+  assert.deepEqual(summary(b).blocked, { reason: 'changes', count: 3 }, 'every run waiting for that checkout')
+  assert.deepEqual(s.project().workflows[0].lastRun.blocked, { reason: 'changes', count: 3 })
+  const ctx = { projects: s.projects, workflows: s.engine, workflowRuns: s.runs }
+  assert.deepEqual(workflowHandlers['workflowRun.get']({ projectId: 'p1', runId: a }, ctx).run.wait.blocked, { reason: 'changes', count: 3 })
+  assert.equal(s.run(a).wait.blocked, undefined, 'never stored')
+  assert.deepEqual(workflowHandlers['workflowRun.list']({ projectId: 'p1' }, ctx).runs.find((r) => r.id === a).blocked, { reason: 'changes', count: 3 })
+  // Another reason: republished at the next look
+  s.git.dirty = false
+  s.git.main = 'hotfix'
+  await s.tick(10_000)
+  await until(() => summary(a)?.blocked?.reason === 'branch', 'the new reason')
+  assert.deepEqual(summary(a).blocked, { reason: 'branch', branch: 'hotfix', want: 'main' })
+  // Free: A goes; its summary has no block any more
+  s.git.main = 'main'
+  await s.tick(10_000)
+  await until(() => s.run(a).wait?.kind === 'decision', 'A promoted')
+  assert.equal(summary(a).blocked, undefined)
+  assert.equal(workflowHandlers['workflowRun.get']({ projectId: 'p1', runId: a }, ctx).run.wait.blocked, undefined)
+  // B still waits (A holds the checkout, on branch x): the queue looks again and says so
+  await s.tick(10_000)
+  await until(() => summary(b)?.blocked?.reason === 'branch', "B's block")
+  assert.deepEqual(summary(b).blocked, { reason: 'branch', branch: 'x', want: 'main' })
+  // The project forgotten: its blocks go too
+  s.engine.forgetProject('p1')
+  assert.equal(s.engine.blockedOf(s.run(b)), undefined)
+})
+
 test('a restart before the promote began puts the run back in line with its queuedAt; then it is taken', async () => {
   const s = setup([line([node('pr', 'action.promote', { timeoutMinutes: 5 }), ask()])])
   const g = gate()

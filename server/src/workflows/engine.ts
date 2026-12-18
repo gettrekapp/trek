@@ -3,7 +3,7 @@
 // session events and timers resume it. One loop per run; runs are independent. Nothing a handler
 // or the store throws escapes: a step fails, or the run fails with an internal error.
 import type { Project } from '../../../src/shared/model/types'
-import type { Finding, FindingInput, NodeKind, PendingWorkflowDecision, RunBy, RunCaller, RunParent, RunPrimary, RunStack, RunSubject, RunTrigger, RunTriggerFields, StepRecord, StepServer, WaitCondition, WorkflowNode, WorkflowRun, WorkflowRunSummary } from '../../../src/shared/model/workflows.ts'
+import type { Finding, FindingInput, NodeKind, PendingWorkflowDecision, PrimaryBlock, RunBy, RunCaller, RunParent, RunPrimary, RunStack, RunSubject, RunTrigger, RunTriggerFields, StepRecord, StepServer, WaitCondition, WorkflowNode, WorkflowRun, WorkflowRunSummary } from '../../../src/shared/model/workflows.ts'
 import { MAX_RUN_CHAIN, MAX_RUN_FINDINGS, MAX_RUN_INPUT_TEXT, MAX_RUN_NOTE, MAX_RUN_NOTES, MAX_RUN_STEPS, MAX_TRIGGER_PROBLEM } from '../../../src/shared/model/workflows.ts'
 import { NODE_DEFS, portsOf, ticketScopeOf, triggerNeedsWorktree } from '../../../src/shared/workflows/registry.ts'
 import { validateWorkflow } from '../../../src/shared/workflows/validate.ts'
@@ -152,6 +152,8 @@ export class WorkflowEngine {
   private readonly stoppingStacks = new Map<string, Promise<void>>()
   /** Stack slots: projectId → the last stack.usage a queue look got (workflowRun.get shows it) */
   private readonly usage = new Map<string, StackUsage>()
+  /** Main checkout queues: key → why that main checkout wasn't free at the queue's last look (the run summaries show it) */
+  private readonly blocked = new Map<string, PrimaryBlock>()
   /** Run workflow: ended run id → its project, for runs whose waiting parents are woken once they are settled (their hold given back), not in end() */
   private readonly parentsDeferred = new Map<string, string>()
   /** 2c-2b: `projectId\nworkerId` → the run-end stops and returns left for that worker while it was offline */
@@ -230,6 +232,20 @@ export class WorkflowEngine {
    */
   stackUsage(projectId: string, server?: string): StackUsage | undefined {
     return this.usage.get(stackKey(projectId, server))
+  }
+
+  /**
+   * While `run` waits for a main checkout: why that checkout wasn't free at its queue's last look (env.primaryBlock), or
+   * undefined (free, not looked at yet, or not waiting there)
+   */
+  blockedOf(run: Pick<WorkflowRun, 'projectId' | 'status' | 'wait'>): PrimaryBlock | undefined {
+    const wait = run.wait
+    return run.status === 'waiting' && wait?.kind === 'primary' ? this.blocked.get(waitKey(run.projectId, wait)) : undefined
+  }
+
+  /** The run's summary, with its block (blockedOf) */
+  private summary(run: WorkflowRun): WorkflowRunSummary {
+    return summaryOf(run, this.blockedOf(run))
   }
 
   /**
@@ -807,13 +823,13 @@ export class WorkflowEngine {
       try {
         const runs = this.deps.runs.list(projectId)
         const active = runs.filter(isActive).sort((a, b) => a.startedAt - b.startedAt)
-        const summaries = active.map(summaryOf)
+        const summaries = active.map((r) => this.summary(r))
         const pending = pendingDecisionsOf(active)
         let changed = false
         this.deps.projects.apply(projectId, (d: Project) => {
           for (const w of d.workflows ?? []) {
             const newest = runs.filter((r) => r.workflowId === w.id).reduce<WorkflowRun | undefined>((best, r) => (!best || isNewer(r, best) ? r : best), undefined)
-            if (newest) w.lastRun = summaryOf(newest)
+            if (newest) w.lastRun = this.summary(newest)
             else delete w.lastRun
           }
           if (summaries.length) d.workflowRuns = summaries
@@ -888,6 +904,7 @@ export class WorkflowEngine {
     for (const [runId, p] of [...this.parentsDeferred]) if (p === projectId) this.parentsDeferred.delete(runId)
     for (const key of [...this.freeFailed]) if (key.startsWith(`${projectId}\n`)) this.freeFailed.delete(key)
     for (const key of [...this.usage.keys()]) if (key.startsWith(`${projectId}\n`)) this.usage.delete(key)
+    for (const key of [...this.blocked.keys()]) if (key.startsWith(`${projectId}\n`)) this.blocked.delete(key)
     // 2c-2b: its left run-end work goes too (one being done now finishes; runPending finds nothing after it)
     for (const key of [...this.pending.keys()]) if (key.startsWith(`${projectId}\n`)) this.pending.delete(key)
   }
@@ -2037,10 +2054,16 @@ export class WorkflowEngine {
     if (!first || !isQueueWait(wait)) return
     const env = this.deps.env
     let free = false
-    if (wait.kind === 'stackSlot' || env.primaryFree) {
+    if (wait.kind === 'stackSlot' || env.primaryBlock || env.primaryFree) {
       try {
-        if (wait.kind === 'primary') free = env.primaryFree ? await env.primaryFree(first.projectId, wait.repositoryId, wait.server) : false
-        else {
+        if (wait.kind === 'primary') {
+          if (env.primaryBlock) {
+            // With its reason, so the runs waiting here can say what blocks them (uncommitted changes, another branch)
+            const block = await env.primaryBlock(first.projectId, wait.repositoryId, wait.server)
+            free = block === null
+            this.setBlocked(key, first.projectId, block)
+          } else free = env.primaryFree ? await env.primaryFree(first.projectId, wait.repositoryId, wait.server) : false
+        } else {
           // 2c-2b: the worker's own stacks, against home's limit
           const usage = (await env.call(first.projectId, 'stack.usage', wait.server ? { server: wait.server } : {}, 'workflow dev stack slots')) as StackUsage
           this.usage.set(stackKey(first.projectId, wait.server), usage)
@@ -2068,6 +2091,35 @@ export class WorkflowEngine {
       return
     }
     this.wake(run)
+  }
+
+  /** Keeps why the main checkout of queue `key` isn't free (null: it is); a change republishes the project's run summaries */
+  private setBlocked(key: string, projectId: string, block: PrimaryBlock | null): void {
+    const before = this.blocked.get(key)
+    if (JSON.stringify(before ?? null) === JSON.stringify(block)) return
+    if (block) this.blocked.set(key, block)
+    else this.blocked.delete(key)
+    this.republish(projectId)
+  }
+
+  /** The project's active run summaries (and the last runs among them) again, as they are now: a block changed */
+  private republish(projectId: string): void {
+    const active = this.deps.runs
+      .active()
+      .filter((r) => r.projectId === projectId)
+      .map((r) => this.summary(r))
+    try {
+      this.deps.projects.apply(projectId, (d: Project) => {
+        for (const w of d.workflows ?? []) {
+          const s = w.lastRun && active.find((a) => a.id === w.lastRun!.id)
+          if (s) w.lastRun = s
+        }
+        if (active.length) d.workflowRuns = active
+        else delete d.workflowRuns
+      })
+    } catch (err) {
+      this.log(`[workflows] project ${projectId}: could not republish its run summaries: ${messageOf(err)}`)
+    }
   }
 
   /**
@@ -2283,9 +2335,9 @@ export class WorkflowEngine {
     }
     run.updatedAt = this.deps.env.now()
     this.deps.runs.save(run)
-    const summary = summaryOf(run)
+    const summary = this.summary(run)
     const mine = this.deps.runs.active().filter((r) => r.projectId === run.projectId)
-    const active = mine.map(summaryOf)
+    const active = mine.map((r) => this.summary(r))
     const pending = pendingDecisionsOf(mine)
     let changed = false
     try {
@@ -2321,12 +2373,13 @@ interface ReadCache {
 }
 
 /** A run as lists show it: its status as shown (waiting only on a decision, the main checkout or a stack slot: shownRunStatus) */
-export function summaryOf(r: WorkflowRun): WorkflowRunSummary {
+export function summaryOf(r: WorkflowRun, blocked?: PrimaryBlock): WorkflowRunSummary {
   const nodeId = r.steps.at(-1)?.nodeId
   return {
     id: r.id, workflowId: r.workflowId, status: shownRunStatus(r), subject: r.subject, by: r.trigger.by, startedAt: r.startedAt, updatedAt: r.updatedAt,
     ...(r.endedAt !== undefined ? { endedAt: r.endedAt } : {}), ...(nodeId ? { nodeId } : {}), ...(r.error ? { error: r.error } : {}),
-    ...(r.trigger.test === true ? { test: true as const } : {}), ...(r.paused ? { paused: true as const } : {})
+    ...(r.trigger.test === true ? { test: true as const } : {}), ...(r.paused ? { paused: true as const } : {}),
+    ...(blocked ? { blocked } : {})
   }
 }
 

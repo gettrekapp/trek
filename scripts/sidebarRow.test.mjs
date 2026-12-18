@@ -9,6 +9,7 @@ import {
   gitWords,
   groupByAttention,
   isUnloaded,
+  mainCheckoutBlocked,
   parseSidebarView,
   rowGit,
   rowMatchesQuery,
@@ -209,4 +210,32 @@ test('rowWorkflowRuns: the active runs on that worktree only, oldest first, with
   ])
   assert.deepEqual(rowWorkflowRuns(runs, workflows, undefined), [])
   assert.deepEqual(rowWorkflowRuns(undefined, workflows, 'wt1'), [])
+})
+
+test("mainCheckoutBlocked: on a main checkout's row, the runs whose Promote it blocks (its repository and server), oldest first", () => {
+  const workflows = [{ id: 'w1', name: 'Ship' }, { id: 'w2', name: 'Release' }]
+  const repositories = [
+    { id: 'r1', worktrees: [{ id: 'main1' }, { id: 'wt1' }, { id: 'wt2' }, { id: 'wk', server: { id: 'k9' } }] },
+    { id: 'r2', worktrees: [{ id: 'wt3' }] }
+  ]
+  const changes = { reason: 'changes', count: 2 }
+  const run = (id, workflowId, worktreeId, extra = {}) => ({ id, workflowId, status: 'waiting', subject: { repositoryId: worktreeId === 'wt3' ? 'r2' : 'r1', worktreeId }, by: 'user', startedAt: Number(id.slice(1)), updatedAt: 0, ...extra })
+  const home = { repoId: 'r1', server: 'home' }
+  assert.equal(mainCheckoutBlocked(undefined, workflows, repositories, home), null)
+  assert.equal(mainCheckoutBlocked([run('a1', 'w1', 'wt1')], workflows, repositories, home), null, 'waiting, not blocked')
+  assert.equal(mainCheckoutBlocked([run('a1', 'w1', 'wt1', { blocked: { reason: 'busy' } })], workflows, repositories, home), null, 'busy for a moment says nothing')
+  const one = mainCheckoutBlocked([run('a1', 'w1', 'wt1', { blocked: changes })], workflows, repositories, home)
+  assert.deepEqual(one, { runIds: ['a1'], text: 'Ship is waiting to promote into this checkout. Blocked: the main checkout has 2 uncommitted changes. Commit, stash or discard them to let the promote go.' })
+  const runs = [
+    run('a3', 'w2', 'wt2', { blocked: changes }),
+    run('a1', 'w1', 'wt1', { blocked: changes }),
+    run('a2', 'w1', 'wk', { blocked: changes }),
+    run('a4', 'w1', 'wt3', { blocked: changes }),
+    run('a5', 'w1', 'wt1', { blocked: changes, endedAt: 9 })
+  ]
+  const many = mainCheckoutBlocked(runs, workflows, repositories, home)
+  assert.deepEqual(many.runIds, ['a1', 'a3'], "not a worker's row, another repository's, nor an ended run")
+  assert.match(many.text, /^2 workflow runs \(Ship, Release\) are waiting to promote into this checkout\. Blocked: /)
+  assert.deepEqual(mainCheckoutBlocked(runs, workflows, repositories, { repoId: 'r1', server: 'k9' }).runIds, ['a2'], "the worker's own main checkout")
+  assert.equal(mainCheckoutBlocked(runs, workflows, repositories, { repoId: undefined, server: 'home' }), null)
 })

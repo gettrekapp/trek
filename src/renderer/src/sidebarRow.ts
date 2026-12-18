@@ -2,7 +2,7 @@
 // its second line, and the pieces of the hover card that carries what the row no longer spells out.
 
 import type { PendingWorkflowDecision, WorkflowRunSummary } from '../../shared/model/workflows.ts'
-import { summaryRunState, type RunState } from '../../shared/workflows/runs.ts'
+import { primaryBlockedText, summaryRunState, type RunState } from '../../shared/workflows/runs.ts'
 
 export interface RowGit {
   /** "↑2 ↓1" — empty when the branch is level with its upstream */
@@ -231,4 +231,30 @@ export function rowWorkflowRuns(
         word: `${CARD_RUN_WORDS[status] ?? status}${r.test ? ' · test' : ''}`
       }
     })
+}
+
+/**
+ * On a main checkout's row (`main`: its repository and server, 'home' or a worker's id): the active runs whose Promote
+ * waits for this checkout and is blocked by it (uncommitted changes, another branch), and what to tell the user; null
+ * when none is. A run's checkout is its subject worktree's server's, in the subject's repository.
+ */
+export function mainCheckoutBlocked(
+  runs: readonly WorkflowRunSummary[] | undefined,
+  workflows: readonly { id: string; name: string }[] | undefined,
+  repositories: readonly { id: string; worktrees: readonly { id: string; server?: { id: string } }[] }[] | undefined,
+  main: { repoId: string | undefined; server: string }
+): { runIds: string[]; text: string } | null {
+  if (!runs || main.repoId === undefined) return null
+  const blocked = runs
+    .filter((r) => {
+      if (!r.blocked || r.endedAt || r.subject?.repositoryId !== main.repoId) return false
+      const subject = repositories?.find((x) => x.id === main.repoId)?.worktrees.find((w) => w.id === r.subject?.worktreeId)
+      return (subject?.server?.id ?? 'home') === main.server && primaryBlockedText(r.blocked) !== null
+    })
+    .sort((a, b) => a.startedAt - b.startedAt)
+  const first = blocked[0]
+  if (!first) return null
+  const names = [...new Set(blocked.map((r) => workflows?.find((w) => w.id === r.workflowId)?.name ?? 'Workflow'))]
+  const who = blocked.length === 1 ? `${names[0]} is waiting` : `${blocked.length} workflow runs (${names.join(', ')}) are waiting`
+  return { runIds: blocked.map((r) => r.id), text: `${who} to promote into this checkout. ${primaryBlockedText(first.blocked)}` }
 }

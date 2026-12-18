@@ -299,7 +299,24 @@ export interface WorkflowRunSummary {
   /** The node it is on (running, waiting) or ended at */
   nodeId?: string
   error?: string
+  /**
+   * While it waits for a main checkout (Promote): why that checkout isn't free, as the queue's last look saw it (the
+   * engine's, kept in memory: republished when it changes). Absent when free, not looked at yet, or not waiting there.
+   */
+  blocked?: PrimaryBlock
 }
+
+/**
+ * Why a repository's main checkout isn't free for a workflow's Promote: it has uncommitted changes (`count` paths, as
+ * `git status --porcelain` lists them), it is off its default branch (`branch` null: a detached HEAD; `want` the default
+ * branch), its folder is missing, or it is busy for a moment (a promote or return moving it, an operation blocking it,
+ * or a look that couldn't tell)
+ */
+export type PrimaryBlock =
+  | { reason: 'changes'; count: number }
+  | { reason: 'branch'; branch: string | null; want: string }
+  | { reason: 'missing' }
+  | { reason: 'busy' }
 
 export interface Workflow {
   id: string
@@ -456,6 +473,8 @@ export type WaitCondition =
       position?: number
       /** Worker servers 2c-2b: the worker whose main checkout this waits for, its id; absent: home */
       server?: string
+      /** Why the main checkout isn't free, as the queue's last look saw it: filled by `workflowRun.get` only; never stored */
+      blocked?: PrimaryBlock
     }
   /**
    * Start stack: until the project has a free dev stack slot (stack.usage under settings.maxRunningStacks) and this run is

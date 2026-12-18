@@ -15,7 +15,7 @@ import type {
 } from './model/topics.ts'
 import type { AutomationInput, ProjectSettings, ProjectSummary, Project, ServerLoad, TaskInput } from './model/types.ts'
 import type { LlmProviderId, LlmSelection } from './providers/types.ts'
-import type { RunStatus, TicketSearchProvider, TicketStatuses, WorkflowInputDraft, WorkflowProblem, WorkflowRun, WorkflowRunSummary } from './model/workflows.ts'
+import type { PrimaryBlock, RunStatus, TicketSearchProvider, TicketStatuses, WorkflowInputDraft, WorkflowProblem, WorkflowRun, WorkflowRunSummary } from './model/workflows.ts'
 import type { StackUsage } from './stacks.ts'
 import type { TunnelPort } from './tunnel.ts'
 import type { DecideAvailability } from './workflows/validate.ts'
@@ -1074,7 +1074,7 @@ export interface MethodResultsV2 {
   'worktree.discard': null
   'worktree.promote': PromotePlan | PromoteResult
   'worktree.demote': PromotePlan | PromoteResult
-  'worktree.primaryFree': { free: boolean }
+  'worktree.primaryFree': { free: boolean; blocked?: PrimaryBlock }
   'promote.answer': { accepted: boolean }
   'promote.listen': null
   'ui.report': null

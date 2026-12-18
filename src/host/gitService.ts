@@ -164,9 +164,15 @@ async function mapLimit<T, R>(
 
 /** Whether a worktree has uncommitted or untracked changes; null when git can't read it. */
 export async function worktreeDirty(path: string): Promise<boolean | null> {
+  const count = await worktreeChangeCount(path)
+  return count === null ? null : count > 0
+}
+
+/** How many paths a worktree has uncommitted or untracked changes in (`git status --porcelain`'s lines); null when git can't read it. */
+export async function worktreeChangeCount(path: string): Promise<number | null> {
   try {
     const out = await git(path, ['--no-optional-locks', 'status', '--porcelain'])
-    return out.trim().length > 0
+    return out.split('\n').filter((line) => line.trim().length > 0).length
   } catch {
     return null
   }

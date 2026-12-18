@@ -33,6 +33,7 @@ import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import * as gitService from '../../../src/host/gitService.ts'
 import type { HistoryValue } from '../../../src/shared/model/history.ts'
+import type { PrimaryBlock } from '../../../src/shared/model/workflows.ts'
 import type { Project, Repository, Session, Worktree } from '../../../src/shared/model/types'
 import {
   MAX_PROMOTE_LISTED_PATHS,
@@ -1060,18 +1061,29 @@ export async function demoteFromPrimary(
  * (false when it can't tell).
  */
 export async function mainCheckoutFree(ctx: V2Context, projectId: string, repoId: string): Promise<boolean> {
+  return (await mainCheckoutBlock(ctx, projectId, repoId)) === null
+}
+
+/**
+ * Why the repository's main checkout isn't free for a workflow's Promote (mainCheckoutFree's checks, in its order), or
+ * null when it is. Never throws (`busy` when it can't tell).
+ */
+export async function mainCheckoutBlock(ctx: V2Context, projectId: string, repoId: string): Promise<PrimaryBlock | null> {
   try {
     const repo = repoIn(ctx.projects.require(projectId), repoId)
-    if (changing.has(real(repo.path))) return false
+    if (changing.has(real(repo.path))) return { reason: 'busy' }
     const main = mainCheckoutOf(repo.worktrees)
-    if (!main || main.missing || ctx.sessions.isBlocked(main.path)) return false
+    if (!main || main.missing) return { reason: 'missing' }
+    if (ctx.sessions.isBlocked(main.path)) return { reason: 'busy' }
     const want = await gitService.defaultBranch(repo.path)
-    if (!want) return false
+    if (!want) return { reason: 'busy' }
     const head = await gitService.headState(main.path)
-    if (head.branch !== want) return false
-    return (await gitService.worktreeDirty(main.path)) === false
+    if (head.branch !== want) return { reason: 'branch', branch: head.branch, want }
+    const count = await gitService.worktreeChangeCount(main.path)
+    if (count === null) return { reason: 'busy' }
+    return count > 0 ? { reason: 'changes', count } : null
   } catch {
-    return false
+    return { reason: 'busy' }
   }
 }
 
@@ -1243,12 +1255,13 @@ export const promoteHandlers: Record<string, Handler> = {
    * 2c-2b: whether the main checkout is free for home's Promote step: home's link token only, in a worker project (on
    * home, its hub routes a client's `server` and refuses the method itself: INTERNAL_ONLY)
    */
-  'worktree.primaryFree': async (p, ctx): Promise<{ free: boolean }> => {
+  'worktree.primaryFree': async (p, ctx): Promise<{ free: boolean; blocked?: PrimaryBlock }> => {
     requireHomeLink(ctx, 'check the main checkout')
     optionalHomeServer(p.server)
     const project = workerProject(ctx, p.projectId)
     const repoId = requireString(p.repoId, 'repoId')
-    return { free: await mainCheckoutFree(ctx, project.id, repoId) }
+    const blocked = await mainCheckoutBlock(ctx, project.id, repoId)
+    return blocked ? { free: false, blocked } : { free: true }
   },
 
   /** This connection can confirm promote_to_primary's requests for the project (`listen: false`: no longer). */

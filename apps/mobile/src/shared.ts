@@ -23,7 +23,7 @@ export { describeCron, formatWall, nextSlots, parseCron, slotsBetween } from '..
 // Workflows (W4b): a workflow's problems and trigger as the desktop and the server read them, and a run's words and Run form rules.
 export { hasErrors, validateWorkflow } from '../../../src/shared/workflows/validate.ts'
 export { NODE_DEFS, anyTicketLabel, isNodeKind, ticketScopeOf, ticketSearchFilter, triggerNeedsWorktree } from '../../../src/shared/workflows/registry.ts'
-export { agentSessionsOf, agentsLabel, answeredByText, initialRunForm, ordinal, primaryLines, readsText, runInputsFrom, shownRunStatus, shownStepStatus, stackLines, startedByText, ticketSearchProblem } from '../../../src/shared/workflows/runs.ts'
+export { agentSessionsOf, agentsLabel, answeredByText, initialRunForm, ordinal, primaryBlockedText, primaryLines, readsText, runBlockedText, runInputsFrom, shownRunStatus, shownStepStatus, stackLines, startedByText, ticketSearchProblem } from '../../../src/shared/workflows/runs.ts'
 export { stepServerText } from '../../../src/shared/workflows/workerSteps.ts'
 export { isMainOn, mainCheckoutOf, mainTagText, serverIdOf, workerCan } from '../../../src/shared/workerRows.ts'
 export type { RunForm } from '../../../src/shared/workflows/runs.ts'
