@@ -5,20 +5,50 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { WorkflowRun } from '../../../shared/model/workflows'
 import { getBackend } from '../backend'
-import { rowWorkflowRuns, type CardWorkflowRun } from '../sidebarRow'
+import { mainCheckoutBlocked, rowWorkflowRuns, type CardWorkflowRun } from '../sidebarRow'
 import { useAppStore } from '../store'
 import { requestWait, runFollowKey, runStepText } from '../workflowRuns'
+import { runBlockedText } from '../../../shared/workflows/runs.ts'
 import { RequestAnswer } from './workflows/RunAnswer'
 import { WorkflowMark } from './workflows/WorkflowMark'
 
-/** The active runs on the worktree `worktreeId`, oldest first; nothing when there are none */
-export function WorktreeWorkflowStrip({ worktreeId, offline }: { worktreeId: string; offline: boolean }): React.JSX.Element | null {
+/**
+ * The active runs on the worktree `worktreeId`, oldest first; on a main checkout (`main`), also the runs whose Promote
+ * waits for it and is blocked by it (its uncommitted changes, another branch). Nothing when there are none
+ */
+export function WorktreeWorkflowStrip({
+  worktreeId,
+  main,
+  offline
+}: {
+  worktreeId: string
+  /** The row is a main checkout: its repository and server ('home' or a worker's id) */
+  main?: { repoId: string | undefined; server: string }
+  offline: boolean
+}): React.JSX.Element | null {
   const runs = useAppStore((s) => s.project?.workflowRuns)
   const workflows = useAppStore((s) => s.project?.workflows)
+  const repositories = useAppStore((s) => s.project?.repositories)
   const rows = rowWorkflowRuns(runs, workflows, worktreeId)
-  if (rows.length === 0) return null
+  const blocking = main ? mainCheckoutBlocked(runs, workflows, repositories, main) : null
+  const showWorkflow = useAppStore((s) => s.showWorkflow)
+  if (rows.length === 0 && !blocking) return null
+  const firstBlocked = blocking ? runs?.find((r) => r.id === blocking.runIds[0]) : undefined
   return (
     <section className="wt-workflow-strip" aria-label="Workflows running on this worktree">
+      {blocking && (
+        <div className="wt-workflow-run wt-workflow-blocking" role="status">
+          <div className="wt-workflow-run-line">
+            <span className="workflow-warning wt-workflow-blocking-text">{blocking.text}</span>
+            <span className="wt-workflow-run-spacer" />
+            {firstBlocked && (
+              <button type="button" className="detail-notice-link wt-workflow-open" onClick={() => showWorkflow(firstBlocked.workflowId, firstBlocked.id)}>
+                Open run
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       {rows.map((r) => (
         <WorkflowRunRow key={r.runId} row={r} offline={offline} />
       ))}
@@ -63,6 +93,8 @@ function WorkflowRunRow({ row, offline }: { row: CardWorkflowRun; offline: boole
   const [cancelError, setCancelError] = useState<string | null>(null)
   const wait = run ? requestWait(run) : null
   const step = run ? runStepText(run) : null
+  // A Promote waiting for the main checkout: what blocks it there (uncommitted changes, another branch)
+  const blocked = useAppStore((s) => runBlockedText(row.runId, s.project?.workflowRuns))
   const cancel = async (): Promise<void> => {
     setCancelling(true)
     setCancelError(null)
@@ -89,6 +121,11 @@ function WorkflowRunRow({ row, offline }: { row: CardWorkflowRun; offline: boole
           {cancelling ? 'Cancelling…' : 'Cancel run'}
         </button>
       </div>
+      {blocked && (
+        <div className="workflow-warning wt-workflow-run-blocked" role="status">
+          {blocked}
+        </div>
+      )}
       {wait && run && <RequestAnswer key={`${run.id}:${wait.step}`} runId={run.id} wait={wait} offline={offline} onAnswered={refetch} />}
       {cancelError && (
         <div className="error-text" role="alert">

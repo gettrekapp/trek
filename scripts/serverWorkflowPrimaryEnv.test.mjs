@@ -27,6 +27,43 @@ test('primaryFree: on the default branch and clean; not with changes, not on ano
   assert.equal(await env.primaryFree(s.projectId, 'nope'), false)
 })
 
+test('primaryBlock: null when free; why not otherwise (changes with their count, another branch, a detached HEAD, a busy look)', async (t) => {
+  const s = await setup(t)
+  const env = envOf(t, s)
+  assert.equal(await env.primaryBlock(s.projectId, s.repoId), null)
+  writeFileSync(join(s.app, 'scratch.txt'), 'x\n')
+  writeFileSync(join(s.app, 'scratch2.txt'), 'x\n')
+  assert.deepEqual(await env.primaryBlock(s.projectId, s.repoId), { reason: 'changes', count: 2 })
+  rmSync(join(s.app, 'scratch.txt'))
+  assert.deepEqual(await env.primaryBlock(s.projectId, s.repoId), { reason: 'changes', count: 1 })
+  rmSync(join(s.app, 'scratch2.txt'))
+  const want = branchOf(s.app)
+  git(s.app, 'switch', '-q', '-c', 'other')
+  assert.deepEqual(await env.primaryBlock(s.projectId, s.repoId), { reason: 'branch', branch: 'other', want })
+  git(s.app, 'switch', '-q', '--detach')
+  assert.deepEqual(await env.primaryBlock(s.projectId, s.repoId), { reason: 'branch', branch: null, want })
+  assert.deepEqual(await env.primaryBlock(s.projectId, 'nope'), { reason: 'busy' })
+})
+
+test("primaryBlock on a worker: the worker's answer's reason; free; a worker too old to say why, or not reached: busy", async () => {
+  const answers = []
+  const env = createWorkflowEnv({}, { route: (method, params) => (answers.push([method, params]), answers.next) })
+  answers.next = Promise.resolve({ ok: true, result: { free: false, blocked: { reason: 'changes', count: 4 } } })
+  assert.deepEqual(await env.primaryBlock('p1', 'r1', 'w1'), { reason: 'changes', count: 4 })
+  assert.deepEqual(answers[0], ['worktree.primaryFree', { projectId: 'p1', repoId: 'r1', server: 'w1' }])
+  answers.next = Promise.resolve({ ok: true, result: { free: true } })
+  assert.equal(await env.primaryBlock('p1', 'r1', 'w1'), null)
+  answers.next = Promise.resolve({ ok: true, result: { free: false } })
+  assert.deepEqual(await env.primaryBlock('p1', 'r1', 'w1'), { reason: 'busy' })
+  answers.next = Promise.resolve({ ok: true, result: { free: false, blocked: { reason: 'changes', count: 'lots' } } })
+  assert.deepEqual(await env.primaryBlock('p1', 'r1', 'w1'), { reason: 'busy' })
+  answers.next = Promise.reject(new Error('gone'))
+  assert.deepEqual(await env.primaryBlock('p1', 'r1', 'w1'), { reason: 'busy' })
+  answers.next = undefined
+  assert.deepEqual(await env.primaryBlock('p1', 'r1', 'w1'), { reason: 'busy' })
+  env.stopAll()
+})
+
 test('promote and demote: the branch into the main checkout and back, as Trek with the reason', async (t) => {
   const s = await setup(t)
   s.ctx.history = new HistoryStore(join(s.dir, 'history'))

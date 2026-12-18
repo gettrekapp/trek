@@ -5,7 +5,7 @@ import { validateWorkflow } from '../src/shared/workflows/validate.ts'
 import { NODE_DEFS, needsWorktreeOf } from '../src/shared/workflows/registry.ts'
 import { MAX_RUN_NOTE, MAX_RUN_NOTES } from '../src/shared/model/workflows.ts'
 import { KIND_LINES, PALETTE, defaultConfig, paletteGroups } from '../src/renderer/src/workflowGraph.ts'
-import { ordinal, primaryLines } from '../src/shared/workflows/runs.ts'
+import { isPrimaryBlock, ordinal, primaryBlockedText, primaryLines, runBlockedText } from '../src/shared/workflows/runs.ts'
 import { PROMOTE_HINT, RETURN_HINT, nodeSummary } from '../src/renderer/src/workflows.ts'
 import { stepResult } from '../apps/mobile/src/logic/workflows.ts'
 
@@ -162,4 +162,23 @@ test("the phone's step results: started <slug>, already up, stopped", () => {
   assert.equal(stepResult(s('action.startStack', { started: false }), 0), 'already up')
   assert.equal(stepResult(s('action.stopStack', { wasRunning: false }), 0), 'already stopped')
   assert.equal(stepResult(s('action.stopStack', { wasRunning: true }), 0), 'stopped')
+})
+
+test('primaryBlockedText: what blocks a Promote waiting for the main checkout; nothing for busy, free or unknown', () => {
+  assert.equal(primaryBlockedText({ reason: 'changes', count: 1 }), 'Blocked: the main checkout has 1 uncommitted change. Commit, stash or discard them to let the promote go.')
+  assert.equal(primaryBlockedText({ reason: 'changes', count: 3 }), 'Blocked: the main checkout has 3 uncommitted changes. Commit, stash or discard them to let the promote go.')
+  assert.equal(primaryBlockedText({ reason: 'branch', branch: 'hotfix', want: 'main' }), 'Blocked: the main checkout is on hotfix, not main. Switch it back to let the promote go.')
+  assert.equal(primaryBlockedText({ reason: 'branch', branch: null, want: 'main' }), 'Blocked: the main checkout is on a detached HEAD, not main. Switch it back to let the promote go.')
+  assert.equal(primaryBlockedText({ reason: 'missing' }), "Blocked: the main checkout's folder is missing.")
+  assert.equal(primaryBlockedText({ reason: 'busy' }), null)
+  assert.equal(primaryBlockedText(undefined), null)
+  const runs = [{ id: 'a', blocked: { reason: 'changes', count: 2 } }, { id: 'b' }]
+  assert.match(runBlockedText('a', runs), /2 uncommitted changes/)
+  assert.equal(runBlockedText('b', runs), null)
+  assert.equal(runBlockedText('a', undefined), null)
+})
+
+test('isPrimaryBlock: the wire shapes only', () => {
+  for (const ok of [{ reason: 'changes', count: 0 }, { reason: 'branch', branch: null, want: 'main' }, { reason: 'branch', branch: 'x', want: 'main' }, { reason: 'missing' }, { reason: 'busy' }]) assert.equal(isPrimaryBlock(ok), true, JSON.stringify(ok))
+  for (const bad of [null, 'changes', {}, { reason: 'changes' }, { reason: 'changes', count: 1.5 }, { reason: 'branch', branch: 'x' }, { reason: 'branch', branch: 3, want: 'main' }, { reason: 'other' }]) assert.equal(isPrimaryBlock(bad), false, JSON.stringify(bad))
 })

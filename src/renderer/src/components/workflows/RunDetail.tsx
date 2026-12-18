@@ -4,7 +4,7 @@
 // there unfolds its record here.
 import { useEffect, useRef, useState } from 'react'
 import type { WorkflowRun, WorkflowRunSummary } from '../../../../shared/model/workflows'
-import { pausedText, primaryLines, shownRunState, stackLines } from '../../../../shared/workflows/runs.ts'
+import { pausedText, primaryLines, runBlockedText, shownRunState, stackLines } from '../../../../shared/workflows/runs.ts'
 import { getBackend } from '../../backend'
 import { useAppStore } from '../../store'
 import { useFeatures } from '../../useFeatures'
@@ -124,6 +124,8 @@ export function RunDetail({ run, currentVersion, timeZone, offline, visible, lab
   /** Run workflow: the run whose step started this one */
   const parent = parentRunOf(run)
   const showWorkflow = useAppStore((s) => s.showWorkflow)
+  // A Promote waiting for the main checkout: what blocks it (uncommitted changes there, another branch), live from the summaries
+  const blocked = useAppStore((s) => runBlockedText(run.id, s.project?.workflowRuns))
   const version = runVersionLabel(run.workflowVersion, currentVersion)
   const state = shownRunState(run)
   /** "Paused by you at 10:12" once held, "Pausing after this step (…)" while its step finishes; null when not paused */
@@ -170,6 +172,11 @@ export function RunDetail({ run, currentVersion, timeZone, offline, visible, lab
           {text}
         </div>
       ))}
+      {blocked && (
+        <div className="workflow-warning workflow-run-blocked" role="status">
+          {blocked}
+        </div>
+      )}
       {stackLines(run).map((text) => (
         <div key={text} className="muted workflow-run-primary">
           {text}

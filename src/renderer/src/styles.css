@@ -1425,6 +1425,21 @@ button:disabled {
   border-color: var(--attention);
 }
 
+/* A Promote blocked by the main checkout (its uncommitted changes, another branch): on the run's row and the main checkout's */
+.wt-workflow-run.wt-workflow-blocking {
+  border-color: var(--attention);
+}
+
+.wt-workflow-blocking-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.wt-workflow-run-blocked {
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+
 .wt-workflow-run-line {
   display: flex;
   align-items: center;
@@ -7678,6 +7693,9 @@ body.resizing-row {
   overflow-wrap: anywhere;
 }
 .workflow-run-paused {
+  overflow-wrap: anywhere;
+}
+.workflow-run-blocked {
   overflow-wrap: anywhere;
 }
 .workflow-run-notes {

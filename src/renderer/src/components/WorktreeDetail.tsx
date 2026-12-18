@@ -729,7 +729,7 @@ export function WorktreeDetail({
       )}
 
       {/* The workflow runs going on this worktree: their wait's answers, Cancel and Open run */}
-      {features.workflows && <WorktreeWorkflowStrip worktreeId={info.worktreeId} offline={offline} />}
+      {features.workflows && <WorktreeWorkflowStrip worktreeId={info.worktreeId} main={info.isMain ? { repoId: info.repoId, server: info.worker?.id ?? 'home' } : undefined} offline={offline} />}
 
       {menuOpen && (
         <>

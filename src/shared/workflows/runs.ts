@@ -1,7 +1,7 @@
 // What a client says about a workflow run and what its Run form sends (W4b: the desktop's Workflows page
 // and the phone's Workflows screens use the same words and the same input rules). Pure and
 // dependency-free beyond the model, so the phone imports it (scripts/sharedForMobile.test.mjs).
-import type { RunBy, RunCaller, RunStatus, StepManual, StepRecord, StepStatus, WaitCondition, Workflow, WorkflowInput, WorkflowRun, WorkflowRunSummary } from '../model/workflows.ts'
+import type { PrimaryBlock, RunBy, RunCaller, RunStatus, StepManual, StepRecord, StepStatus, WaitCondition, Workflow, WorkflowInput, WorkflowRun, WorkflowRunSummary } from '../model/workflows.ts'
 import { MAX_RUN_INPUT_TEXT, TICKET_SEARCH_FAILED } from '../model/workflows.ts'
 import { stackUsageText } from '../stacks.ts'
 
@@ -215,6 +215,50 @@ export function primaryLines(run: Pick<WorkflowRun, 'status' | 'primary' | 'wait
     lines.push(wait.position !== undefined ? `Waiting for the main checkout (${ordinal(wait.position)} in line)` : 'Waiting for the main checkout')
   }
   return lines
+}
+
+/** Whether `v` is a PrimaryBlock as the wire carries it (a worker's `worktree.primaryFree` answer) */
+export function isPrimaryBlock(v: unknown): v is PrimaryBlock {
+  if (!v || typeof v !== 'object') return false
+  const b = v as Record<string, unknown>
+  switch (b.reason) {
+    case 'changes':
+      return Number.isInteger(b.count) && (b.count as number) >= 0
+    case 'branch':
+      return (b.branch === null || typeof b.branch === 'string') && typeof b.want === 'string'
+    case 'missing':
+    case 'busy':
+      return true
+    default:
+      return false
+  }
+}
+
+/**
+ * What a run waiting for a main checkout tells the user blocks it (the desktop's run view and worktree strip, the
+ * phone's run screen), or null: nothing they can act on (free, not looked at yet, or busy for a moment)
+ */
+export function primaryBlockedText(blocked: PrimaryBlock | undefined): string | null {
+  switch (blocked?.reason) {
+    case 'changes': {
+      const what = blocked.count === 1 ? '1 uncommitted change' : `${blocked.count} uncommitted changes`
+      return `Blocked: the main checkout has ${what}. Commit, stash or discard them to let the promote go.`
+    }
+    case 'branch':
+      return `Blocked: the main checkout is ${blocked.branch === null ? 'on a detached HEAD' : `on ${blocked.branch}`}, not ${blocked.want}. Switch it back to let the promote go.`
+    case 'missing':
+      return "Blocked: the main checkout's folder is missing."
+    default:
+      return null
+  }
+}
+
+/**
+ * The block of the run `runId` as the project's active run summaries say it (`project.workflowRuns`), shown only while
+ * the run waits for a main checkout
+ */
+export function runBlockedText(runId: string, active: readonly WorkflowRunSummary[] | undefined): string | null {
+  return primaryBlockedText((active ?? []).find((r) => r.id === runId)?.blocked)
 }
 
 /**

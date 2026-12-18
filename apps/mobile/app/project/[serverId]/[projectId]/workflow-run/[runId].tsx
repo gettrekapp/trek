@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Pressable, ScrollView, Text, View } from 'react-native'
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router'
-import { CAPABILITY, completePorts, primaryLines, stackLines, type StepAsk, type WorkflowRun } from '../../../../../src/shared.ts'
+import { CAPABILITY, completePorts, primaryLines, runBlockedText, stackLines, type StepAsk, type WorkflowRun } from '../../../../../src/shared.ts'
 import {
   CANCEL_QUESTION,
   RUN_GONE,
@@ -109,6 +109,8 @@ export default function WorkflowRunScreen(): React.JSX.Element {
 
   const project = topic.state === 'ready' ? topic.snapshot : null
   const followKey = runFollowKey(runId, project?.workflowRuns)
+  // A Promote waiting for the main checkout: what blocks it there (uncommitted changes, another branch), live from the summaries
+  const blocked = runBlockedText(runId, project?.workflowRuns)
   // A reply for another run (the route's params changed) is not this one.
   const run = fetched && fetched.id === runId ? fetched : null
 
@@ -260,6 +262,11 @@ export default function WorkflowRunScreen(): React.JSX.Element {
                 </Text>
               ))
             : null}
+          {blocked ? (
+            <Text style={ui.warn} accessibilityRole="alert">
+              {blocked}
+            </Text>
+          ) : null}
           {run
             ? stackLines(run).map((text) => (
                 <Text key={text} style={ui.muted}>

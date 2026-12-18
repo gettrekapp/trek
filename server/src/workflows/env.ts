@@ -9,6 +9,7 @@ import { basename, join } from 'node:path'
 import type { Project, Session, Worktree } from '../../../src/shared/model/types.ts'
 import type { PromoteResult } from '../../../src/shared/promote.ts'
 import { MAX_SHELL_OUTPUT } from '../../../src/shared/model/workflows.ts'
+import { isPrimaryBlock } from '../../../src/shared/workflows/runs.ts'
 import { shellQuote } from '../../../src/shared/providers/shell.ts'
 import { JEV_NEEDS_KEY } from '../../../src/shared/workflows/decide.ts'
 import { commandPath } from '../../../src/host/commandPath.ts'
@@ -19,7 +20,7 @@ import { codedError, type Outcome } from '../errors.ts'
 import type { AgentRegistry } from '../agents/registry.ts'
 import { change, recordHistory } from '../history/record.ts'
 import { recordSessionStarted } from '../history/sessionRecorder.ts'
-import { demoteFromPrimary, mainCheckoutFree, promoteToPrimary } from '../promote/promoteHandlers.ts'
+import { demoteFromPrimary, mainCheckoutBlock, mainCheckoutFree, promoteToPrimary } from '../promote/promoteHandlers.ts'
 import { repoIn } from '../projects/model.ts'
 import { shellLaunch } from '../sessions/launch.ts'
 import { dispatchV2, type V2Context } from '../v2.ts'
@@ -326,6 +327,21 @@ export function createWorkflowEnv(ctx: V2Context, options: WorkflowEnvOptions = 
       if (routed === undefined) return false
       const out = await Promise.resolve(routed).catch(() => null)
       return out?.ok === true && (out.result as { free?: unknown } | null)?.free === true
+    },
+
+    primaryBlock: async (projectId, repositoryId, server) => {
+      if (server === undefined) return mainCheckoutBlock(ctx, projectId, repositoryId)
+      let routed
+      try {
+        routed = options.route?.('worktree.primaryFree', { projectId, repoId: repositoryId, server })
+      } catch {
+        return { reason: 'busy' }
+      }
+      if (routed === undefined) return { reason: 'busy' }
+      const out = await Promise.resolve(routed).catch(() => null)
+      const result = out?.ok === true ? (out.result as { free?: unknown; blocked?: unknown } | null) : null
+      if (result?.free === true) return null
+      return isPrimaryBlock(result?.blocked) ? result.blocked : { reason: 'busy' }
     },
 
     async promote(projectId, worktreeId, reason, signal) {

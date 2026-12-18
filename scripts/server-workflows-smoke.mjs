@@ -1018,6 +1018,10 @@ try {
     const w = (await runOf(runB)).wait
     return [w?.kind ?? null, w?.position ?? null]
   }, ['primary', 1], 30_000), ['primary', 1])
+  // Why it waits: A's branch is in the main checkout, as the queue's next look (within 10 s) says on B's summary and its wait
+  const blockedB = await until(async () => (await project()).workflowRuns?.find((r) => r.id === runB)?.blocked?.branch ?? null, 'w6b-a', 30_000)
+  check("run B's summary says the main checkout blocks it: on A's branch", blockedB, 'w6b-a')
+  check('…and workflowRun.get says so on its wait', (await runOf(runB)).wait?.blocked?.reason ?? null, 'branch')
   const waitingStep = (await runOf(runA)).steps.findLastIndex((s) => s.status === 'waiting')
   await sdk.request('workflowRun.answer', { projectId, runId: runA, nodeId: 'ask', step: waitingStep, key: 'done' })
   check('run A gives it back and succeeds', await until(async () => (await runOf(runA)).status, 'succeeded', 30_000), 'succeeded')

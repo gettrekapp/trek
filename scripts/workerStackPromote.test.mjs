@@ -76,7 +76,10 @@ test("worktree.primaryFree: free while the main checkout is clean on its default
   assert.equal((await ask(link, { repoId: 7 })).error?.code, 'BAD_REQUEST')
   git(s.app, 'checkout', '-q', '-b', 'side')
   await s.poller.refresh(s.app)
-  assert.deepEqual((await ask(link)).result, { free: false }, 'off the default branch')
+  const off = (await ask(link)).result
+  assert.equal(off.free, false, 'off the default branch')
+  assert.deepEqual({ ...off.blocked, want: undefined }, { reason: 'branch', branch: 'side', want: undefined }, 'and says why')
+  assert.equal(typeof off.blocked.want, 'string')
 })
 
 test("worktree.promote strict with teardown 'default': goes through, says ignoredCount; 'default' with dryRun and a bad strict are refused", async (t) => {

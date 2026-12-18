@@ -3,7 +3,7 @@
 // with `outputs` keeps them on the step (a command's exit code and output).
 import type { Project } from '../../../src/shared/model/types'
 import type { HistoryValue } from '../../../src/shared/model/history.ts'
-import type { DecisionRecord, NodeKind, QuickButtonWhere, RunPrimary, RunStack, RunSubject, StepRecord, StepServer, TicketStatuses, WaitCondition, WorkflowNode, WorkflowRun } from '../../../src/shared/model/workflows.ts'
+import type { DecisionRecord, NodeKind, PrimaryBlock, QuickButtonWhere, RunPrimary, RunStack, RunSubject, StepRecord, StepServer, TicketStatuses, WaitCondition, WorkflowNode, WorkflowRun } from '../../../src/shared/model/workflows.ts'
 import { DECIDE_DEFAULT_THRESHOLD, MAX_PR_COMMENT, MAX_TICKET_ASSIGNEE, PR_COMMENT_HISTORY_CHARS } from '../../../src/shared/model/workflows.ts'
 import type { TicketAssigneeTarget } from '../../../src/shared/plugins/server.ts'
 import { evalExpr } from '../../../src/shared/workflows/expr.ts'
@@ -99,6 +99,12 @@ export interface WorkflowEnv {
    * 2c-2b: `server`, a worker id: that worker's main checkout (worktree.primaryFree through the hub)
    */
   primaryFree?(projectId: string, repositoryId: string, server?: string): Promise<boolean>
+  /**
+   * Why the main checkout isn't free (primaryFree's look, with its reason), or null when it is. Never rejects (`busy`
+   * when it can't tell). The engine's queue looks with it when present (and with primaryFree otherwise), so a waiting
+   * run can say what blocks it. 2c-2b: `server`, as primaryFree (a worker too old to say why: `busy`)
+   */
+  primaryBlock?(projectId: string, repositoryId: string, server?: string): Promise<PrimaryBlock | null>
   /**
    * W6b: promotes the worktree's branch into its repository's main checkout, unattended: as `worktree.promote`, with the
    * teardown items ticked by default, refusing a main checkout off its default branch and hidden changes; recorded as Trek
