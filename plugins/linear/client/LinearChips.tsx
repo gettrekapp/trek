@@ -1,9 +1,11 @@
-// The worktree header's Linear chips: the linked issue's status and assignee, each changed from a
+// The worktree header's Linear chips: the linked issue's pull requests other than the branch's own
+// (each shown in the Pull request tab), and its status and assignee, each changed from a
 // dropdown of its team's states and active members. Shown while the server has a key and the
 // branch links a Linear issue the key can see; read again when the window gets focus (at most once
 // a minute) and after a change, which also refreshes the window's ticket chips.
 import { useEffect, useRef, useState } from 'react'
-import { usePluginHost, type WorktreeSlotProps } from '../../../src/shared/plugins/client.ts'
+import { usePluginHost, type WorktreeChipProps } from '../../../src/shared/plugins/client.ts'
+import { ticketPrChips } from '../shared/prChips.ts'
 import { linearTickets } from '../shared/ticket.ts'
 import type { LinearIssueDetail } from '../shared/types.ts'
 import { FOCUS_THROTTLE_MS } from './issues.ts'
@@ -12,7 +14,7 @@ import { useLinearStore } from './store.ts'
 
 type Which = 'state' | 'assignee'
 
-export function LinearChips({ worktree }: WorktreeSlotProps & { openPanel(): void; toggleSide(): void; sideOpen: boolean }): React.JSX.Element | null {
+export function LinearChips({ worktree, pullRequest, openPullRequest }: WorktreeChipProps): React.JSX.Element | null {
   const host = usePluginHost()
   const connected = useLinearStore((s) => s.connected)
   const ticketId = worktree.ticketId && linearTickets.owns(worktree.ticketId) ? worktree.ticketId : null
@@ -80,9 +82,23 @@ export function LinearChips({ worktree }: WorktreeSlotProps & { openPanel(): voi
   const toggle = (which: Which): void => setOpen((o) => (o === which ? null : which))
   const state = detail.state
   const assignee = detail.assignee
+  // An older server's detail has no pullRequests
+  const prChips = ticketPrChips(detail.pullRequests ?? [], pullRequest)
 
   return (
     <>
+      {prChips.map((pr) => (
+        <button
+          key={pr.url}
+          type="button"
+          className={`chip chip-pr linear-pr-chip${pr.state === 'merged' || pr.state === 'closed' ? ' finished' : ''}`}
+          title={`A pull request attached to ${detail.identifier}${pr.state === 'unknown' ? '' : ` (${pr.state})`}: click to show it in the Pull request tab (Ctrl/⌘-click: open in the browser) — ${pr.url}`}
+          onClick={(e) => openPullRequest(pr.url, e.metaKey || e.ctrlKey)}
+        >
+          PR{pr.label ? ` ${pr.label}` : ''}
+          {(pr.state === 'merged' || pr.state === 'closed') && <span className="chip-pr-watch"> · {pr.state}</span>}
+        </button>
+      ))}
       <span className="tag-chip-wrap">
         <button
           type="button"

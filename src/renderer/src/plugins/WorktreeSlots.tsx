@@ -61,18 +61,25 @@ export function PluginPanels({ worktree, panels, open }: { worktree: PluginWorkt
 export function PluginWorktreeSlot({
   name,
   worktree,
-  openPanel
+  openPanel,
+  pullRequest,
+  openPullRequest
 }: {
   name: 'worktreeChip' | 'sidebarBadge' | 'hoverRow'
   worktree: PluginWorktree
   /** worktreeChip only: opens the plugin's panel (its `plugin:<id>`) */
   openPanel?: (panelId: `plugin:${string}`) => void
+  /** worktreeChip only: the branch's linked pull request */
+  pullRequest?: string
+  /** worktreeChip only: shows a pull request in the Pull request tab (or the browser) */
+  openPullRequest?: (url: string, inBrowser?: boolean) => void
 }): React.JSX.Element {
   const entries = useSlotEntries(name)
   return (
     <>
       {entries.map((e) => {
-        if (name === 'worktreeChip') return <PluginChip key={e.key} entry={e} worktree={worktree} openPanel={openPanel} />
+        if (name === 'worktreeChip')
+          return <PluginChip key={e.key} entry={e} worktree={worktree} openPanel={openPanel} pullRequest={pullRequest} openPullRequest={openPullRequest} />
         const Slot = e.plugin.slots![name]!
         return (
           <PluginScope key={e.key} entry={e}>
@@ -88,11 +95,15 @@ export function PluginWorktreeSlot({
 function PluginChip({
   entry,
   worktree,
-  openPanel
+  openPanel,
+  pullRequest,
+  openPullRequest
 }: {
   entry: PluginEntry
   worktree: PluginWorktree
   openPanel?: (panelId: `plugin:${string}`) => void
+  pullRequest?: string
+  openPullRequest?: (url: string, inBrowser?: boolean) => void
 }): React.JSX.Element {
   useSyncExternalStore(sides.subscribe, sides.version)
   const Chip = entry.plugin.slots!.worktreeChip!
@@ -104,6 +115,8 @@ function PluginChip({
         openPanel={() => openPanel?.(pluginSlotId(entry.plugin.manifest.id))}
         toggleSide={() => side?.toggle()}
         sideOpen={side?.read().open ?? false}
+        {...(pullRequest ? { pullRequest } : {})}
+        openPullRequest={(url, inBrowser) => (openPullRequest ? openPullRequest(url, inBrowser) : void window.open(url))}
       />
     </PluginScope>
   )

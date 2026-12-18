@@ -51,9 +51,9 @@ const VIEWER_QUERY = 'query { viewer { id } }'
 // Linear's `orderBy: updatedAt` answers the most recently updated issues first: the contract's order rests on it
 const SEARCH_QUERY =
   'query ($filter: IssueFilter, $first: Int!) { issues(filter: $filter, first: $first, orderBy: updatedAt) { nodes { identifier title url state { name type } } } }'
-/** One issue for the worktree's chips: its state and assignee, and its team's states and members */
+/** One issue for the worktree's chips: its state and assignee, its team's states and members, and its attached GitHub PRs */
 const ISSUE_PICKER_QUERY =
-  'query ($id: String!) { issue(id: $id) { identifier title url state { id name type color position } assignee { id name displayName } team { states(first: 250) { nodes { id name type color position } } members(first: 250) { nodes { id name displayName active } } } } }'
+  'query ($id: String!) { issue(id: $id) { identifier title url state { id name type color position } assignee { id name displayName } team { states(first: 250) { nodes { id name type color position } } members(first: 250) { nodes { id name displayName active } } } attachments(first: 50) { nodes { url metadata createdAt } } } }'
 const ISSUE_UPDATE_MUTATION = 'mutation ($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }'
 /** A state or user id the chips send, at most */
 const MAX_REF = 64
@@ -322,7 +322,8 @@ export function issueDetailFrom(issue: Record<string, unknown>): LinearIssueDeta
     state: stateFrom(issue.state),
     assignee: isRecord(issue.assignee) && str(issue.assignee.id) ? userFrom(issue.assignee) : null,
     states,
-    members
+    members,
+    pullRequests: pullRequestsFrom(issue)
   }
 }
 

@@ -1,4 +1,5 @@
 // The Linear plugin's wire types (phase 5b's linear.*, unchanged on the wire).
+import type { TicketPullRequest } from '../../../src/shared/plugins/server.ts'
 
 /** A Linear issue's live title and workflow state, fetched for ticket chips. */
 export interface LinearIssue {
@@ -42,4 +43,6 @@ export interface LinearIssueDetail {
   states: LinearState[]
   /** Active members, by name */
   members: LinearUser[]
+  /** The issue's attached GitHub pull requests, newest first, each canonical link once (the worktree's PR chips) */
+  pullRequests: TicketPullRequest[]
 }

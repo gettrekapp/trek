@@ -30,3 +30,13 @@
   max-height: 320px;
   overflow-y: auto;
 }
+
+/* The issue's other pull requests: buttons that look like the header's own PR chip */
+.linear-pr-chip {
+  border: none;
+  font-family: inherit;
+}
+
+.linear-pr-chip.finished {
+  opacity: 0.7;
+}
