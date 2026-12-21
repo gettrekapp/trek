@@ -11,7 +11,7 @@ Trek gives each branch its own worktree and runs real agent CLIs in it, side by 
 Claude Code, Codex, Gemini, Grok, or a local model through Ollama or LM Studio. It uses the
 CLIs and sign-ins you already have, so there's no extra account and no API key in between.
 
-<img width="1206" alt="Trek's project explorer in dark mode" src="docs/project-explorer-dark.png" />
+<img width="1200" alt="Trek running agents side by side in worktrees, reviewing a diff, answering an agent from the phone, and the supported agents: Claude Code, Codex, Gemini, Grok, Ollama and LM Studio" src="docs/trek-demo.gif" />
 
 ## Why Trek
 
