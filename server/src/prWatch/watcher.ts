@@ -760,11 +760,11 @@ export class PrWatcher {
 
   /** No session took the prompt: a new one in the worktree, with the prompt as its first message (undefined when it can't start) */
   private startFor(target: Target, worktree: Worktree, text: string): PromptOutcome | undefined {
-    const start = this.deps.sessions.start
-    if (!start) return undefined
+    // Called as a method: the SessionManager's start reads `this`
+    if (!this.deps.sessions.start) return undefined
     const title = `PR ${target.label}`
     try {
-      const { sessionId } = start({ projectId: target.projectId, worktreeId: worktree.id, title, initialMessage: text, cols: SESSION_COLS, rows: SESSION_ROWS })
+      const { sessionId } = this.deps.sessions.start({ projectId: target.projectId, worktreeId: worktree.id, title, initialMessage: text, cols: SESSION_COLS, rows: SESSION_ROWS })
       recordSessionStarted({ history: this.deps.history, attribution: BY_TREK }, () => this.deps.projects.require(target.projectId), sessionId)
       return { startedAs: title }
     } catch (err) {
