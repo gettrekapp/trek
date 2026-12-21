@@ -432,12 +432,13 @@ try {
   check('the new watch took its baseline (the failure already reported is not reported again)', await until(async () => (await branchData())?.prWatch?.seen?.checks ?? null, 'aaa failing'), 'aaa failing')
   check('still one prompt queued', await queueOf(newest.sessionId).then((q) => q.length), 1)
 
-  // ---- 6. Merged, with no session left: the notice says so, and the watch ends ---------------------
+  // ---- 6. Merged, with no session left: a new session takes the prompt, and the watch ends ---------
 
   for (const s of (await feature()).sessions) await sdk.request('session.close', { projectId, sessionId: s.id })
   pr({ state: 'MERGED' })
-  const merged = 'Merged — no agent session to send it to'
-  check('merged with no session: the notice says nothing was queued', await until(async () => (await feature()).prNotice?.text ?? null, merged), merged)
+  const merged = 'Merged — prompt sent to a new session, PR #12'
+  check('merged with no session: a new session is started for it', await until(async () => (await feature()).prNotice?.text ?? null, merged), merged)
+  check('the worktree has that one session, titled for the PR', await until(async () => (await feature()).sessions.map((s) => s.title), ['PR #12']), ['PR #12'])
   check('the watch turned itself off; the PR stays linked', await branchData(), { pr: PR_URL })
   check("the window has it, by the worktree's id", await until(() => win.evaluate((id) => window.__store.getState().project?.repositories[0].worktreePrNotices?.[id] ?? null, featureId), merged), merged)
   const mergedNote = { title: 'PR #12 changed', body: `prwatch · Remote\n${merged}` }
