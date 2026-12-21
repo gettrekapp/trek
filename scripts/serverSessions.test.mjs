@@ -2448,3 +2448,27 @@ test('activity (campsite part 4): a feed that throws on the held (trailing) send
   assert.equal(calls, 3)
   assert.equal(warn.mock.callCount(), 1)
 })
+
+test('PR watch: merged with no session starts a real session through the SessionManager (its start called as a method)', async (t) => {
+  const { PrWatcher } = await import('../server/src/prWatch/watcher.ts')
+  const { createGithubPrProvider } = await import('../plugins/github/server/provider.ts')
+  const warned = []
+  t.mock.method(console, 'warn', (m) => warned.push(m))
+  const s = setup(t)
+  const url = 'https://github.com/acme/app/pull/12'
+  const repoId = s.project().repositories[0].id
+  s.projects.apply(s.projectId, (d) => { d.repositories[0].branchData.x = { pr: url, prWatch: { seen: { checks: 'aaa passing', conflict: false } } } })
+  const merged = { data: { viewer: { login: 'agent' }, repository: { pullRequest: { number: 12, state: 'MERGED', mergeable: 'MERGEABLE', headRefOid: 'aaa', author: { login: 'me' }, reviews: { nodes: [] }, comments: { nodes: [] }, commits: { nodes: [{ commit: { statusCheckRollup: null } }] } } } } }
+  const github = createGithubPrProvider(async (args) => (args[0] === 'auth' ? '' : JSON.stringify(merged)))
+  const watcher = new PrWatcher({
+    projects: s.projects, sessions: s.sessions, providers: { forProject: () => [github], all: () => [github] },
+    now: () => s.clock.t, schedule: () => ({ cancel() {} })
+  })
+  await watcher.ready
+  await watcher.poll({ projectId: s.projectId, repoId, branch: 'x', url, number: 12, label: '#12', providerId: 'github' })
+  assert.deepEqual(warned.filter((m) => /could not start/.test(String(m))), [])
+  assert.equal(s.spawned.length, 1, 'an agent was spawned')
+  assert.equal(s.wx().sessions.length, 1)
+  assert.equal(s.wx().sessions[0].title, 'PR #12')
+  assert.equal(s.wx().prNotice.text, 'Merged — prompt sent to a new session, PR #12')
+})
